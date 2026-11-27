@@ -746,18 +746,20 @@ rel9=$(newest)
 check "M10 deploy --force goes on without the backup (rc=$rc): v9 serves, migrated = $(relinfo "$rel9" migrated) (unknown: the schema could not be read either)"   eval '[ $rc = 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ "$(relinfo "$rel9" migrated)" = None ]'
 # without a release command the backup is the plain pre-deploy one: --force and release_backup = off
 # do not apply to it, so the failure must not offer them
+echo 2 > "$W/hpg/VERSION"
 (cd "$W/hpg" && "$R" deploy > "$E/m10a.out" 2>&1); rc=$?; cat "$E/m10a.out" >&2
 check "M10a the pre-deploy backup of an app with no release command fails (rc=$rc): refused, and the message does not offer --force or release_backup = off" \
   eval '[ $rc != 0 ] && flat "$E/m10a.out" | grep -q "pre-deploy backup failed" && ! flat "$E/m10a.out" | grep -q "up --force" && ! flat "$E/m10a.out" | grep -q "release_backup = off"'
 srv 'sudo rm -f /usr/local/bin/pg_dump'
-# a deploy whose release command changed the schema and that then fails its health check is dropped
-# (rolled back to v9), but the schema stays changed: a rollback past it must still warn
-cp tando.conf tando.conf.keep; sed -i.bak 's#^health *=.*#health = /nosuch#' tando.conf; rm -f tando.conf.bak
+# a deploy whose release command changed the schema and that then fails to switch (fault point
+# link.mv, as a full disk would) is dropped, v9 keeps serving, but the schema stays changed: a
+# rollback past it must still warn
 echo 'ALTER TABLE migrated ADD COLUMN IF NOT EXISTS extra2 text' > SCHEMA; echo 10 > VERSION
+srv 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=notes\n" | sudo tee /run/tando-test/fault > /dev/null'
 "$R" deploy > "$E/m10b.out" 2>&1; rc=$?; cat "$E/m10b.out" >&2
-mv tando.conf.keep tando.conf; rm -f SCHEMA
+srv 'sudo rm -rf /run/tando-test /etc/tando-test-server'; rm -f SCHEMA
 "$R" rollback < /dev/null > "$E/m10c.out" 2>&1; rc2=$?; cat "$E/m10c.out" >&2
-check "M10b a migrating deploy that fails its health check (rc=$rc) is dropped, v9 keeps serving; a rollback past it still warns that the schema is newer (rc=$rc2)" \
+check "M10b a migrating deploy that fails to switch (rc=$rc) is dropped, v9 keeps serving; a rollback past it still warns that the schema is newer (rc=$rc2)" \
   eval '[ $rc != 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ $rc2 != 0 ] && flat "$E/m10c.out" | grep -q "schema of notes is newer than the code of" &&
         flat "$E/m10c.out" | grep -q "tando backup restore [0-9]*-[0-9]*-predeploy -a notes"'
 printf 'release_backup = maybe\n' >> tando.conf
