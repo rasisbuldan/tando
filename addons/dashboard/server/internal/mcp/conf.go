@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -309,7 +310,7 @@ func (c *Conf) digest() string {
 // ErrNoConf: there is no mcp.conf (not_configured)
 var ErrNoConf = errors.New("no mcp.conf: a person runs tando mcp init")
 
-// checkFile: the refusals of section 4, from Lstat
+// checkFile: the refusals of section 4, from Lstat (what a message can name: missing, a symlink)
 func checkFile(path string) (os.FileInfo, error) {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -318,19 +319,24 @@ func checkFile(path string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcp.conf: %v", err)
 	}
+	return fi, checkInfo(fi, path)
+}
+
+// checkInfo: a regular file of this user that nobody else may access, not a symlink
+func checkInfo(fi os.FileInfo, path string) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("mcp.conf is refused: it is a symlink")
+		return errors.New("mcp.conf is refused: it is a symlink")
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, errors.New("mcp.conf is refused: not a regular file")
+		return errors.New("mcp.conf is refused: not a regular file")
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
-		return nil, errors.New("mcp.conf is refused: it is not owned by this user")
+		return errors.New("mcp.conf is refused: it is not owned by this user")
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("mcp.conf is refused: group or others may access it (chmod 600 %s)", path)
+		return fmt.Errorf("mcp.conf is refused: group or others may access it (chmod 600 %s)", path)
 	}
-	return fi, nil
+	return nil
 }
 
 func fileStamp(fi os.FileInfo) string {
@@ -341,13 +347,32 @@ func fileStamp(fi os.FileInfo) string {
 	return fmt.Sprintf("%d-%d-%d", ino, fi.Size(), fi.ModTime().UnixNano())
 }
 
-// LoadConf: read and check the file once
+// LoadConf: read and check the file once. The checks hold for what is read: it is opened with
+// O_NOFOLLOW (a symlink swapped in after the Lstat fails the open) and O_NONBLOCK (a FIFO does
+// not hang it), and the open file itself is checked with fstat before a byte is read.
 func LoadConf(path string) (*Conf, string, error) {
-	fi, err := checkFile(path)
-	if err != nil {
+	if _, err := checkFile(path); err != nil {
 		return nil, "", err
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", ErrNoConf
+	}
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, "", errors.New("mcp.conf is refused: it is a symlink")
+		}
+		return nil, "", fmt.Errorf("mcp.conf: %v", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, "", fmt.Errorf("mcp.conf: %v", err)
+	}
+	if err := checkInfo(fi, path); err != nil {
+		return nil, "", err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 256<<10+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("mcp.conf: %v", err)
 	}

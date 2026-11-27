@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -102,6 +103,27 @@ func TestConfFileChecks(t *testing.T) {
 	_ = os.Symlink(real, p)
 	if _, _, err := LoadConf(p); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("symlink: %v", err)
+	}
+	// a FIFO (or another non-file) is refused without hanging the read
+	_ = os.Remove(p)
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, _, err := LoadConf(p); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "regular") {
+			t.Fatalf("fifo: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a FIFO hung LoadConf")
+	}
+	// over 256 KB
+	_ = os.Remove(p)
+	_ = os.WriteFile(p, []byte(strings.Repeat("# x\n", 70000)), 0o600)
+	if _, _, err := LoadConf(p); err == nil || !strings.Contains(err.Error(), "256 KB") {
+		t.Fatalf("big: %v", err)
 	}
 }
 
