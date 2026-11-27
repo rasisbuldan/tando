@@ -19,7 +19,7 @@ TANDO_HOME=$(cd "$(dirname "$self")/.." && pwd -P)
 
 # (rsync splits its -e command on spaces: a $TMPDIR with a space would break the ssh wrapper)
 _tb=${TMPDIR:-/tmp}; case $_tb in *[[:space:]]*) _tb=/tmp;; esac
-TMPD=$(mktemp -d "$_tb/tando.XXXXXX") || exit 1; unset _tb
+TMPD=$(mktemp -d "$_tb/tando.XXXXXX") && chmod 700 "$TMPD" || exit 1; unset _tb
 trap 'pg_end $?; ref_cleanup; ui_frame_cleanup; rm -rf "$TMPD"; [ -z "${BUSY_F:-}" ] || rm -f "$BUSY_F"' EXIT
 trap 'echo >&2; exit 130' INT   # Ctrl-C at a prompt: the next line starts clean
 trap 'exit 143' TERM

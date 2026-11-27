@@ -131,9 +131,14 @@ are printable ASCII, at most 512 bytes; a key not listed here may be added later
 | `refused` | `busy` (another deploy in this directory or uploading to the app), `not_on_host`, `app_too_large`, or `not_started` for any other stop before the server changed anything | once, before `result` |
 | `result` | deploy: `verified`, `superseded`, `live` (returned in the soak, without `--wait`), `already_live`, `failed`, `rolledback`, `bad`, `unknown` (contact lost after `release=`), `build_failed` (in `prepare` or `build`), `not_started`, `refused`; the others: `ok`, `unhealthy`, `failed`, `not_started`, `refused` | the last line, once |
 
-The descriptor is moved to 9 and closed for every program tando runs that can run other code (the
-build, dependency installs, the container engine, git, ssh, rsync, node): a build script cannot
-write a line. A reader that goes away ends the stream, not the command: the deploy finishes.
+**Progress hints, not proof.** The descriptor is moved to 9 and closed for the programs tando
+runs that run other code (the build, dependency installs, the container engine, git, ssh, rsync,
+node, npm and the other package managers), so nothing writes to it by accident. It is not a
+security boundary: code that runs as the same user (a build script) can still reach the stream
+(`/proc/<pid>/fd` on Linux, tando's own files). A consumer confirms every outcome with the server
+(`deploy-status`, `snapshot`, `history`) and never decides from `result=` alone; passing a
+socketpair rather than a pipe makes the `/proc` reopen fail. A reader that goes away ends the
+stream, not the command: the deploy finishes.
 
 ### releases
 `tando releases [app] [-H host] [--json]`. Arguments: 0-1 (the app).

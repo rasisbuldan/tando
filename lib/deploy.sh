@@ -213,9 +213,15 @@ aw_running() {
 # deploy, rollback, restart, stop and start write one key=value line per event for tando mcp.
 # Only lines pg_ok accepts are ever written: printable ASCII, a closed set of keys, each value
 # with its own grammar, at most 512 bytes. The caller's descriptor is moved to 9 (its own number
-# closed). No program that can run code other than tando's may hold it, so a build script cannot
-# write a line: 9 is closed for the build, the dependency install and the container engine at
-# their call sites, and for ssh, rsync, git and node by the wrappers pg_open defines.
+# closed) and 9 is closed for the programs tando runs that run other code: the build, the
+# dependency install and the container engine at their call sites, ssh, rsync, git, node, npm
+# and the other package managers by the wrappers pg_open defines.
+# The stream is progress hints, not proof: that hygiene keeps a build from writing to it by
+# accident, not on purpose. Code that runs as this user (a build script) can still reach it:
+# /proc/<tando's pid>/fd/9 on Linux, the answer files in $TMPD (mode 700, but the same user),
+# or bin/tando itself, which bash reads as it runs. A consumer confirms every outcome with the
+# server (deploy-status, snapshot, history) and never decides from result= alone. (A socketpair
+# from the caller instead of a pipe makes the /proc reopen fail: tando mcp's side.)
 # bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
 # { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
 PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW=""
