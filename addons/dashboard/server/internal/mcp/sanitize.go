@@ -3,6 +3,7 @@ package mcp
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -67,18 +68,25 @@ func strip(s string) string {
 	return b.String()
 }
 
+// dropRune: controls, and every invisible format character (review S4): all of Unicode's Cf
+// (bidi controls and isolates, zero-width characters including ZWJ, soft hyphen, invisible
+// operators, the TAG block U+E0000-E007F, U+180E...), the line and paragraph separators
+// U+2028/U+2029, variation selectors, the combining grapheme joiner and the blank fillers that
+// render as nothing. Strict: an emoji sequence loses its joiner, text loses nothing it shows.
 func dropRune(r rune) bool {
 	switch {
 	case r < 0x20:
 		return r != '\n' && r != '\t'
 	case r == 0x7f, r >= 0x80 && r <= 0x9f:
 		return true
-	case r == 0x200b, r == 0x200c, r == 0x200d, r == 0x200e, r == 0x200f, r == 0x2060, r == 0xfeff, r == 0x061c:
+	case r == 0x2028, r == 0x2029, r == 0x034f, r == 0x115f, r == 0x1160, r == 0x3164, r == 0xffa0, r == 0x2800:
 		return true
-	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+	case r >= 0xfe00 && r <= 0xfe0f, r >= 0xe0100 && r <= 0xe01ef:
+		return true
+	case r >= 0xfff9 && r <= 0xfffb: // interlinear annotation
 		return true
 	}
-	return false
+	return unicode.Is(unicode.Cf, r)
 }
 
 // skipEscape: past an escape sequence starting at s[i] (ESC or a raw 0x9b)

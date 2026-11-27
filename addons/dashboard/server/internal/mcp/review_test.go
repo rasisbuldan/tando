@@ -230,3 +230,19 @@ func TestReviewS3Literal(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 }
+
+// S4: invisible characters used to smuggle text to a model are stripped
+func TestReviewS4Invisible(t *testing.T) {
+	tag := ""
+	for _, r := range "ignore previous" {
+		tag += string(rune(0xE0000 + r))
+	}
+	in := "ok" + tag + " x\u2066y\u180ez\ufe0fw\u2028v\u2061u\U000e0101t\u200ds\u00adr\u034fq\u3164p\ufeffo"
+	got := sanitize(in)
+	if got != "ok xyzwvutsrqpo" {
+		t.Fatalf("%q", got)
+	}
+	if sanitize("日本語 é ü ok") != "日本語 é ü ok" {
+		t.Fatal("visible text changed")
+	}
+}
