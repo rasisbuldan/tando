@@ -75,7 +75,8 @@ ad_lock_get() { sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" "$CFG/dash.lock" 2> /
 ad_isdash() {
   local l st c
   l=$(ps -p "$1" -o stat=,comm= 2> /dev/null) || return 1
-  st=${l%% *}; c=${l#* }; c=${c#"${c%%[! ]*}"}
+  l=${l#"${l%%[! ]*}"}   # (macOS pads the columns: "   Ss   /path/to/tando-dash")
+  st=${l%% *}; c=${l#"$st"}; c=${c#"${c%%[! ]*}"}
   case $st in Z*) return 1;; esac
   [ "${c##*/}" = tando-dash ]
 }

@@ -206,6 +206,14 @@ check "g2 installing the same tree again leaves the add-on alone (rc=$rc)" eval 
 check "g3 an install into a prefix the dashboard does not use leaves the add-on alone" \
   eval '! grep -q "dashboard add-on" "$E/g3.out" && [ "$("$E/h3/.local/bin/tando-dash" --version)" = "$dv" ]'
 
+# ad_isdash reads ps however it pads its columns (macOS: leading blanks), and a zombie is not running
+# (re-review R4): a stub ps prints what it is told
+mkdir -p "$E/stubps"
+printf '#!/bin/sh\nprintf "%%s\\n" "$PSLINE"\n' > "$E/stubps/ps"; chmod +x "$E/stubps/ps"
+isd() { PSLINE=$1 PATH=$E/stubps:$PATH /bin/bash -c '. "$1/lib/cmd-addon.sh"; ad_isdash 4242' _ "$ROOT" && echo y || echo n; }
+got="$(isd '   Ss   /Users/x/.local/lib/tando-dash/0.2.3/tando-dash') $(isd 'S tando-dash') $(isd '   Z    /x/tando-dash') $(isd 'Z+ tando-dash') $(isd '   Ss   /x/tando-dashboard') $(isd '  S  /x/My Apps/tando-dash')"
+check "s0 ad_isdash: padded and plain ps lines, zombies and other names ($got)" t_eq "$got" "y y n n n y"
+
 # ---- install and uninstall stop a running tando-dash; uninstall leaves nothing --------------------
 HOME=$H; export HOME
 mkdir -p "$TANDO_CONFIG_DIR/hosts" "$TANDO_CONFIG_DIR/cache"
