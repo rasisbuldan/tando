@@ -26,7 +26,15 @@ The server side needs nothing from you: `tando host setup` installs it.
 Homebrew, npm and apt packages are planned. They do not exist yet. `install.sh` is the only method.
 It puts `tando` in `~/.local/bin`, the rest in `~/.local/lib/tando`.
 
-**From a release archive** (if a release exists for you; `.sha256` next to it is checked):
+**The latest release, one line** (signed releases, 0.2.3 and newer):
+
+1. `curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash`
+
+   You should see `signature ok`, then `tando <version> installed`. `TANDO_VERSION=X.Y.Z` before
+   `bash` pins a version; options go after `bash -s --`. `SIGNATURE CHECK FAILED` means the archive
+   is not what the release key signed: nothing was installed.
+
+**From a release archive** (`.sig` next to it is checked when there is one, else `.sha256`):
 
 1. `./install.sh --from tando-0.2.2.tar.gz`
 
@@ -45,14 +53,15 @@ Other forms:
 |---|---|
 | `--prefix DIR` | Install into `DIR` instead of `~/.local`. No spaces in the path. |
 | `--system` | Install into `/usr/local`, with `sudo` when it is not writable. |
-| `--version 0.2.0` | Download that GitHub release. Needs `TANDO_REPO=<owner>/<repo>` set: `install.sh` has only a placeholder. |
-| `--sha256 HEX` | Expected checksum of the archive. |
+| `--version 0.2.3` | Download that GitHub release (of `TANDO_REPO`, default `rasisbuldan/tando`); it must be signed. |
+| `--latest` | Download the newest release (what the one line does). |
+| `--sha256 HEX` | Expected checksum of the archive; lets an unsigned release (0.2.2 and older) install. |
 | `--insecure` | Allow a plain `http://` `--from` (refused otherwise). |
 | `--no-completions` | Skip the completion files. |
 
 2. `tando version`
 
-   Prints `tando 0.1.0`. If `tando` is not found, add `~/.local/bin` to `PATH`
+   Prints `tando 0.2.2` (your version). If `tando` is not found, add `~/.local/bin` to `PATH`
    (`install.sh` prints the line to use) and open a new terminal.
 
 ## Shell completions
@@ -124,12 +133,14 @@ fixing what it complained about.
 
 3. `tando version`
 
-   In an app directory or with one server registered it also prints `agent 0.1.0 (vps)`.
+   In an app directory or with one server registered it also prints `agent 0.2.2 (vps)`.
 
 ## Update and uninstall
 
-- Update: run `install.sh` again with the new archive or checkout. The new tree replaces the old one in
-  one rename; `~/.config/tando` is not touched. Then update the server's side: `tando host setup vps`
+- Update: run the one line again (or `install.sh` with the new archive or checkout). The new tree
+  replaces the old one in one rename; `~/.config/tando` is not touched. When the dashboard add-on is
+  installed and is not this exact build, it is replaced too (from a checkout it is built, which
+  needs Go and npm) and a running `tando-dash` is stopped. Then update the server's side: `tando host setup vps`
   (tando says `host vps runs agent X, this client is Y: tando host setup vps updates it` when they
   differ).
 - Uninstall: `~/.local/lib/tando/uninstall.sh` (add `--prefix DIR` or `--system` to match the install).

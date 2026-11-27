@@ -11,12 +11,12 @@
 # missing), so all of them ship exactly what scripts/release.sh lists: bin/, lib/, server/ with
 # the Go programs in server/linux-{amd64,arm64}/, templates/, completions/ and the top-level files.
 # The checksum next to the archive is verified first.
-# TANDO_REPO=<owner>/<repo> sets the GitHub URLs (default OWNER/tando, like install.sh);
+# TANDO_REPO=<owner>/<repo> sets the GitHub URLs (default rasisbuldan/tando, like install.sh);
 # TANDO_MAINTAINER sets the deb Maintainer field. Templates: packaging/.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-REPO=${TANDO_REPO:-OWNER/tando}
+REPO=${TANDO_REPO:-rasisbuldan/tando}
 MAINTAINER=${TANDO_MAINTAINER:-tando maintainers <maintainers@tando.invalid>}
 
 die() { echo "package: $*" >&2; exit 1; }

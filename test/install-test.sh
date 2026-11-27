@@ -140,6 +140,28 @@ P2=$E/p-archive
 check "I2 install from the release archive, checksum verified" grep -q 'checksum ok' "$E/i2.out"
 check_tree "$P2" I2
 
+# signatures (a throwaway key stands in for the release key): a signed archive installs, a changed
+# one is refused before anything is unpacked; install.sh carries the keys of lib/release-keys
+ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null
+printf 'tando-release namespaces="tando-release" %s\n' "$(cut -d' ' -f1,2 "$E/key.pub")" > "$E/keys"
+mkdir -p "$E/sig" "$E/sigbad"; cp "$E/dist/tando-$v.tar.gz" "$E/sig/"
+ssh-keygen -Y sign -f "$E/key" -n tando-release "$E/sig/tando-$v.tar.gz" 2> /dev/null
+cp "$E/sig/tando-$v.tar.gz" "$E/sig/tando-$v.tar.gz.sig" "$E/sigbad/"; printf 'x' >> "$E/sigbad/tando-$v.tar.gz"
+TANDO_RELEASE_KEYS=$E/keys /bin/bash install.sh --prefix "$E/p-sig" --from "$E/sig/tando-$v.tar.gz" > "$E/isig.out" 2>&1; rc=$?
+check "I6 a signed archive installs, its signature checked (rc=$rc)" eval '[ $rc = 0 ] && grep -q "signature ok" "$E/isig.out" && [ -x "$E/p-sig/bin/tando" ]'
+TANDO_RELEASE_KEYS=$E/keys /bin/bash install.sh --prefix "$E/p-sigbad" --from "$E/sigbad/tando-$v.tar.gz" > "$E/isigbad.out" 2>&1; rc=$?
+check "I6b a changed signed archive is refused, nothing installed (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "SIGNATURE CHECK FAILED" "$E/isigbad.out" && [ ! -e "$E/p-sigbad" ]'
+/bin/bash install.sh --prefix "$E/p-nokey" --from "$E/sig/tando-$v.tar.gz" > "$E/inokey.out" 2>&1; rc=$?
+nk=$(grep -c '^tando-release ' lib/release-keys)
+check "I6c with the keys install.sh carries ($nk): the test key's signature is not accepted (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "no release key\|SIGNATURE CHECK FAILED" "$E/inokey.out"'
+# (none yet: the owner adds the first key, docs/RELEASING.md; both empty is agreement)
+# shellcheck disable=SC2034  # (ik, lk: read in the eval of I6d)
+ik=$(sed -n "/^RELEASE_KEYS='/,/^'/p" install.sh | grep '^tando-release ' | LC_ALL=C sort)
+# shellcheck disable=SC2034
+lk=$(grep '^tando-release ' lib/release-keys | LC_ALL=C sort)
+check "I6d install.sh's RELEASE_KEYS and lib/release-keys list the same keys ($nk)" eval '[ "$ik" = "$lk" ]'
 (cd "$E" && "$ROOT/install.sh" --prefix "$E/p-rel" --from "dist/tando-$v.tar.gz" > "$E/irel.out" 2>&1); rc=$?
 check "I3r install.sh runs by itself (executable) and takes a relative --from path (rc=$rc)" \
   eval '[ $rc = 0 ] && [ "$("$E/p-rel/bin/tando" version 2> /dev/null | head -1)" = "tando $v" ]'

@@ -3,8 +3,10 @@
 #
 # lib/cmd-addon.sh: `tando addon`. Installs the dashboard add-on, which ships as its own release
 # asset (tando-dash-<v>-<darwin-universal|linux-amd64|linux-arm64>.tar.gz of the same GitHub
-# release as the client; scripts/release-dashboard.sh builds it). The archive is checked against
-# its SHA-256 before anything is unpacked, then installed as ~/.local/lib/tando-dash/<v>/ with a
+# release as the client; scripts/release-dashboard.sh builds it). A download is checked against its
+# signature (<asset>.sig, ssh-keygen -Y verify with lib/release-keys), or the --sha256 you give for
+# an unsigned one; a local archive against its .sig or .sha256 next to it. Only then is it unpacked,
+# installed as ~/.local/lib/tando-dash/<v>/ with a
 # `current` link, and linked as ~/.local/bin/tando-dash. `tando dashboard` (lib/cmd-dashboard.sh)
 # runs it. bash 3.2.
 
@@ -40,7 +42,11 @@ cmd_addon() {
 }
 
 ad_client() { tr -d ' \n' < "$TANDO_HOME/VERSION" 2> /dev/null || echo unknown; }
+# the client's whole version, with a checkout's +<sha>[-dirty] (what tando --version prints)
+ad_client_build() { printf '%s%s\n' "$(ad_client)" "$(client_build)"; }
 ad_installed() { [ -f "$AD_LIB/current/VERSION" ] && tr -d ' \n' < "$AD_LIB/current/VERSION"; }
+# what the installed binary says it is (its VERSION file can be right while the binary is not)
+ad_binver() { "$AD_LIB/current/tando-dash" --version 2> /dev/null | sed -n '1s/^tando-dash //p'; }
 ad_tilde() { local t='~'; printf '%s\n' "${1/#$HOME/$t}"; }
 
 ad_platform() {
@@ -73,8 +79,30 @@ ad_running_pid() {
   case $(ps -p "$p" -o comm= 2> /dev/null) in *tando-dash*) printf '%s\n' "$p";; *) return 1;; esac
 }
 
+# ad_verify <file> <sig>: signed by a tando release key (lib/release-keys; TANDO_RELEASE_KEYS
+# replaces it), else stop
+ad_verify() {
+  local keys=${TANDO_RELEASE_KEYS:-$TANDO_HOME/lib/release-keys} out
+  grep -q '^tando-release ' "$keys" 2> /dev/null ||
+    die "addon: this tando carries no release key ($(ad_tilde "$keys")), so the signature cannot be checked (nothing was installed); pass --sha256 HEX from a place you trust"
+  command -v ssh-keygen > /dev/null 2>&1 || die "addon: ssh-keygen (OpenSSH 8.1 or newer) is needed to check the signature"
+  out=$(ssh-keygen -Y verify -f "$keys" -I tando-release -n tando-release -s "$2" < "$1" 2>&1) ||
+    die "addon: SIGNATURE CHECK FAILED: the archive is not what the tando release key signed ($(printf '%s' "$out" | head -1)); nothing was installed"
+  echo "signature ok"
+}
+
+# ad_stop: stop a running tando-dash (the lock's pid, when it is one); the next start is the new one
+ad_stop() {
+  local p i
+  p=$(ad_running_pid) || return 0
+  kill "$p" 2> /dev/null
+  i=0; while kill -0 "$p" 2> /dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -0 "$p" 2> /dev/null && kill -9 "$p" 2> /dev/null
+  echo "stopped tando-dash (pid $p)"
+}
+
 ad_install() {
-  local ver=$1 from=$2 sum=$3 insecure=$4 plat client asset tmp got d v f proto="=https,file" pinned=0
+  local ver=$1 from=$2 sum=$3 insecure=$4 plat client asset tmp got d v f proto="=https,file" pinned=0 signed=0 isfile=0 b
   client=$(ad_client)
   plat=$(ad_platform)
   case $ver in v*) ver=${ver#v};; esac
@@ -97,22 +125,28 @@ ad_install() {
   case $from in /*|file://*|http://*|https://*) ;; *) [ ! -f "$from" ] || from=$PWD/$from;; esac
   case $from in
     /*) cp "$from" "$tmp/a.tgz" 2> /dev/null || die "addon: cannot read $from"
-        [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256");;
+        isfile=1
+        if [ -f "$from.sig" ]; then cp "$from.sig" "$tmp/a.sig" && signed=1
+        else [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256"); fi;;
     file://*|http://*|https://*)
       command -v curl > /dev/null 2>&1 || die "addon: curl is needed to download $from"
       note "downloading $from"
       curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.tgz" "$from" || die "addon: download failed: $from (is there a release v$ver with $asset?)"
-      if [ -z "$sum" ]; then
-        curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sha256" "$from.sha256" ||
-          die "addon: no checksum: $from.sha256 not found (nothing was installed; pass --sha256 HEX if you have it)"
-        sum=$(cut -d' ' -f1 < "$tmp/a.sha256")
+      # a download is trusted by its signature; a checksum from the same place proves nothing more
+      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "$from.sig" 2> /dev/null; then signed=1
+      elif [ -z "$sum" ]; then
+        die "addon: $asset has no signature ($from.sig not found; nothing was installed). Releases are signed from 0.2.3 on; for an older one pass --sha256 HEX from a place you trust"
       fi;;
     *) die "addon: --from takes a path, a file:// or an https:// URL";;
   esac
-  [ -n "$sum" ] || die "addon: no checksum for $from: put $(basename "$from").sha256 next to it or pass --sha256 HEX (nothing was installed)"
-  case $sum in *[!0-9a-fA-F]*|"") die "addon: bad checksum: $sum";; esac
-  got=$(ad_sha256 "$tmp/a.tgz")
-  [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "addon: checksum mismatch: expected $sum, got $got (nothing was installed)"
+  [ "$signed" = 1 ] && ad_verify "$tmp/a.tgz" "$tmp/a.sig"
+  if [ -n "$sum" ]; then
+    case $sum in *[!0-9a-fA-F]*) die "addon: bad checksum: $sum";; esac
+    got=$(ad_sha256 "$tmp/a.tgz")
+    [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "addon: checksum mismatch: expected $sum, got $got (nothing was installed)"
+  elif [ "$signed" = 0 ]; then
+    die "addon: no checksum for $from: put $(basename "$from").sha256 next to it or pass --sha256 HEX (nothing was installed)"
+  fi
   # only now is anything looked at: safe names, plain files, one directory
   tar -tzf "$tmp/a.tgz" > "$tmp/list" 2> /dev/null || die "addon: not a tar.gz archive"
   if grep -qE '^/|(^|/)\.\.(/|$)' "$tmp/list"; then die "addon: archive has unsafe paths (nothing was installed)"; fi
@@ -122,7 +156,15 @@ ad_install() {
   d=$(find "$tmp/x" -mindepth 1 -maxdepth 1 -type d | head -1)
   [ -n "$d" ] && [ -f "$d/tando-dash" ] && [ -f "$d/VERSION" ] || die "addon: archive has no tando-dash and VERSION"
   v=$(tr -d ' \n' < "$d/VERSION")
-  case $v in [0-9]*.[0-9]*.[0-9]*) case $v in *[!0-9.]*) v="";; esac;; *) v="";; esac
+  # X.Y.Z; a local archive may be a checkout's own build, X.Y.Z+<sha>[-dirty] (install.sh makes one)
+  case $v in
+    *+*) b=${v#*+}
+         [ "$isfile" = 1 ] || v=""
+         case ${v%%+*} in [0-9]*.[0-9]*.[0-9]*) case ${v%%+*} in *[!0-9.]*) v="";; esac;; *) v="";; esac
+         case ${b%-dirty} in ""|*[!0-9a-f]*) v="";; esac;;
+    [0-9]*.[0-9]*.[0-9]*) case $v in *[!0-9.]*) v="";; esac;;
+    *) v="";;
+  esac
   [ -n "$v" ] || die "addon: the archive's VERSION is not X.Y.Z"
   [ "$pinned" = 0 ] || [ "$v" = "$ver" ] || die "addon: the archive holds version $v, not $ver (nothing was installed)"
   chmod 755 "$d/tando-dash"
@@ -146,20 +188,17 @@ ad_install() {
   for f in "$AD_LIB"/*; do
     case ${f##*/} in current|"$v") ;; *) [ -d "$f" ] && rm -rf "${f:?}";; esac
   done
-  echo "dashboard $v installed: $(ad_tilde "$AD_BIN") -> $(ad_tilde "$AD_LIB")/$v (checksum ok)"
-  [ "$v" = "$client" ] || echo "note: the client is $client and the dashboard is $v: use matching versions (tando addon install dashboard)"
+  echo "dashboard $v installed: $(ad_tilde "$AD_BIN") -> $(ad_tilde "$AD_LIB")/$v ($([ "$signed" = 1 ] && echo signature || echo checksum) ok)"
+  # a running tando-dash is the old program (old API, old page): stop it, the next start is this one
+  ad_stop
+  [ "${v%%+*}" = "$client" ] || echo "note: the client is $client and the dashboard is $v: use matching versions (tando addon install dashboard)"
   case ":$PATH:" in *":$(dirname "$AD_BIN"):"*) ;; *) echo "add $(ad_tilde "$(dirname "$AD_BIN")") to PATH to run tando-dash by name; \`tando dashboard\` works without it";; esac
   echo "Open it: tando dashboard   (or the menu bar's Open dashboard)"
 }
 
 ad_uninstall() {
-  local p i did="" f
-  if p=$(ad_running_pid); then
-    kill "$p" 2> /dev/null
-    i=0; while kill -0 "$p" 2> /dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
-    kill -0 "$p" 2> /dev/null && kill -9 "$p" 2> /dev/null
-    echo "stopped tando-dash (pid $p)"
-  fi
+  local did="" f
+  ad_stop
   if [ -L "$AD_BIN" ]; then
     case $(readlink "$AD_BIN") in *lib/tando-dash/*) rm -f "$AD_BIN"; echo "removed $(ad_tilde "$AD_BIN")"; did=1;; esac
   fi
@@ -174,13 +213,19 @@ ad_uninstall() {
 }
 
 ad_status() {
-  local inst client p port
-  inst=$(ad_installed); client=$(ad_client)
+  local inst client p port bv
+  inst=$(ad_installed); client=$(ad_client_build)
   ui_box_open "tando addon"
   if [ -n "$inst" ]; then
-    ui_kv dashboard "$inst ($(ad_tilde "$AD_LIB")/current)"
-    if [ "$inst" = "$client" ]; then ui_kv client "$client (same version)"
-    else ui_kv client "$client: versions differ, run tando addon install dashboard"; fi
+    # the binary's own --version: the VERSION file beside it can be right while the binary is not
+    bv=$(ad_binver)
+    ui_kv dashboard "${bv:-unreadable} ($(ad_tilde "$AD_LIB")/current)"
+    # X.Y.Z decides; a dashboard built from a checkout (+<sha>) must also be this commit's
+    if [ -z "$bv" ] || [ "${bv%%+*}" != "${client%%+*}" ]; then
+      ui_kv client "$client: versions differ, run tando addon install dashboard"
+    elif [ "$bv" != "$client" ] && [ "$bv" != "${bv%%+*}" ]; then
+      ui_kv client "$client: dashboard from another commit, run ./install.sh"
+    else ui_kv client "$client (same version)"; fi
   else
     ui_kv dashboard "not installed (tando addon install dashboard)"
     ui_kv client "$client"

@@ -109,15 +109,21 @@ Around it:
 
 ## Install
 
-From a release archive (see the Releases page; the `.sha256` file is checked for you):
+One line, the latest release (its signature is checked against the key inside `install.sh`;
+a file that does not match is refused):
 
-    ./install.sh --from tando-0.2.2.tar.gz
+    curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash
+
+Pin a version with `TANDO_VERSION=0.2.3` before `bash`; pass options as `| bash -s -- --prefix DIR`.
+Releases are signed from 0.2.3 on: 0.2.2 and older install only with `--sha256 HEX` from the
+release page, or from the archive (`./install.sh --from tando-0.2.2.tar.gz` checks its `.sha256`).
 
 From a checkout (needs Go to build the server programs):
 
     git clone https://github.com/rasisbuldan/tando && cd tando && ./install.sh
 
-Both put `tando` in `~/.local/bin`. Use `--prefix DIR` or `--system` to install elsewhere.
+Both put `tando` in `~/.local/bin`. Use `--prefix DIR` or `--system` to install elsewhere. To
+update, run the same line again, then `tando host setup <host>` for each server.
 Homebrew, npm and apt packages are planned. They do not exist yet.
 
 ## Quickstart

@@ -1,26 +1,43 @@
 #!/bin/bash
 # install.sh: install the tando client as a self-contained tree with a `tando` command on PATH.
 #
+#   curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash
+#                                        the latest GitHub release, signature checked, into ~/.local
+#                                        (pass options after `bash -s --`; TANDO_VERSION=0.2.3 pins one)
 #   ./install.sh                         from this checkout (or an unpacked release) into ~/.local
 #   ./install.sh --prefix DIR            into DIR (DIR/bin/tando, DIR/lib/tando/...)
 #   ./install.sh --system                into /usr/local, using sudo when it is not writable
 #   ./install.sh --from FILE|URL         from a release archive (.tar.gz): a path, file://, https://
-#   ./install.sh --version 0.2.0         from the GitHub release v0.2.0 of $TANDO_REPO
-#   --sha256 HEX                         expected checksum of the archive; without it the archive's
-#                                        <url>.sha256 is fetched from the same place
-#   --insecure                           allow a plain http:// --from (refused otherwise: the archive
-#                                        and its .sha256 could both be swapped on the way)
+#   ./install.sh --version 0.2.3         from the GitHub release v0.2.3 of $TANDO_REPO
+#   ./install.sh --latest                from the newest GitHub release (what `curl | bash` does)
+#   --sha256 HEX                         expected checksum of the archive. A download must carry a
+#                                        signature (<url>.sig, made with the release key below);
+#                                        a release without one (0.2.2 and older) installs only with
+#                                        --sha256 HEX taken from a place you trust
+#   --insecure                           allow a plain http:// --from (refused otherwise)
 #   --no-completions                     skip the bash and zsh completion files
 #
-# Needs only what tando needs: /bin/bash (3.2 or newer), ssh, rsync, and curl for downloads.
+# Needs only what tando needs: /bin/bash (3.2 or newer), ssh, rsync, and curl for downloads;
+# ssh-keygen (OpenSSH 8.1 or newer) checks the signature.
 # Layout: PREFIX/lib/tando/ holds bin/, lib/, server/ (with the Go programs in server/linux-<cpu>/),
 # templates/, completions/, macos/ (the menu bar app's source: tando menubar install), VERSION, .manifest;
 # PREFIX/bin/tando is a symlink to it; completions go to PREFIX/share/bash-completion/completions/tando
-# and PREFIX/share/zsh/site-functions/_tando. An update replaces the tree in one rename.
+# and PREFIX/share/zsh/site-functions/_tando. An update replaces the tree in one rename, and
+# replaces the dashboard add-on (~/.local/lib/tando-dash) when it is installed and differs.
 # uninstall.sh removes exactly what .manifest lists. Settings in ~/.config/tando are never touched.
 set -u
 REPO=${TANDO_REPO:-rasisbuldan/tando}
-prefix=$HOME/.local system=0 from="" version="" sum="" comps=1 SUDO="" insecure=0 proto="=https,file"
+# where release assets are: <base>/v<version>/tando-<version>.tar.gz (tests point it at a file:// tree)
+BASE=${TANDO_RELEASE_URL:-https://github.com/$REPO/releases/download}
+# The release signing keys, in ssh-keygen's allowed_signers format (principal tando-release,
+# namespace tando-release). The same lines are in lib/release-keys, which `tando addon install`
+# reads; test/install-test.sh checks that the two agree. docs/RELEASING.md says how to make the key
+# and how to rotate it (an old key stays listed, with valid-before, until its releases are gone).
+# TANDO_RELEASE_KEYS=<file> replaces them (tests, forks).
+RELEASE_KEYS='
+'
+prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file"
+self=${BASH_SOURCE[0]:-}   # empty when the script comes on stdin (curl ... | bash)
 
 die() { echo "install: $*" >&2; exit 1; }
 say() { echo "install: $*"; }
@@ -30,10 +47,12 @@ while [ $# -gt 0 ]; do
     --system) system=1; prefix=/usr/local;;
     --from) from=${2:-}; shift;;
     --version) version=${2:-}; shift;;
+    --latest) latest=1;;
     --sha256) sum=${2:-}; shift;;
     --no-completions) comps=0;;
     --insecure) insecure=1;;
-    -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
+    -h|--help) [ -f "$self" ] && sed -n '2,/^set -u/p' "$self" | sed '$d; s/^# \{0,1\}//'
+               [ -f "$self" ] || echo "see https://github.com/$REPO/blob/main/install.sh"; exit 0;;
     *) die "unknown argument: $1 (see --help)";;
   esac
   shift
@@ -60,13 +79,50 @@ sha256() {
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tando-install.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
 
+# verify <file> <sig> <name>: the signature is good and made by a release key, else stop. SSHSIG
+# (ssh-keygen -Y): no tool beyond OpenSSH, which tando needs anyway.
+verify() {
+  if [ -n "${TANDO_RELEASE_KEYS:-}" ]; then
+    cp "$TANDO_RELEASE_KEYS" "$tmp/keys" 2> /dev/null || die "cannot read TANDO_RELEASE_KEYS=$TANDO_RELEASE_KEYS"
+  else printf '%s\n' "$RELEASE_KEYS" > "$tmp/keys"; fi
+  grep -q '^tando-release ' "$tmp/keys" ||
+    die "this install.sh has no release key, so it cannot check $3's signature. Nothing was installed.
+  Pass --sha256 HEX from a place you trust, or install from a checkout (./install.sh)"
+  command -v ssh-keygen > /dev/null 2>&1 || die "ssh-keygen (OpenSSH) is needed to check the signature of $3"
+  if ssh-keygen -Y verify -f "$tmp/keys" -I tando-release -n tando-release -s "$2" < "$1" > "$tmp/verify" 2>&1; then
+    say "signature ok: $(sed -n 's/.* with \(.*\)/\1/p' "$tmp/verify" | head -1)"
+    return 0
+  fi
+  grep -qi 'unknown option\|illegal option\|usage:' "$tmp/verify" &&
+    die "this ssh-keygen cannot check signatures (OpenSSH 8.1 or newer has -Y verify); nothing was installed"
+  die "SIGNATURE CHECK FAILED for $3: it is not what the tando release key signed
+  ($(head -1 "$tmp/verify")). Nothing was installed. Do not use this file; download it again
+  from https://github.com/$REPO/releases or report it."
+}
+
 # ---- source tree -------------------------------------------------------------------------------
 
+# no --from, no version: this script's own tree when it sits in one (a checkout, an unpacked
+# release), else the latest release (curl ... | bash)
+if [ -z "$from" ] && [ -z "$version" ]; then
+  if [ "$latest" = 0 ] && [ -n "$self" ] && [ -f "$self" ]; then
+    d=$(cd "$(dirname "$self")" && pwd -P)
+    [ -f "$d/bin/tando" ] && [ -f "$d/lib/common.sh" ] || latest=1
+  else latest=1; fi
+fi
+if [ "$latest" = 1 ] && [ -z "$version" ]; then
+  [ -z "${TANDO_RELEASE_URL:-}" ] || die "TANDO_RELEASE_URL is set: name the version (TANDO_VERSION=X.Y.Z or --version)"
+  command -v curl > /dev/null 2>&1 || die "curl is needed to download tando"
+  # GitHub answers /releases/latest with a redirect to /releases/tag/v<version>
+  u=$(curl -fsSIL --proto =https --proto-redir =https -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
+    die "cannot reach https://github.com/$REPO/releases/latest"
+  version=${u##*/tag/}
+  [ "$version" != "$u" ] || die "no release found at https://github.com/$REPO/releases (got $u)"
+fi
 if [ -n "$version" ]; then
   case $version in v*) version=${version#v};; esac
   case $version in *[!0-9.]*|"") die "bad version: $version";; esac
-  case $REPO in OWNER/*) die "set TANDO_REPO=<owner>/<repo> (this install.sh has no default)";; esac
-  from=https://github.com/$REPO/releases/download/v$version/tando-$version.tar.gz
+  from=$BASE/v$version/tando-$version.tar.gz
 fi
 
 if [ -n "$from" ]; then
@@ -79,24 +135,33 @@ if [ -n "$from" ]; then
   esac
   # a relative path (dist/tando-0.2.2.tar.gz) is a path too
   case $from in /*|file://*|http://*|https://*) ;; *) [ ! -f "$from" ] || from=$PWD/$from;; esac
+  name=${from##*/}
+  signed=0
   case $from in
     /*) cp "$from" "$tmp/a.tgz" || die "cannot read $from"
-        [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256");;
+        # a local archive: its signature when it has one next to it, else its .sha256 (your own build)
+        if [ -f "$from.sig" ]; then cp "$from.sig" "$tmp/a.sig" && signed=1
+        else [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256"); fi;;
     file://*|http://*|https://*)
       say "downloading $from"
       curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.tgz" "$from" || die "download failed: $from"
-      if [ -z "$sum" ]; then
-        curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sha256" "$from.sha256" ||
-          die "no checksum: $from.sha256 not found (pass --sha256 HEX)"
-        sum=$(cut -d' ' -f1 < "$tmp/a.sha256")
-      fi;;
+      # a download is trusted by its signature; a checksum from the same place proves nothing more
+      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "$from.sig" 2> /dev/null; then signed=1
+      elif [ -z "$sum" ]; then
+        die "$name has no signature ($from.sig not found), so it cannot be checked. Nothing was installed.
+  Releases are signed from 0.2.3 on; for an older one pass --sha256 HEX from a place you trust."
+      else say "warning: $name is not signed; trusting the --sha256 you gave"; fi;;
     *) die "--from takes a path, a file:// or an https:// URL";;
   esac
-  [ -n "$sum" ] || die "no checksum for $from (pass --sha256 HEX, or put $from.sha256 next to it)"
-  case $sum in *[!0-9a-fA-F]*) die "bad checksum: $sum";; esac
-  got=$(sha256 "$tmp/a.tgz")
-  [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "checksum mismatch: expected $sum, got $got"
-  say "checksum ok ($got)"
+  [ "$signed" = 1 ] && verify "$tmp/a.tgz" "$tmp/a.sig" "$name"
+  if [ -n "$sum" ]; then
+    case $sum in *[!0-9a-fA-F]*) die "bad checksum: $sum";; esac
+    got=$(sha256 "$tmp/a.tgz")
+    [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "checksum mismatch: expected $sum, got $got"
+    say "checksum ok ($got)"
+  elif [ "$signed" = 0 ]; then
+    die "no signature and no checksum for $from (pass --sha256 HEX, or put $name.sha256 next to it)"
+  fi
   # refuse absolute names and ".." before unpacking
   tar -tzf "$tmp/a.tgz" > "$tmp/list" || die "not a tar.gz archive"
   if grep -qE '^/|(^|/)\.\.(/|$)' "$tmp/list"; then die "archive has unsafe paths"; fi
@@ -105,12 +170,14 @@ if [ -n "$from" ]; then
   src=$(find "$tmp/x" -mindepth 1 -maxdepth 1 -type d | head -1)
   [ "$(find "$tmp/x" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 1 ] || die "archive must hold one directory"
 else
-  src=$(cd "$(dirname "$0")" && pwd -P)
+  src=$(cd "$(dirname "$self")" && pwd -P)
 fi
 [ -f "$src/bin/tando" ] && [ -f "$src/lib/common.sh" ] && [ -d "$src/server" ] ||
   die "$src does not look like tando (bin/tando, lib/common.sh, server/)"
 ver=$(tr -d ' \n' < "$src/VERSION" 2> /dev/null)
 [ -n "$ver" ] || ver=unknown
+# the signature covers the bytes, not the file name: an older signed archive renamed is refused
+[ -z "$version" ] || [ "$ver" = "$version" ] || die "the archive holds tando $ver, not $version; nothing was installed"
 
 # ---- install -----------------------------------------------------------------------------------
 
@@ -194,6 +261,49 @@ fi
 
 "$prefix/bin/tando" help > /dev/null 2>&1 || die "installed, but $prefix/bin/tando help fails"
 say "tando $ver installed: $prefix/bin/tando -> $dest"
+
+# ---- the dashboard add-on ----------------------------------------------------------------------
+# tando-dash (~/.local/lib/tando-dash, `tando addon install dashboard`) is built for one tando: an
+# older one left beside a new CLI refuses it or reads it wrong. When the add-on is installed and
+# its binary is not this exact build, replace it: from a checkout, build it here (Go and npm, as
+# scripts/release-dashboard.sh does); from a release, download that release's add-on (signed).
+# `tando addon install` stops a running tando-dash, so the next start is the new one. Only for an
+# install the dashboard uses (~/.local, or what PATH or menubar.conf names), or TANDO_INSTALL_DASH=1;
+# TANDO_INSTALL_DASH=0 skips it.
+dash_refresh() {
+  local lib=$HOME/.local/lib/tando-dash have want plat mb="" f=""
+  [ -x "$lib/current/tando-dash" ] || return 0
+  case ${TANDO_INSTALL_DASH:-} in
+    0) return 0;;
+    1) ;;
+    *) [ -f "$HOME/.config/tando/menubar.conf" ] && mb=$(sed -n 's/^tando=//p' "$HOME/.config/tando/menubar.conf" | head -1)
+       [ "$prefix" = "$HOME/.local" ] || [ "$mb" = "$prefix/bin/tando" ] ||
+         [ "$(command -v tando 2> /dev/null)" = "$prefix/bin/tando" ] || return 0;;
+  esac
+  want=$ver$(cat "$dest/BUILD" 2> /dev/null | head -1)
+  have=$("$lib/current/tando-dash" --version 2> /dev/null | head -1)
+  [ "$have" = "tando-dash $want" ] && return 0
+  say "the dashboard add-on is ${have:-unreadable}, this tando is $want: replacing it"
+  if [ -f "$src/addons/dashboard/server/go.mod" ]; then
+    case $(uname -s)/$(uname -m) in
+      Darwin/*) plat=darwin-universal;; Linux/x86_64|Linux/amd64) plat=linux-amd64;; Linux/aarch64|Linux/arm64) plat=linux-arm64;;
+      *) say "warning: no dashboard build for $(uname -sm)"; return 0;;
+    esac
+    if ! command -v go > /dev/null 2>&1 || ! command -v npm > /dev/null 2>&1; then
+      say "warning: the dashboard add-on is out of date and building it needs Go and npm: install them and
+  run ./install.sh again, or remove it (tando addon uninstall dashboard)"
+      return 0
+    fi
+    "$src/scripts/release-dashboard.sh" --only "$plat" --version "$want" --out "$tmp/dash" > "$tmp/dash.out" 2>&1 &&
+      f=$tmp/dash/tando-dash-$want-$plat.tar.gz && [ -f "$f" ] ||
+      { sed 's/^/  /' "$tmp/dash.out" | tail -5 >&2; say "warning: could not build the dashboard add-on (scripts/release-dashboard.sh)"; return 0; }
+    set -- --from "$f"
+  else set -- --version "$ver"; fi
+  "$prefix/bin/tando" addon install dashboard "$@" > "$tmp/dash.out" 2>&1; f=$?
+  sed 's/^/  /' "$tmp/dash.out"
+  [ "$f" = 0 ] || say "warning: the dashboard add-on was not replaced: run tando addon install dashboard"
+}
+dash_refresh
 case ":$PATH:" in
   *":$prefix/bin:"*) ;;
   *) say "add $prefix/bin to PATH, e.g.  echo 'export PATH=\"$prefix/bin:\$PATH\"' >> ~/.zshrc";;

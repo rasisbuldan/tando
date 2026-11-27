@@ -11,11 +11,15 @@
 # is IO::Compress::Gzip with no file name and a zero timestamp. Only the files listed below
 # ship (no tests, examples or benchmarks).
 #
-# Contents: tando-<v>/{bin/tando, lib/*.sh, lib/*.js, lib/help.txt, lib/help-conf.txt, server/*, templates/*, completions/*,
+# Contents: tando-<v>/{bin/tando, lib/*.sh, lib/*.js, lib/help.txt, lib/help-conf.txt, lib/release-keys, server/*, templates/*, completions/*,
 # macos/menubar/*.swift, install.sh, uninstall.sh,
 # VERSION, README.md, CHANGELOG.md, LICENSE if present}, and the Go server programs for both CPUs as
 # server/linux-{amd64,arm64}/<name>, built here by scripts/build-server.sh (Go needed; same Go
 # version, same bytes). server/legacy/ does not ship. dist/SHA256SUMS lists the archive.
+#
+# Signing: with TANDO_SIGN_KEY=<path to the release key> the archive and SHA256SUMS get a .sig
+# next to them (ssh-keygen -Y sign), which install.sh checks with the public key it carries. Without
+# it the build is unsigned and says so: never publish that (docs/RELEASING.md).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
@@ -43,7 +47,7 @@ export SOURCE_DATE_EPOCH
 files() {
   local f c
   {
-    for f in bin/tando lib/*.sh lib/*.js lib/help.txt lib/help-conf.txt server/* templates/* completions/* macos/menubar/*.swift install.sh uninstall.sh VERSION \
+    for f in bin/tando lib/*.sh lib/*.js lib/help.txt lib/help-conf.txt lib/release-keys server/* templates/* completions/* macos/menubar/*.swift install.sh uninstall.sh VERSION \
              README.md CHANGELOG.md LICENSE; do
       [ -f "$f" ] && printf '%s\t%s\n' "$f" "$f"
     done
@@ -88,6 +92,22 @@ build() {
   ( cd "$d" && sha256 "tando-$V.tar.gz" > "tando-$V.tar.gz.sha256" && cp "tando-$V.tar.gz.sha256" SHA256SUMS )
 }
 
+
+# sign <file>: <file>.sig, an SSH signature (ssh-keygen -Y sign, namespace tando-release) made with
+# TANDO_SIGN_KEY (a private key file, or its .pub when the key is in ssh-agent), then checked
+# against lib/release-keys (TANDO_RELEASE_KEYS replaces it): a release signed with a key that
+# install.sh does not carry would be refused by every user. Nothing without TANDO_SIGN_KEY.
+sign() {
+  [ -n "${TANDO_SIGN_KEY:-}" ] || return 0
+  rm -f "$1.sig"
+  ssh-keygen -Y sign -f "$TANDO_SIGN_KEY" -n tando-release "$1" 2> "$1.sig.err" ||
+    { cat "$1.sig.err" >&2; rm -f "$1.sig.err"; echo "release: cannot sign $1 with TANDO_SIGN_KEY" >&2; return 1; }
+  rm -f "$1.sig.err"
+  ssh-keygen -Y verify -f "${TANDO_RELEASE_KEYS:-$ROOT/lib/release-keys}" -I tando-release -n tando-release \
+      -s "$1.sig" < "$1" > /dev/null 2>&1 ||
+    { echo "release: the signature of ${1##*/} does not verify against ${TANDO_RELEASE_KEYS:-lib/release-keys}: TANDO_SIGN_KEY is not a release key (docs/RELEASING.md)" >&2; return 1; }
+}
+
 # sha256 <file>: "<hex>  <file>" with whatever this system has
 sha256() {
   if command -v shasum > /dev/null 2>&1; then shasum -a 256 "$1"
@@ -110,6 +130,10 @@ if [ "$check" = 1 ]; then
 fi
 
 build "$out" "$ROOT/dist/server" || exit 1
+rm -f "$out/tando-$V.tar.gz.sig" "$out/SHA256SUMS.sig"
+sign "$out/tando-$V.tar.gz" && sign "$out/SHA256SUMS" || exit 1
 echo "release: $(files "$ROOT/dist/server" | wc -l | tr -d ' ') files, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
 echo "  ${out#"$ROOT"/}/tando-$V.tar.gz  $(wc -c < "$out/tando-$V.tar.gz" | tr -d ' ') bytes"
 echo "  $(cat "$out/tando-$V.tar.gz.sha256")"
+if [ -n "${TANDO_SIGN_KEY:-}" ]; then echo "  signed: tando-$V.tar.gz.sig, SHA256SUMS.sig"
+else echo "  UNSIGNED (TANDO_SIGN_KEY not set): do not publish this; install.sh refuses a release without a signature"; fi

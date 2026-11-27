@@ -12,14 +12,21 @@
 
 ```
 test/all.sh && test/portability.sh             # the full tier and portability green, on a Mac
-$EDITOR VERSION CHANGELOG.md                   # 0.2.0; move "Unreleased" under "## 0.2.0 - <date>"
+$EDITOR VERSION CHANGELOG.md                   # 0.2.3; move "Unreleased" under "## 0.2.3 - <date>"
 completions/gen.sh                             # if commands changed (lint warns RL12 otherwise)
-scripts/release.sh                             # dist/tando-0.2.0.tar.gz, .sha256, SHA256SUMS
+export TANDO_SIGN_KEY=~/.ssh/tando-release     # the release key (see "Signing"); never in the repo
+scripts/release.sh                             # dist/tando-0.2.3.tar.gz, .sha256, .sig, SHA256SUMS(.sig)
+scripts/release-dashboard.sh                   # dist/tando-dash-0.2.3-<platform>.tar.gz, .sha256, .sig
 scripts/release.sh --check                     # optional: builds twice (Go from an empty cache), compares bytes
-git tag -a v0.2.0 -m 'tando 0.2.0' && git push origin v0.2.0
-gh release create v0.2.0 dist/tando-0.2.0.tar.gz dist/tando-0.2.0.tar.gz.sha256 dist/SHA256SUMS install.sh \
-  --notes-file <(sed -n '/^## 0.2.0/,/^## /p' CHANGELOG.md | sed '$d')
+git tag -a v0.2.3 -m 'tando 0.2.3' && git push origin v0.2.3
+gh release create v0.2.3 dist/tando-0.2.3.tar.gz* dist/SHA256SUMS* dist/tando-dash-0.2.3-* install.sh \
+  --notes-file <(sed -n '/^## 0.2.3/,/^## /p' CHANGELOG.md | sed '$d')
 ```
+
+`scripts/release.sh` signs only with `TANDO_SIGN_KEY` set, and checks each signature against
+`lib/release-keys` right after making it: a key that is not listed there fails the release, since
+every user would refuse it. Without the variable it builds and prints `UNSIGNED`: never publish
+that, because install.sh refuses a download without a signature.
 
 The archive holds `tando-<v>/` with `bin/tando`, `lib/*.sh`, `server/*` (the shell programs),
 `server/linux-amd64/<name>` and `server/linux-arm64/<name>` (the Go server programs, see
@@ -43,17 +50,61 @@ macOS and Linux produce the same bytes (both use zlib through IO::Compress::Gzip
 a different zlib could change the compressed stream). The build needs a full perl (Archive::Tar,
 IO::Compress::Gzip): macOS and GitHub runners have it, Debian `perl-base` alone does not.
 
+## Signing
+
+Release archives (`tando-<v>.tar.gz`, `SHA256SUMS`, each `tando-dash-<v>-<platform>.tar.gz`) are
+signed with an SSH key: `ssh-keygen -Y sign` makes `<file>.sig` (SSHSIG, namespace
+`tando-release`), and `ssh-keygen -Y verify` checks it. That is OpenSSH (8.1 or newer), which tando
+needs anyway: macOS and every supported Linux have it, so nothing extra is installed. minisign and
+cosign would be one more program to fetch, before the one being installed, and trusted the same way.
+
+The public key is in two places that must agree (test/install-test.sh I6d checks it):
+- `install.sh` (`RELEASE_KEYS`): the one-line install (`curl ... | bash`) has nothing else to trust;
+- `lib/release-keys`: shipped in the client, read by `tando addon install dashboard`.
+
+`tando host setup` installs the server programs from the installed client tree, which was checked
+when it was installed; it downloads nothing.
+
+**Making the key (once).** On the machine that makes releases, ideally with a passphrase:
+
+```
+ssh-keygen -t ed25519 -C tando-release -f ~/.ssh/tando-release
+printf 'tando-release namespaces="tando-release" %s\n' "$(cut -d' ' -f1,2 ~/.ssh/tando-release.pub)"
+```
+
+Put the printed line in `lib/release-keys` and between the quotes of `RELEASE_KEYS=` in
+`install.sh`, commit, and keep the private key off the repository (a password manager, or a
+hardware key: `TANDO_SIGN_KEY` may name the `.pub` file of a key held by ssh-agent). The first
+release made after that is the first signed one; older ones install only with `--sha256 HEX`.
+
+**Rotating it.** Make the new key as above. Add its line, and give the old line an end date so
+releases it signed stay installable until then, but nothing newer signed with it is accepted:
+
+```
+tando-release namespaces="tando-release",valid-before="20271231" ssh-ed25519 AAAA...old
+tando-release namespaces="tando-release" ssh-ed25519 AAAA...new
+```
+
+Sign the next release with the new key. Users get the new key with that release's install.sh (the
+one line reads it from `main`) and lib/release-keys. When the old key leaks, delete its line at
+once instead, and re-sign the releases that should stay installable with the new key (upload the
+new `.sig` files over the old ones).
+
 ## Installing
 
 ```
+curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash   # the latest release
+curl -fsSL .../install.sh | TANDO_VERSION=0.2.3 bash -s -- --prefix DIR                 # pinned, elsewhere
 ./install.sh                                   # from a checkout or an unpacked release, into ~/.local
 ./install.sh --system                          # /usr/local, sudo when needed
-./install.sh --from ~/Downloads/tando-0.2.0.tar.gz
-./install.sh --version 0.2.0      # from the GitHub release
-curl -fsSLO https://github.com/rasisbuldan/tando/releases/download/v0.2.0/install.sh   # then as above
+./install.sh --from ~/Downloads/tando-0.2.3.tar.gz
+./install.sh --version 0.2.3                   # from the GitHub release
 ./uninstall.sh [--prefix DIR | --system] [--purge]
 ```
 
+- Which tree: `--from` or a version (`--version`, `TANDO_VERSION`) is a release archive. Without
+  them, the tree install.sh sits in (a checkout, an unpacked release); when it sits in none (it came
+  on stdin), the latest release, found through the redirect of `github.com/<repo>/releases/latest`.
 - From a checkout, install.sh builds the Go server programs first when Go is there (else it needs
   `dist/server/` from an earlier `scripts/build-server.sh`) and copies them to `server/linux-<cpu>/`.
 - Result: `PREFIX/lib/tando/` (the tree, plus `.manifest`), `PREFIX/bin/tando` (a relative symlink
@@ -61,18 +112,35 @@ curl -fsSLO https://github.com/rasisbuldan/tando/releases/download/v0.2.0/instal
   `PREFIX/share/bash-completion/completions/tando` and `PREFIX/share/zsh/site-functions/_tando`.
 - An update copies the new tree next to the old one and switches with one `mv`; a failed install
   leaves the old one in place.
-- `--from` takes a path, `file://` or `https://` (redirects stay on https). Plain `http://` is refused,
-  because the archive and its `.sha256` could both be swapped on the way; `--insecure` allows it, and
-  should come with `--sha256 HEX` from a trusted place.
-- Archives are checked against SHA-256: `--sha256 HEX`, else `<archive>.sha256` from the same place.
-  That catches corruption and a swapped file on a mirror, not a compromised release page; for that,
-  compare with a checksum published elsewhere (the release notes, a signed tag).
+- `--from` takes a path, `file://` or `https://` (redirects stay on https). Plain `http://` is refused;
+  `--insecure` allows it, and should come with `--sha256 HEX` from a trusted place.
+- **A download must be signed.** install.sh fetches `<archive>.sig` and checks it with the keys it
+  carries; a mismatch, or a signature by any other key, stops it with `SIGNATURE CHECK FAILED` and
+  nothing installed. A download without a `.sig` is refused unless `--sha256 HEX` is given (that is
+  how 0.2.2 and older, which are unsigned, still install): a checksum from the same page as the
+  archive proves nothing the attacker could not change too. The archive's VERSION must be the
+  version asked for, so an older signed archive renamed is refused.
+- A local archive (`--from PATH`) is checked against `<archive>.sig` when it is there, else against
+  its `.sha256` (your own `scripts/release.sh` build).
+- **The dashboard add-on.** When `~/.local/lib/tando-dash` is installed and its binary does not say
+  this exact version (`tando-dash 0.2.3`, or `0.2.3+<sha>` from a checkout), install.sh replaces it:
+  from a checkout it builds it (`scripts/release-dashboard.sh --version`, Go and npm; without them it
+  says so and leaves it), from a release it runs `tando addon install dashboard` (signed download).
+  Either stops a running tando-dash; a newer tando-dash also replaces an older running one itself.
+  Only for the install the dashboard uses (`~/.local`, the `tando` on PATH, or menubar.conf's);
+  `TANDO_INSTALL_DASH=0` skips it, `=1` forces it.
 - Archives with absolute paths or `..` are refused; the archive must hold one directory.
 - Requirements: `/bin/bash` (3.2 or newer; NixOS and similar without `/bin/bash` are not supported),
-  ssh, rsync; curl for downloads; shasum, sha256sum or openssl for the checksum.
+  ssh, rsync; curl for downloads; ssh-keygen for the signature; shasum, sha256sum or openssl for a
+  checksum.
 - Tested here: install from the checkout, from a path, `file://` and `http://` with `--insecure` (a
-  local server standing in for GitHub) on macOS; plain `http://` without it is refused; from a path and the checkout on Linux (Ubuntu image); a
-  tampered archive and a 404 are refused; uninstall removes exactly what the manifest lists. Not
-  tested: the real GitHub URL, `--system` with sudo.
+  local server standing in for GitHub) on macOS; plain `http://` without it is refused; from a path
+  and the checkout on Linux (Ubuntu image); a tampered archive and a 404 are refused; uninstall
+  removes exactly what the manifest lists (test/install-test.sh). The one line as `bash < install.sh`
+  against a `file://` release tree signed with a throwaway key: the real 0.2.2 release upgraded to
+  this tree, a changed archive, a missing `.sig` and another key's signature refused
+  (test/e2e-signed.sh). Not tested: the real GitHub URL with a signed release (none exists yet),
+  `--system` with sudo.
 
-`TANDO_REPO` defaults to `rasisbuldan/tando` in install.sh; set it to install from a fork.
+`TANDO_REPO` (default `rasisbuldan/tando`) installs from a fork; `TANDO_RELEASE_URL` replaces
+`https://github.com/<repo>/releases/download` (tests), and `TANDO_RELEASE_KEYS=<file>` the keys.
