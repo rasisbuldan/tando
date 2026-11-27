@@ -66,12 +66,17 @@ func (sp *Spawner) knobs() []string {
 	if b, err := os.ReadFile(filepath.Join(sp.Root, "studio.test")); err == nil {
 		for _, w := range strings.Fields(string(b)) {
 			k, v, _ := strings.Cut(w, "=")
-			if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 9999 {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 9999 {
 				continue
 			}
 			switch k {
 			case "timeout", "conn-idle":
 				r = append(r, "--"+k, v)
+			case "overcommit": // (the test servers are containers: their kernel is not theirs to set)
+				if n <= 2 {
+					r = append(r, "--overcommit", v)
+				}
 			case "idle-s":
 				idle = v
 			}

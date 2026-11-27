@@ -67,6 +67,11 @@ type Config struct {
 	Dial             func(ctx context.Context) (DB, error)
 	Now              func() time.Time
 	Agent            *Policy // agent mode (agent.go); nil: the dashboard's studio
+	// agent mode's memory gate (agent.go hardened): the kernel's overcommit mode file and the
+	// host.conf that records a data node's (defaults: /proc/sys/vm/overcommit_memory,
+	// /opt/tando/host.conf); Overcommit, when set, is the mode instead (the test servers, which
+	// are containers: --overcommit from root's studio.test)
+	OvercommitFile, HostConf, Overcommit string
 }
 
 // Studio is one session.

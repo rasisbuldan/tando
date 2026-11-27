@@ -809,6 +809,23 @@ ST_PID=$!
 exec 6> "$E/s17.in"
 T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/s17.out" || ! kill -0 $ST_PID 2> /dev/null'
 ST_PORT=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/s17.out"); c=$(sed -n '1s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+# the memory gate (review B1): this container's kernel is not its own to set, so host setup left
+# vm.overcommit_memory alone and an agent's query is refused; studio.test's overcommit=2 then
+# stands in for a server that host setup hardened
+kmode=$(srv cat /proc/sys/vm/overcommit_memory)
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"agent\"}" \
+  "http://127.0.0.1:$ST_PORT/api/session" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
+q "SELECT 1" 5
+check "S17n a server without strict overcommit (kernel mode $kmode): agent queries refused, host_not_hardened ($CODE $(jx '%->{error}{code}'))" \
+  eval '[ "$kmode" = 2 ] || { [ "$CODE" = 403 ] && [ "$(jx "%->{error}{code}")" = host_not_hardened ]; }'
+api /api/session '{"code":"x"}'
+check "S17o a session without mode is refused (400), never the dashboard's by default" test "$CODE" = 400
+srv "test -f /etc/sysctl.d/60-tando-postgres.conf" && s17p=written || s17p=none
+check "S17p host setup in a container writes no sysctl of the shared kernel ($s17p)" test "$s17p" = none
+knobs "timeout=4 idle-s=8 overcommit=2"
+printf 'mint shop\n' >&6
+T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
+c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
 ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' \
   --data "{\"code\":\"$c\",\"mode\":\"agent\",\"db_deny\":[\"public.sess\"]}" "http://127.0.0.1:$ST_PORT/api/session" |
   sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*"mode":"agent".*/\1/p')
@@ -836,10 +853,10 @@ check "S17f an extension outside the allow-list (dblink) refuses every agent que
 api /api/a/other/query "$(jenc q1 "SELECT 1" 5)"
 check "S17g an agent session reads its own app only ($CODE)" test "$CODE" = 403
 echo "DROP EXTENSION dblink" | pgsu tando_shop > /dev/null
-# the dashboard's session on the same app is unchanged: a code minted on the same forward, no mode
+# the dashboard's session on the same app is unchanged: a code minted on the same forward, mode ro
 printf 'mint shop\n' >&6
-T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
-c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 3 ]'
+c=$(sed -n '3s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
 ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"ro\"}" "http://127.0.0.1:$ST_PORT/api/session" |
   sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
 q "SELECT token FROM sess" 5
@@ -848,6 +865,7 @@ check "S17h the dashboard's session is unchanged (db_deny and the gate are the a
 exec 6>&-
 T_UNTIL_STEP=0.2 t_until 20 eval '! kill -0 $ST_PID 2> /dev/null'; kill -TERM "$ST_PID" 2> /dev/null; wait "$ST_PID" 2> /dev/null
 echo "DROP MATERIALIZED VIEW sess_mv; DROP VIEW sess_v; DROP TABLE sess;" | pgsu tando_shop > /dev/null
+knobs "timeout=4 idle-s=8"
 check "S17i nothing left" nothing_left
 
 # ---- S12 doctor ---------------------------------------------------------------------------------

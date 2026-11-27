@@ -116,7 +116,10 @@ check "dn24 the project's role owns schema public and a migration creates a tabl
 # reads pg_extension there (SPEC open question 1), read-only, a denied table, an extension
 # outside the allow-list, the studio's clock
 bsql "CREATE TABLE agent_deny (v text); INSERT INTO agent_deny VALUES ('dn-agent-canary'); ALTER TABLE agent_deny OWNER TO tando_notes" tando_notes > /dev/null
-srv "echo timeout=4 | sudo tee /opt/tando/studio.test > /dev/null"   # (the helper's clock: 4 s)
+check "dn27a host link recorded the data node's memory overcommit mode ($(srv "sudo sed -n 's/^db_overcommit=//p' /opt/tando/host.conf"))" \
+  eval '[ "$(srv "sudo sed -n '"'"'s/^db_overcommit=//p'"'"' /opt/tando/host.conf")" = "$(srvB cat /proc/sys/vm/overcommit_memory)" ]'
+# (the data node is a container: its kernel is not its own; overcommit=2 stands in for a hardened one)
+srv "echo timeout=4 overcommit=2 | sudo tee /opt/tando/studio.test > /dev/null"   # (the helper's clock: 4 s)
 rm -f "$E/ag.in"; mkfifo "$E/ag.in"
 "$R" db studio -a notes --json < "$E/ag.in" > "$E/ag.out" 2> "$E/ag.err" &
 agpid=$!

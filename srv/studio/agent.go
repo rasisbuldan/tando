@@ -38,6 +38,7 @@ import (
 	"bufio"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -58,8 +59,8 @@ const (
 	AgentNotices     = 20
 	AgentPerMinute   = 10
 	AgentLimit       = 10 * time.Second // the statement clock (the dashboard's: 30 s)
-	AgentMaxNames    = 64    // entries in db_extensions and in db_deny
-	AgentMaxDenied   = 10000 // relations db_deny may expand to (more: refused)
+	AgentMaxNames    = 64               // entries in db_extensions and in db_deny
+	AgentMaxDenied   = 10000            // relations db_deny may expand to (more: refused)
 )
 
 // AllowedExtensions: extensions without a function that reaches the network or the file system
@@ -247,9 +248,50 @@ func (x *txn) pinned(fn func() error) error {
 	return ferr
 }
 
-// agentPrelude: the extension gate and db_deny, before anything of the request runs. A
-// refusal or an error refuses the request (the caller rolls the transaction back).
+// hardened: the database's server has strict memory overcommit (review B1). PostgreSQL has no
+// cap on a backend's memory; with the kernel's default an agent's one query (repeat, string_agg
+// over a series) can grow a backend until the OOM killer kills it, and the postmaster then ends
+// every connection of every app. With vm.overcommit_memory = 2 (tando host setup sets it:
+// pg_overcommit in tando-agent) the allocation fails in that backend instead. A local database:
+// this kernel's mode; one on a data node: the mode host link read there (host.conf
+// db_overcommit). Unreadable: not hardened.
+func (s *Studio) hardened() error {
+	mode, remote := s.cfg.Overcommit, s.cfg.PGRootCert != ""
+	if mode == "" && !remote {
+		f := s.cfg.OvercommitFile
+		if f == "" {
+			f = "/proc/sys/vm/overcommit_memory"
+		}
+		b, _ := os.ReadFile(f)
+		mode = strings.TrimSpace(string(b))
+	}
+	if mode == "" && remote {
+		f := s.cfg.HostConf
+		if f == "" {
+			f = "/opt/tando/host.conf"
+		}
+		b, _ := os.ReadFile(f)
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(l, "db_overcommit="); ok {
+				mode = strings.TrimSpace(v)
+			}
+		}
+	}
+	if mode == "2" {
+		return nil
+	}
+	if remote {
+		return &agentRefusal{code: "host_not_hardened", msg: "the data node's strict memory overcommit is not recorded here (one query could get PostgreSQL's processes killed there): a person runs tando host setup on the data node, then tando host link again"}
+	}
+	return &agentRefusal{code: "host_not_hardened", msg: "this server lets memory be overcommitted (vm.overcommit_memory is not 2), so one query could get PostgreSQL's processes killed: a person runs tando host setup on it (pg_overcommit)"}
+}
+
+// agentPrelude: the memory gate, the extension gate and db_deny, before anything of the request
+// runs. A refusal or an error refuses the request (the caller rolls the transaction back).
 func (x *txn) agentPrelude() error {
+	if err := x.s.hardened(); err != nil {
+		return err
+	}
 	var bad string
 	var ds []denied
 	var derr error
@@ -446,7 +488,7 @@ func (s *Studio) policy(w http.ResponseWriter, r *http.Request) {
 	for _, e := range all {
 		j.obj().k("name").s(e).k("allowed").bool(ok[e]).end()
 	}
-	j.aend().k("deny").arr()
+	j.aend().k("hardened").bool(s.hardened() == nil).k("deny").arr()
 	for _, d := range ds {
 		j.obj().k("schema").s(d.schema).k("name").s(d.name).k("kind").s(d.kind).end()
 	}

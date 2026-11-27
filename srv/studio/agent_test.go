@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func newAgent(t *testing.T, f *fakeDB, p *Policy, limit time.Duration) *Studio {
 	t.Helper()
 	s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop",
 		Database: "tando_shop", Password: "pw", Port: port, Idle: time.Hour, StmtLimit: limit,
-		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }, Agent: p})
+		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }, Agent: p, Overcommit: "2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,5 +553,52 @@ func TestAgentClockAndLockWait(t *testing.T) {
 	}
 	if get(Config{StmtLimit: DefaultLimit}, "lock_timeout") != "2s" || get(Config{StmtLimit: DefaultLimit}, "statement_timeout") != "32000ms" {
 		t.Error("the dashboard's settings changed")
+	}
+}
+
+// Review B1: agent mode needs strict memory overcommit where the database is: this kernel's
+// mode for a local database, the mode host link recorded for one on a data node; anything else,
+// unreadable included, is host_not_hardened before anything runs
+func TestAgentHardenedGate(t *testing.T) {
+	dir := t.TempDir()
+	write := func(n, v string) string {
+		p := dir + "/" + n
+		os.WriteFile(p, []byte(v), 0o644)
+		return p
+	}
+	for _, c := range []struct {
+		name               string
+		file, conf, rootCA string
+		ok                 bool
+	}{
+		{"local, strict", write("oc2", "2\n"), "", "", true},
+		{"local, heuristic", write("oc0", "0\n"), "", "", false},
+		{"local, always", write("oc1", "1\n"), "", "", false},
+		{"local, unreadable", dir + "/none", "", "", false},
+		{"data node recorded strict", "", write("h2", "role=app\ndb_host=data-1\ndb_overcommit=2\n"), "/ca.pem", true},
+		{"data node recorded 0", "", write("h0", "db_host=data-1\ndb_overcommit=0\n"), "/ca.pem", false},
+		{"data node not recorded", write("oc2b", "2\n"), write("hn", "db_host=data-1\n"), "/ca.pem", false},
+	} {
+		f := (&agentFake{exts: []string{"plpgsql"}}).db()
+		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
+			Agent: &Policy{}, OvercommitFile: c.file, HostConf: c.conf, PGRootCert: c.rootCA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT 1"})
+		switch {
+		case c.ok && code != 200:
+			t.Errorf("%s: %d %s", c.name, code, body)
+		case !c.ok && (code != 403 || r.Error == nil || r.Error.Code != "host_not_hardened" || len(f.explains) != 0):
+			t.Errorf("%s: %d %s", c.name, code, body)
+		}
+	}
+	// the dashboard's studio has no such gate
+	f := newFake(nil)
+	s, _ := newStudio(t, f)
+	s.cfg.OvercommitFile = dir + "/oc0"
+	if q, w := query(t, s, "SELECT 1"); w.Code != 200 || q.Error != nil {
+		t.Errorf("dashboard: %d", w.Code)
 	}
 }

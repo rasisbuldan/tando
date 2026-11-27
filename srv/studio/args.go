@@ -21,6 +21,7 @@ import (
 //
 //	serve --fd --app APP --host NAME --admin USER --port N --idle-s SECONDS [--env FILE]
 //	      [--mode agent --ext NAME,... --deny SCHEMA.TABLE,...]   (an agent session: agent.go; "-": none)
+//	      [--overcommit 0|1|2]                                    (tests: the kernel's mode for agent.go hardened)
 //
 // listens on the socket passed as fd 3, reads the app's DATABASE_URL from its env file
 // (/opt/tando/apps/<app>/env; --env for tests) and has no heartbeat (stdin's EOF still ends it).
@@ -111,6 +112,11 @@ func ParseArgs(a []string) (Args, error) {
 			} else {
 				r.Cfg.Agent.Deny = SplitList(v)
 			}
+		case "--overcommit": // (tests: the mode instead of the kernel's; root's studio.test)
+			if v != "0" && v != "1" && v != "2" {
+				return r, errors.New("bad value for --overcommit")
+			}
+			r.Cfg.Overcommit = v
 		case "--cred":
 			r.Cred, anySock = v, true
 		case "--pg":

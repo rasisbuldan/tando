@@ -60,7 +60,7 @@ func (g *svcRig) spawn(h *Helper) error {
 	g.mu.Unlock()
 	s, err := New(context.Background(), Config{App: h.App, Host: h.Host, Admin: h.Admin, Role: Role(h.App),
 		Database: Role(h.App), Password: "pw-" + h.App, Port: h.Port, Idle: time.Hour, StmtLimit: 30 * time.Second,
-		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }, Agent: h.Agent})
+		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }, Agent: h.Agent, Overcommit: "2"})
 	if err != nil {
 		return err
 	}
