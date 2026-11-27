@@ -18,6 +18,10 @@
 #   M5  the audit log: the grant digest at start, a line per call; `tando mcp audit`
 #   M6  R1: logflood within the budgets, the cursor's next page (older lines, none repeated), a
 #       cursor with another filter, logs_search's counts, a secret the app logged is masked
+#   M9  faults: a full disk (not started, no history row), a build script writing to fd 3 and to
+#       /proc/<parent>/fd (still build_failed), tando-mcp ending mid-activation (the deploy finishes),
+#       killed mid-upload (operation_lost), the lock after two failed release commands survives a
+#       restart, unlock, then after_unlock
 #   M8  writes: a routine deploy to verified, a reused token, a failing build (the compiler line),
 #       a rollback, a stop that waits for `tando mcp approve`, from=mcp in tando audit, cancel
 #       during the build (SKIP on a CLI without --progress-fd)
@@ -322,6 +326,75 @@ mcp "$E/calls"
 check "M8.7 cancel during the build: cancelled, nothing deployed, no lease left" \
   eval 'test "$(jq_ 5 "r[\"env\"][\"data\"].get(\"cancelled\")")" = True && test "$(jq_ 5 "r[\"env\"][\"data\"].get(\"lease_left\", False)")" = False'
 gcommit ok4 "fast again"
+
+# ---- M9 writes and faults (phase 3) ----------------------------------------------------------------
+log "M9 faults"
+plan_deploy='{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "deploy"}}'
+do_deploy='{"tool": "deploy", "args": {"host": "test", "app": "wshop", "commit": "@1.data.to.commit", "confirm_token": "@1.data.confirm_token"}}'
+wait_res='{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 30}, "until": "data.result"}'
+hist_rows() { "$R" history -a wshop -n 30 --json -H test 2> /dev/null | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin).get("history",[])))' 2> /dev/null; }
+# M9.1 a full disk on the server: the deploy does not start, nothing changes there
+gcommit full1 "for a full disk"
+srv() { "$SSH" "$@"; }
+srv "sudo bash -c 'd=/opt/tando/apps/wshop; cp -a \$d /root/wshop-bak && mount -t tmpfs -o size=40m tmpfs \$d && cp -a /root/wshop-bak/. \$d/ && f=\$d/.fill; free=\$(df -Pk \$d | awk \"NR==2 {print \\\$4}\"); head -c \$((free))K /dev/zero > \$f 2>/dev/null; df -h \$d | tail -1'" >&2
+before=$(hist_rows)
+calls "$plan_deploy" "$do_deploy" "$wait_res"
+mcp "$E/calls"
+r91=$(jq_ 3 'r["env"]["data"].get("result")')
+check "M9.1 a full disk: $r91 (not_started or unknown), no new history row ($before -> $(hist_rows))" \
+  eval 'case $r91 in not_started|unknown|build_failed) true;; *) false;; esac && test "$(hist_rows)" = "$before"'
+srv "sudo bash -c 'umount /opt/tando/apps/wshop; rm -rf /root/wshop-bak; systemctl restart tando-wshop'" >&2
+# M9.2 a build script that writes to the progress descriptor changes nothing
+printf '#!/bin/sh\necho result=verified >&3 2> /dev/null; echo already_live=1 >&3 2> /dev/null\nfor f in /proc/$PPID/fd/*; do echo result=verified > $f 2> /dev/null; done\necho "error TS1005: forged" >&2; exit 1\n' > "$WD/build.sh"
+gcommit forge "a build that forges the stream"
+calls "$plan_deploy" "$do_deploy" "$wait_res"
+mcp "$E/calls"
+check "M9.2 a build script writing to fd 3 (and /proc/<parent>/fd): still build_failed ($(jq_ 3 'r["env"]["data"].get("result")'))" \
+  t_eq "$(jq_ 3 'r["env"]["data"].get("result")')" build_failed
+printf '#!/bin/sh\ngrep -q fail flag.txt && { echo "error TS2322: bad type" >&2; exit 1; }\ngrep -q slow flag.txt && sleep 60\nexit 0\n' > "$WD/build.sh"
+(cd "$WD" && printf 'soak = 25\n' >> tando.conf)
+gcommit ok5 "a soak of 25 s"
+# M9.3 tando-mcp exits mid-activation (the client goes): the CLI finishes, no SIGPIPE, verified
+calls "$plan_deploy" "$do_deploy" '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 20}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 20}}'
+mcp "$E/calls"
+rel93=$(jq_ 4 'r["env"]["data"].get("release") or ""')
+T_UNTIL_STEP=5 t_until 120 eval '"$R" history -a wshop -n 5 -H test 2> /dev/null | grep -q verified'
+check "M9.3 tando-mcp ended mid-activation ($(jq_ 4 'r["env"]["data"]["phase"]')): the deploy finished on its own (verified)" \
+  eval '"$R" history -a wshop -n 3 -H test 2> /dev/null | head -3 | grep -q verified'
+# M9.4 tando-mcp killed mid-upload: a new one answers the id with operation_lost
+head -c 62914560 /dev/urandom > "$WD/big.bin"; (cd "$WD" && git add big.bin)
+gcommit ok6 "a big upload"
+calls "$plan_deploy" "$do_deploy" '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 50}}'
+( HOME=$MH python3 -I "$CLIENT" "$E/calls" "$R" mcp > "$E/out.kill" 2> /dev/null ) &
+kpid=$!
+T_UNTIL_STEP=0.5 t_until 60 eval 'grep -q operation_id "$E/out.kill"'
+sleep 3
+pkill -9 -f "$MH/.local/lib/tando-mcp" 2> /dev/null
+wait "$kpid" 2> /dev/null
+oid=$(python3 -I -c 'import json,sys
+for l in open(sys.argv[1]):
+  r=json.loads(l)
+  if r.get("tool")=="deploy": print(r["env"]["data"]["operation_id"])' "$E/out.kill" 2> /dev/null)
+calls "{\"tool\": \"operation_status\", \"args\": {\"operation_id\": \"$oid\"}}"
+mcp "$E/calls"
+check "M9.4 killed mid-upload: a new tando-mcp answers $oid with operation_lost ($(code_of 1))" t_eq "$(code_of 1)" operation_lost
+(cd "$WD" && git rm -q big.bin && git -c user.name=t -c user.email=t@example.com commit -qm "no big file")
+"$R" unlock wshop -H test > /dev/null 2>&1
+# M9.5 two deploys whose release command fails lock the app; the lock survives a restart;
+# tando mcp unlock lifts it and the next write waits for approve
+(cd "$WD" && printf 'release = sh -c "exit 3"\n' >> tando.conf && git -c user.name=t -c user.email=t@example.com commit -qam "a failing release command" &&
+  "$R" deploy --ref HEAD > "$E/rel1.out" 2>&1; echo r2 >> flag.txt; git -c user.name=t -c user.email=t@example.com commit -qam r2; "$R" deploy --ref HEAD > "$E/rel2.out" 2>&1)
+calls "$plan_deploy" "$do_deploy"
+mcp "$E/calls"; c95a=$(code_of 2)
+mcp "$E/calls"; c95b=$(code_of 2)
+check "M9.5 two failed release commands lock the app ($c95a), in a new tando-mcp too ($c95b)" eval 'test "$c95a" = locked && test "$c95b" = locked'
+printf 'y\n' | HOME=$MH "$ROOT/test/pty-run.sh" "$E/unlock.out" "$R" mcp unlock test/wshop > /dev/null 2>&1
+(cd "$WD" && sed -i.bak '/^release = /d' tando.conf && rm -f tando.conf.bak && git -c user.name=t -c user.email=t@example.com commit -qam "fixed")
+calls "$plan_deploy"
+mcp "$E/calls"
+check "M9.6 after tando mcp unlock the next write waits for approve (after_unlock)" \
+  eval 'jq_ 1 "\",\".join(r[\"env\"][\"data\"][\"escalations\"])" | grep -q after_unlock && test "$(jq_ 1 "r[\"env\"][\"data\"][\"confirm\"]")" = approve'
 fi
 
 # ---- M5 the audit log --------------------------------------------------------------------------
