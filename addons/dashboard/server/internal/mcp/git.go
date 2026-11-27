@@ -147,7 +147,9 @@ func confLines(b []byte) (map[string]string, error) {
 }
 
 // isConfSpace: bash's [:space:] in the C locale
-func isConfSpace(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' }
+func isConfSpace(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r'
+}
 
 // the tando.conf keys tando knows (lib/help-conf.txt), and the prefixed ones
 var confKeys = func() map[string]bool {

@@ -317,10 +317,11 @@ func TestResultTable(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWEnv(t, "client", "")
-			commitFile(t, e.repo, "a.txt", "1", "one")
+			sha := commitFile(t, e.repo, "a.txt", "1", "one")
 			row := tc.row
 			e.script(tc.script + "\n" + "exit 0")
 			if row != nil {
+				row["commit"] = sha
 				row["at"] = testNow.Unix() + 1
 				row["app"] = "shop"
 				if _, ok := row["release_s"]; !ok {
@@ -376,7 +377,7 @@ func TestStreamStray(t *testing.T) {
 // approve mode: the operation waits; the socket lists it; approval with the app's name starts it
 func TestApproveFlow(t *testing.T) {
 	e := newWEnv(t, "approve", "")
-	commitFile(t, e.repo, "a.txt", "1", "feat: \x1b[31mred‮ subject")
+	sha := commitFile(t, e.repo, "a.txt", "1", "feat: \x1b[31mred‮ subject")
 	e.script("echo phase=prepare >&3; echo release=20261124-040000 >&3; echo result=verified >&3")
 	closeSock, err := e.s.listenApproval()
 	if err != nil {
@@ -384,7 +385,13 @@ func TestApproveFlow(t *testing.T) {
 	}
 	defer closeSock()
 	id := e.deployOnce()
-	e.hist = append([]map[string]any{{"at": testNow.Unix() + 1, "app": "shop", "release": "20261124-040000", "kind": "deploy", "result": "verified", "release_s": nil}}, e.hist...)
+	prev := e.f.dyn
+	e.f.dyn = func(argv []string) ([]byte, bool) { // the row appears once the child ran
+		if _, err := os.Stat(e.stub + ".argv"); err == nil && len(e.hist) == 1 {
+			e.hist = append([]map[string]any{{"at": testNow.Unix() + 1, "app": "shop", "release": "20261124-040000", "kind": "deploy", "result": "verified", "release_s": nil, "commit": sha}}, e.hist...)
+		}
+		return prev(argv)
+	}
 	env, _, _ := e.call("operation_status", map[string]any{"operation_id": id, "wait_s": 0})
 	if env["data"].(map[string]any)["phase"] != "awaiting_approval" {
 		t.Fatalf("%v", env)
@@ -747,5 +754,34 @@ func TestReviewP3S1LiveConf(t *testing.T) {
 	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
 	if !strings.Contains(escs(d), escBuildChanged) || d["confirm"] != "approve" {
 		t.Fatalf("%v", d)
+	}
+}
+
+// review B4: another deploy's verified row is never this operation's result
+func TestReviewP3B4Foreign(t *testing.T) {
+	for _, tc := range []struct{ name, script string }{
+		{"build fails, another deploy lands", "echo phase=build >&3; exit 1"},
+		{"a forged release= of the other deploy", "echo release=20261124-050505 >&3; exit 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWEnv(t, "client", "")
+			commitFile(t, e.repo, "a.txt", "1", "one")
+			e.script(tc.script)
+			started := false
+			prev := e.f.dyn
+			e.f.dyn = func(argv []string) ([]byte, bool) {
+				if started { // a CI deploy of another commit went live meanwhile
+					e.hist = []map[string]any{{"at": testNow.Unix() + 3, "app": "shop", "release": "20261124-050505", "kind": "deploy",
+						"result": "verified", "release_s": nil, "commit": strings.Repeat("ab", 20)}}
+				}
+				return prev(argv)
+			}
+			id := e.deployOnce()
+			started = true
+			d := e.waitOp(id)
+			if d["result"] == "verified" || d["result"] == "superseded" || d["live"] == true {
+				t.Fatalf("another deploy's row was taken: %v", d)
+			}
+		})
 	}
 }

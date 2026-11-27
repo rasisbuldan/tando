@@ -464,6 +464,14 @@ func (s *Server) precheck(o *op) *ErrBody {
 	if cur != o.plan.liveRel {
 		return confirmInvalid("state_changed")
 	}
+	// the cut-off of this operation's history rows: what the server shows just before execve
+	// (review B4), not when the plan was read
+	o.histTop = 0
+	for _, h := range snap.Get("app").Get("history").Arr() {
+		if at := h.Get("at").I64(); at > o.histTop {
+			o.histTop = at
+		}
+	}
 	if o.action == "deploy" {
 		if _, err := c.git("cat-file", "-e", string(o.plan.To.Commit)+"^{commit}"); err != nil {
 			return confirmInvalid("state_changed")
@@ -653,16 +661,38 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 			if o.action == "rollback" {
 				want = "rollback"
 			}
+			// this operation's row only (review B4): newer than the child's start, of the
+			// release the CLI named, and for a deploy that release's commit is the plan's
+			commits := map[string]string{}
+			for _, r := range snap.Get("app").Get("releases").Arr() {
+				commits[r.Get("id").Str()] = r.Get("commit").Str()
+			}
+			wantRel := st.release
+			if o.action == "rollback" {
+				wantRel = string(o.plan.To.Release)
+			}
 			for _, h := range snap.Get("app").Get("history").Arr() {
-				if h.Get("at").I64() <= o.histTop || h.Get("kind").Str() != want {
+				rel := h.Get("release").Str()
+				if h.Get("at").I64() <= o.histTop || h.Get("kind").Str() != want || wantRel == "" || rel != wantRel {
 					continue
 				}
-				if st.release == "" || h.Get("release").Str() == st.release || ev.row == nil {
-					x := h
-					ev.row = &x
-					if st.release == "" || h.Get("release").Str() == st.release {
-						break
+				if o.action == "deploy" {
+					cm := h.Get("commit").Str()
+					if cm == "" {
+						cm = commits[rel]
 					}
+					if cm != string(o.plan.To.Commit) {
+						ev.foreign = true // a row of that release, but not of this commit
+						continue
+					}
+				}
+				x := h
+				ev.row = &x
+				break
+			}
+			for _, h := range snap.Get("app").Get("history").Arr() {
+				if h.Get("at").I64() > o.histTop && h.Get("kind").Str() == want && ev.row == nil {
+					ev.other = true // another deploy reached the server meanwhile
 				}
 			}
 		}
@@ -686,6 +716,8 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 
 // evidence: what the server says after the child ended
 type evidence struct {
+	foreign bool // a row of the named release whose commit is not the plan's
+	other   bool // another operation's row is newer than this child's start
 	read  bool   // the snapshot answered
 	row   *J     // the new history row (deploy or rollback) of this operation
 	live  string // the release live now
@@ -711,7 +743,7 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 	if !ev.read {
 		return "unknown", "the server could not be read after the operation", "call app_status", tail(10)
 	}
-	unchanged := ev.row == nil && ev.live == o.plan.liveRel
+	unchanged := ev.row == nil && ev.live == o.plan.liveRel && !ev.foreign
 	switch o.action {
 	case "restart", "start":
 		if ev.state == "running" || ev.state == "static" {
