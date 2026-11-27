@@ -91,10 +91,20 @@ func (c *Call) cli(argv []string, timeout time.Duration) ([]byte, *ErrBody) {
 			return nil, e
 		}
 	}
+	res, err := c.runChild(argv, timeout)
+	return c.mapErr(argv, timeout, res, err)
+}
+
+func (c *Call) runChild(argv []string, timeout time.Duration) (tcli.Result, error) {
 	c.addSource(argv)
 	ctx, cancel := context.WithTimeout(c.ctx, timeout)
 	defer cancel()
-	res, err := s.run.Run(ctx, tcli.Req{Argv: argv, Host: host})
+	return c.s.run.Run(ctx, tcli.Req{Argv: argv, Host: c.host})
+}
+
+// mapErr: a child's end as its stdout, or the error code of 5.1
+func (c *Call) mapErr(argv []string, timeout time.Duration, res tcli.Result, err error) ([]byte, *ErrBody) {
+	s, host := c.s, c.host
 	if err == nil {
 		if host != "" {
 			s.mu.Lock()
@@ -142,6 +152,18 @@ func (c *Call) cli(argv []string, timeout time.Duration) ([]byte, *ErrBody) {
 		return nil, newErr(ecInternal, "tando-mcp built a command outside its shape table (a bug)", "a person runs `tando mcp audit -n 5`", false)
 	}
 	return nil, newErr(ecInternal, "the tando CLI could not be run", "a person runs `tando mcp audit -n 5`", false)
+}
+
+// cliPartial: cli, and on a timeout also what the child printed before it was ended (partial)
+func (c *Call) cliPartial(argv []string, timeout time.Duration) ([]byte, *ErrBody, bool) {
+	res, err := c.runChild(argv, timeout)
+	var ce *tcli.CLIError
+	if err != nil && errors.As(err, &ce) && ce.Code == "timeout" && c.ctx.Err() == nil {
+		c.s.audit.Write(Rec{Event: "child", Tool: c.tool.Name, Host: c.host, App: c.app, Argv: shapeOf(argv), Code: "timeout", Stderr: res.Stderr})
+		return res.Stdout, newErr(ecTimeoutPartial, "the read did not finish in time", "narrow since or until", false), true
+	}
+	b, e := c.mapErr(argv, timeout, res, err)
+	return b, e, false
 }
 
 func errCodeOf(err error) string {

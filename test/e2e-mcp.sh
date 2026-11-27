@@ -2,7 +2,8 @@
 # test/e2e-mcp.sh: tando mcp (the MCP add-on, addons/dashboard/server/cmd/tando-mcp) against a test
 # server, through a scripted stdio client (test/mcp-client.py). The add-on is built and installed
 # here with `tando addon install mcp --from` into the suite's own HOME (its policy lives in
-# ~/.config/tando, never TANDO_CONFIG_DIR). Apps: shop (node), docs (static).
+# ~/.config/tando, never TANDO_CONFIG_DIR). Apps: shop (node, with a failing route and a logged
+# secret), docs (static), logflood (examples/logflood), crashy (a crash loop: a down alert).
 #
 #   M0  the add-on installs; `tando mcp init` writes mcp.conf (0600; servers with status, apps with
 #       logs, never db or a write); `tando mcp check` passes, and fails on an inactive write grant
@@ -15,6 +16,10 @@
 #       lists it); --apps narrows
 #   M4  a CLI of another version: every call answers version_skew, tools/list still lists them
 #   M5  the audit log: the grant digest at start, a line per call; `tando mcp audit`
+#   M6  R1: logflood within the budgets, the cursor's next page (older lines, none repeated), a
+#       cursor with another filter, logs_search's counts, a secret the app logged is masked
+#   M7  the four error kinds of errors_list (exception, http_5xx, deploy_failed, alert) and
+#       error_get on each; requests_errors (SKIP until the CLI has N4)
 #
 # Server: TANDO_TEST_NAME / TANDO_TEST_SSH_PORT / TANDO_TEST_HTTP_PORT. Output: PASS/FAIL lines.
 # shellcheck disable=SC2034 # (values set here are read inside the eval strings of checks)
@@ -50,8 +55,8 @@ names() { jq_ "$1" '",".join(r["names"])'; }
 conf() { mkdir -p "$MH/.config/tando"; printf '%s\n' "$@" > "$MH/.config/tando/mcp.conf"; chmod 600 "$MH/.config/tando/mcp.conf"; }
 
 R0="alerts,app_status,backups,db_info,deployments,doctor,env_names,fleet_status,health,jobs,metrics,operation_status,previews"
-R1=""   # (phase 1: the R1 tools)
-ALL=$(printf '%s,%s\n' "$R0" "$R1" | tr ',' '\n' | grep . | sort | paste -sd, -)
+R1="error_get,errors_list,logs_fetch,logs_search,requests,requests_errors"
+ALL=$(printf '%s,%s\n' "$R0" "$R1" | tr ',' '\n' | sort | paste -sd, -)
 
 # ---- the server and its apps ---------------------------------------------------------------
 t_host_add test
@@ -62,9 +67,26 @@ mk_app() {
   (cd "$W/$1" && "$R" up > "$E/up.$1.out" 2>&1) || cat "$E/up.$1.out" >&2
 }
 mk_app shop
+# shop also: /boom throws (a stack trace on stderr, a 500), and it logs a secret once at start
+cat >> "$W/shop/server.js" << 'JS'
+function handleBoom() { const cart = undefined; return cart.items.length; }
+server.prependListener('request', (req, res) => {
+  if (req.url === '/boom') { try { handleBoom(); } catch (e) { console.error(e.stack); res.writeHead(500); res.end('boom\n'); } }
+});
+console.log('connecting with password=mcp-e2e-pw-123 to the queue');
+JS
+perl -0pi -e "s/^  res.writeHead\(200, \{ 'content-type': 'text\/plain' \}\);/  if (req.url === '\/boom') return;\n\$&/m" "$W/shop/server.js"
+(cd "$W/shop" && "$R" deploy > "$E/up.shop2.out" 2>&1) || cat "$E/up.shop2.out" >&2
 "$R" env set -a shop MCP_E2E_SECRET=not-for-the-agent > "$E/env.out" 2>&1 || cat "$E/env.out" >&2
 rm -rf "${W:?}/docs"; cp -R "$ROOT/examples/site" "$W/docs"; sed -i.bak "s/^app = .*/app = docs/" "$W/docs/tando.conf"
 (cd "$W/docs" && "$R" up > "$E/up.docs.out" 2>&1) || cat "$E/up.docs.out" >&2
+# logflood (examples/logflood): 3,000 lines; crashy: exits 4 s after start, again and again (a down alert)
+rm -rf "${W:?}/logflood"; cp -R "$ROOT/examples/logflood" "$W/logflood"
+(cd "$W/logflood" && "$R" up > "$E/up.logflood.out" 2>&1) || cat "$E/up.logflood.out" >&2
+curl -s -o /dev/null "$(t_url logflood /flood/3000?size=120)"
+mk_app crashy
+printf '\nsetTimeout(() => process.exit(3), 4000);\n' >> "$W/crashy/server.js"
+(cd "$W/crashy" && "$R" up > "$E/up.crashy.out" 2>&1) || cat "$E/up.crashy.out" >&2
 check "0 two apps up (shop, docs)" eval '"$R" ls -H test 2> /dev/null | grep -q shop && "$R" ls -H test 2> /dev/null | grep -q docs'
 
 # ---- M0 the add-on, init, check ----------------------------------------------------------------
@@ -132,7 +154,7 @@ for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     eval 'test "$c" = "$want" && test "$okj" = True && test "$b" -le "$(budget "$tool")"'
 done
 apps=$(jq_ 1 '",".join(sorted(a["app"] for h in r["env"]["data"]["hosts"] for a in h["apps"]))')
-check "M2a fleet_status lists the apps of test ($apps)" t_eq "$apps" "docs,shop"
+check "M2a fleet_status lists the apps of test ($apps)" t_eq "$apps" "crashy,docs,logflood,shop"
 sr=$(jq_ 2 'r["env"]["data"]["state_reason"]'); rel=$(jq_ 2 'r["env"]["data"]["current"]["release"]')
 check "M2b app_status: shop is $sr, release $rel" eval 'test "$sr" = running && printf "%s" "$rel" | grep -Eq "^[0-9]{8}-[0-9]{6}"'
 res=$(jq_ 3 'r["env"]["data"]["items"][0]["result"]')
@@ -169,10 +191,71 @@ cp "$E/init.conf" "$P"
 log "M4 version skew"
 mkdir -p "$E/old"
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "tando 0.0.1"; exit 0; }\nexec "%s" "$@"\n' "$R" > "$E/old/tando"; chmod +x "$E/old/tando"
-calls '{"list": true}' '{"tool": "fleet_status"}' '{"tool": "app_status", "args": {"app": "shop"}}' '{"tool": "doctor"}'
+calls '{"list": true}' '{"tool": "fleet_status"}' '{"tool": "app_status", "args": {"app": "shop"}}' '{"tool": "logs_fetch", "args": {"app": "shop"}}'
 HOME=$MH python3 -I "$CLIENT" "$E/calls" "$MH/.local/bin/tando-mcp" --tando "$E/old/tando" > "$E/out" 2> "$E/out.err"
 check "M4 a CLI of another version: tools/list lists the tools, every call answers version_skew" \
   eval 'test "$(names 1)" = "$ALL" && test "$(code_of 2)" = version_skew && test "$(code_of 3)" = version_skew && test "$(code_of 4)" = version_skew'
+
+# ---- M6 R1 on the real server: logflood within budget, the cursor, search ------------------------
+log "M6 logs"
+cp "$E/init.conf" "$P"; printf 'app.test/logflood = logs\napp.test/crashy = logs\n' >> "$P"
+calls '{"tool": "logs_fetch", "args": {"app": "logflood", "n": 500}}' '{"tool": "logs_fetch", "args": {"app": "logflood", "n": 500, "line_chars": 2000, "max_bytes": 32768}}' \
+  '{"tool": "logs_search", "args": {"app": "logflood", "query": "flood", "n": 500}}' '{"tool": "logs_fetch", "args": {"app": "shop", "n": 20}}'
+mcp "$E/calls"
+for n in 1 2 3; do
+  b=$(jq_ "$n" 'r["bytes"]'); c=$(code_of "$n"); shown=$(jq_ "$n" 'r["env"]["data"]["shown"]'); tr=$(jq_ "$n" 'r["env"]["truncated"]')
+  lim=12000; [ "$n" = 2 ] && lim=32768
+  check "M6.$n $(jq_ "$n" 'r["tool"]') on logflood: $shown lines in $b bytes (at most $lim), truncated $tr${c:+, $c}" \
+    eval 'test -z "$c" && test "$b" -le "$lim" && test "$shown" -gt 0'
+done
+m=$(jq_ 3 'r["env"]["data"]["matched"]'); mm=$(jq_ 3 'r["env"]["data"]["matched_more"]')
+check "M6.4 logs_search counts the matches ($m, more: $mm) and per hour" eval 'test "$m" -gt 0 && test "$(jq_ 3 "len(r[\"env\"][\"data\"][\"per_hour\"])")" -ge 1'
+masked=$(jq_ 4 'r["env"].get("masked", 0)'); leak=$(grep -c "mcp-e2e-pw-123" "$E/out")
+check "M6.5 a secret the app logged is masked ($masked masks; the value appears $leak times)" eval 'test "$leak" = 0 && test "$masked" -ge 1'
+cur=$(jq_ 1 'r["env"].get("next_cursor","")')
+calls "{\"tool\": \"logs_fetch\", \"args\": {\"app\": \"logflood\", \"n\": 500, \"cursor\": \"$cur\"}}" \
+  "{\"tool\": \"logs_fetch\", \"args\": {\"app\": \"logflood\", \"n\": 500, \"level\": \"err\", \"cursor\": \"$cur\"}}"
+cp "$E/out" "$E/out.p1"; mcp "$E/calls"
+dup=$(python3 -I -c 'import json,sys
+a=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][1]["env"]["data"]["lines"]
+b=[json.loads(l) for l in open(sys.argv[2]) if l.strip()][1]["env"]["data"]["lines"]
+ka=set((x["time"],x["untrusted_text"]) for x in a); kb=[(x["time"],x["untrusted_text"]) for x in b]
+print(sum(1 for k in kb if k in ka), len(kb), int(bool(b) and max(x["time"] for x in b) <= min(x["time"] for x in a)))' "$E/out.p1" "$E/out")
+check "M6.6 the next page: older lines, none of the first page's (repeated, lines, older: $dup)" eval 'set -- $dup; test "$1" = 0 && test "$2" -gt 0 && test "$3" = 1'
+check "M6.7 a cursor with another filter: invalid_arg" t_eq "$(code_of 2)" invalid_arg
+
+# ---- M7 the four error kinds and error_get on each -----------------------------------------------
+log "M7 errors"
+(cd "$W/shop" && "$R" env set UNHEALTHY_VERSION=2 > /dev/null 2>&1; echo 2 > VERSION && "$R" deploy > "$E/shop.bad.out" 2>&1; echo 1 > VERSION)
+for i in 1 2 3 4 5 6; do curl -s -o /dev/null "$(t_url shop /boom)"; done
+calls '{"tool": "errors_list", "args": {"app": "shop", "since": "1h"}}' '{"tool": "errors_list", "args": {"app": "crashy", "since": "1h"}}'
+T_UNTIL_STEP=10 t_until 240 eval 'mcp "$E/calls"; test "$(jq_ 2 "r[\"env\"][\"data\"][\"counts\"][\"alert\"]")" -ge 1 2> /dev/null'
+kinds=$(jq_ 1 '",".join(sorted(set(i["kind"] for i in r["env"]["data"]["items"])))'),$(jq_ 2 '",".join(sorted(set(i["kind"] for i in r["env"]["data"]["items"])))')
+for k in exception http_5xx deploy_failed alert; do
+  case $kinds in *$k*) pass "M7.$k errors_list has a $k item ($kinds)";; *) fail "M7.$k errors_list has no $k item ($kinds)";; esac
+done
+python3 -I -c 'import json,sys
+for n in (1, 2):
+  r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][n]
+  seen=set()
+  for i in r["env"]["data"]["items"]:
+    if i["kind"] in seen: continue
+    seen.add(i["kind"])
+    print(json.dumps({"tool": "error_get", "args": {"app": "shop" if n == 1 else "crashy", "fingerprint": i["fingerprint"]}}))' "$E/out" > "$E/calls"
+mcp "$E/calls"
+ng=$(grep -c '"tool": "error_get"' "$E/out"); bad=$(python3 -I -c 'import json,sys
+print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("isError")))' "$E/out")
+check "M7.get error_get answers for each kind's first item ($ng calls, $bad errors)" eval 'test "$ng" -ge 4 && test "$bad" = 0'
+
+# requests_errors needs `requests errors --json` (N4, feat/mcp-cli): SKIP on a CLI without it
+if "$R" requests errors shop --json -H test --since 1h > /dev/null 2>&1; then
+  calls '{"tool": "requests_errors", "args": {"app": "shop", "since": "1h"}}'
+  mcp "$E/calls"
+  st=$(jq_ 1 '",".join(sorted(set(str(i["status"]) for i in r["env"]["data"]["items"])))')
+  check "M7.req requests_errors lists the 500s of /boom ($st)" eval 'printf "%s" "$st" | grep -q 500'
+else
+  skip "M7.req requests_errors: this CLI has no requests errors --json yet (N4)"
+fi
 
 # ---- M5 the audit log --------------------------------------------------------------------------
 AL=$MH/.config/tando/mcp-audit.log

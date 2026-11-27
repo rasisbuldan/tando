@@ -1,0 +1,534 @@
+package mcp
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"tando-dash/internal/tcli"
+)
+
+// logs_fetch and logs_search. Per line, in this order (7.4): sanitise, mask (also across the
+// consecutive lines of one source: a PEM block), fold duplicates, then cut.
+
+type logArgsCommon struct {
+	N         int    `json:"n,omitempty" min:"1" max:"500" default:"50" desc:"newest lines to show"`
+	Since     string `json:"since,omitempty" maxLength:"40" desc:"15m, 2h, 7d, 2026-11-13, 2026-11-13 14:30 (UTC), @epoch"`
+	Until     string `json:"until,omitempty" maxLength:"40" desc:"the same forms"`
+	Level     string `json:"level,omitempty" enum:"err|warning|notice|info|debug" desc:"this level and worse"`
+	Worker    string `json:"worker,omitempty" maxLength:"32" desc:"only that worker's output"`
+	Release   string `json:"release,omitempty" maxLength:"20" desc:"a release id: the lines from when it was live"`
+	Deploy    string `json:"deploy,omitempty" maxLength:"20" desc:"a release id: that deploy's activation and pre-flight output"`
+	LineChars int    `json:"line_chars,omitempty" min:"40" max:"2000" default:"300" desc:"lines are cut there"`
+	Cursor    string `json:"cursor,omitempty" maxLength:"512" desc:"next_cursor of the previous page (older lines)"`
+}
+
+type logsArgs struct {
+	baseArgs
+	appArgs
+	logArgsCommon
+}
+
+type searchArgs struct {
+	baseArgs
+	appArgs
+	logArgsCommon
+	Query      string `json:"query" maxLength:"1024" desc:"1 to 256 characters, no control characters, no leading -"`
+	Regex      bool   `json:"regex,omitempty" desc:"query is an extended regular expression"`
+	IgnoreCase bool   `json:"ignore_case,omitempty"`
+}
+
+type logLine struct {
+	Time          Stamp     `json:"time"`
+	Src           Src       `json:"src,omitempty"`
+	Level         Enum      `json:"level,omitempty"`
+	UntrustedText Untrusted `json:"untrusted_text"`
+	Repeats       int       `json:"repeats,omitempty"`
+	secs          []int64   // the seconds of the raw lines it stands for (the cursor)
+	raw           string    // the masked text before the cut (folding compares it)
+	rsrc, rlevel  string
+}
+
+type logsData struct {
+	Lines []logLine `json:"lines"`
+	Shown int       `json:"shown"`
+	page  *logPage
+}
+
+func (d *logsData) trim() bool {
+	if len(d.Lines) == 0 {
+		return false
+	}
+	d.Lines = d.Lines[1:] // the oldest first
+	d.Shown = len(d.Lines)
+	return true
+}
+
+func (d *logsData) cutNote() Const {
+	return Const(fmt.Sprintf("the newest %d lines shown; older ones: next_cursor", len(d.Lines)))
+}
+
+func (d *logsData) cursor() Cursor { return d.page.next(d.Lines) }
+
+// logPage: what the cursor of a page needs (5.2 "Log cursors"). A cursor holds S, the second of
+// the oldest raw line shown, and k, the raw lines already shown whose time is in S (counted
+// before folding), bound to a digest of the filters.
+type logPage struct {
+	digest string
+	prevS  int64 // the cursor this page came from (0: the first page)
+	prevK  int
+	n      int
+	ended  bool // fewer lines came back than were asked for: nothing older
+}
+
+func (p *logPage) sk(lines []logLine) (int64, int) {
+	s := int64(math.MaxInt64)
+	for _, l := range lines {
+		for _, x := range l.secs {
+			if x < s {
+				s = x
+			}
+		}
+	}
+	k := 0
+	for _, l := range lines {
+		for _, x := range l.secs {
+			if x == s {
+				k++
+			}
+		}
+	}
+	if s == p.prevS {
+		k += p.prevK
+	}
+	return s, k
+}
+
+// next: the cursor of the page after lines; "" at the end, and past 5,000 lines
+func (p *logPage) next(lines []logLine) Cursor {
+	if p == nil || p.ended || len(lines) == 0 {
+		return ""
+	}
+	s, k := p.sk(lines)
+	if k+p.n > tcli.MaxLogLines {
+		return ""
+	}
+	return makeCursor("l", p.digest, strconv.FormatInt(s, 10)+":"+strconv.Itoa(k))
+}
+
+// pastEnd: there would be more, but k + n is over 5,000
+func (p *logPage) pastEnd(lines []logLine) bool {
+	if p == nil || p.ended || len(lines) == 0 {
+		return false
+	}
+	_, k := p.sk(lines)
+	return k+p.n > tcli.MaxLogLines
+}
+
+type rawLine struct {
+	us    int64
+	src   string
+	level string
+	text  string
+}
+
+// readLogLines: the CLI's JSON lines (oldest first); a line that is not JSON is dropped and counted
+func readLogLines(b []byte, d *Drops) []rawLine {
+	js, bad := parseLines(b)
+	for i := 0; i < bad; i++ {
+		d.drop()
+	}
+	out := make([]rawLine, 0, len(js))
+	for _, j := range js {
+		us, ok := j.Get("usec").Int()
+		if !ok || us <= 0 {
+			d.drop()
+			continue
+		}
+		out = append(out, rawLine{us: us, src: j.Get("src").Str(), level: j.Get("level").Str(), text: j.Get("msg").Str()})
+	}
+	return out
+}
+
+var (
+	rePEMBegin = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]{1,40})-----`)
+	rePEMEnd   = regexp.MustCompile(`-----END ([A-Z0-9 ]{1,40})-----`)
+)
+
+// maskLines: sanitise, then mask, each line; a line that opens a PEM block masks the following
+// lines of the same source up to its END line (or 100 lines). Returns the masks made.
+func maskLines(ls []rawLine, rd *Redactor) int {
+	n := 0
+	open := map[string]int{} // source -> lines left of an open block
+	label := map[string]string{}
+	for i := range ls {
+		l := &ls[i]
+		l.text = sanitize(l.text)
+		if left := open[l.src]; left > 0 {
+			end := rePEMEnd.FindStringSubmatchIndex(l.text)
+			if end != nil && l.text[end[2]:end[3]] == label[l.src] {
+				l.text = maskTok("pem") + l.text[end[1]:]
+				delete(open, l.src)
+			} else {
+				l.text = maskTok("pem")
+				if left == 1 {
+					delete(open, l.src)
+				} else {
+					open[l.src] = left - 1
+				}
+			}
+			n++
+		} else if m := rePEMBegin.FindStringSubmatchIndex(l.text); m != nil && !rePEMEnd.MatchString(l.text[m[1]:]) {
+			label[l.src] = l.text[m[2]:m[3]]
+			open[l.src] = 100
+			l.text = l.text[:m[0]] + maskTok("pem")
+			n++
+		}
+		var k int
+		l.text, k = rd.Mask(l.text)
+		n += k
+	}
+	return n
+}
+
+// fold: consecutive duplicates (same source, level and text) into one line with repeats; then
+// each line is cut to lineChars
+func fold(ls []rawLine, lineChars int, d *Drops) []logLine {
+	out := []logLine{}
+	for _, l := range ls {
+		sec := l.us / 1e6
+		if n := len(out); n > 0 {
+			p := &out[n-1]
+			if p.raw == l.text && p.rsrc == l.src && p.rlevel == l.level {
+				if p.Repeats == 0 {
+					p.Repeats = 1
+				}
+				p.Repeats++
+				p.secs = append(p.secs, sec)
+				continue
+			}
+		}
+		out = append(out, logLine{Time: mkStampUs(l.us), Src: mkSrc(l.src, d), Level: mkEnum(l.level, d, enumLevel...),
+			UntrustedText: Untrusted(l.text), secs: []int64{sec}, raw: l.text, rsrc: l.src, rlevel: l.level})
+	}
+	for i := range out {
+		s, _ := cut(out[i].raw, lineChars)
+		out[i].UntrustedText = Untrusted(s)
+	}
+	return out
+}
+
+// mkStampUs: microseconds as ISO 8601 UTC with milliseconds
+func mkStampUs(us int64) Stamp {
+	if us <= 0 {
+		return ""
+	}
+	return Stamp(time.UnixMicro(us).UTC().Format("2006-01-02T15:04:05.000Z"))
+}
+
+// logQuery: the checked filters as argv, and their digest (a cursor is bound to it)
+type logQuery struct {
+	argv   []string // after -n N
+	digest string
+	n      int
+	chars  int
+	cursS  int64
+	cursK  int
+}
+
+var reLogTimeArg = regexp.MustCompile(`^([0-9]{1,7}[smhdw]|@[0-9]{1,11}|now|[0-9]{4}-[0-9]{2}-[0-9]{2}([ T][0-9]{2}:[0-9]{2}(:[0-9]{2})?)?)$`)
+
+func (c *Call) logQuery(a *logArgsCommon, extra ...string) (*logQuery, *ErrBody) {
+	q := &logQuery{n: a.N, chars: a.LineChars}
+	if q.n == 0 {
+		q.n = 50
+	}
+	if q.chars == 0 {
+		q.chars = 300
+	}
+	bad := func(m Const) (*logQuery, *ErrBody) {
+		return nil, newErr(ecInvalidArg, m, "call again with the arguments of inputSchema", false)
+	}
+	switch {
+	case q.n < 1 || q.n > 500:
+		return bad("n is 1 to 500")
+	case q.chars < 40 || q.chars > 2000:
+		return bad("line_chars is 40 to 2000")
+	case a.Since != "" && !reLogTimeArg.MatchString(a.Since):
+		return bad("since is 15m, 2h, 7d, 2026-11-13, 2026-11-13 14:30 or @epoch")
+	case a.Until != "" && !reLogTimeArg.MatchString(a.Until):
+		return bad("until is 15m, 2h, 7d, 2026-11-13, 2026-11-13 14:30 or @epoch")
+	case a.Level != "" && mkEnum(a.Level, nil, "err", "warning", "notice", "info", "debug") == "":
+		return bad("level is err, warning, notice, info or debug")
+	case a.Worker != "" && !tcli.ValidWorker(a.Worker):
+		return bad("worker is a worker's name")
+	case a.Release != "" && !tcli.ValidRelease(a.Release), a.Deploy != "" && !tcli.ValidRelease(a.Deploy):
+		return bad("release and deploy are release ids (YYYYMMDD-HHMMSS)")
+	case a.Release != "" && a.Deploy != "":
+		return bad("release and deploy cannot be combined")
+	case a.Worker != "" && a.Deploy != "":
+		return bad("worker and deploy cannot be combined")
+	}
+	for _, x := range [][2]string{{"--since", a.Since}, {"--level", a.Level}, {"--worker", a.Worker}, {"--release", a.Release}, {"--deploy", a.Deploy}} {
+		if x[1] != "" {
+			q.argv = append(q.argv, x[0], x[1])
+		}
+	}
+	q.argv = append(q.argv, extra...)
+	q.digest = digestOf(append([]string{c.host, c.app, a.Until}, q.argv...)...)
+	until := a.Until
+	if a.Cursor != "" {
+		v, ok := readCursor(a.Cursor, "l", q.digest)
+		s, k, ok2 := strings.Cut(v, ":")
+		S, e1 := strconv.ParseInt(s, 10, 64)
+		K, e2 := strconv.Atoi(k)
+		if !ok || !ok2 || e1 != nil || e2 != nil || S <= 0 || K < 0 || K > tcli.MaxLogLines {
+			return bad("cursor is not a next_cursor of this tool with these filters")
+		}
+		q.cursS, q.cursK = S, K
+		until = "@" + strconv.FormatInt(S+1, 10)
+	}
+	if until != "" {
+		q.argv = append(q.argv, "--until", until)
+	}
+	return q, nil
+}
+
+// logRate: 512 KB of log text returned a minute (7.7), checked before each log read
+func (c *Call) logRate() *ErrBody {
+	room, lift := c.s.limits.logRoom(c.conf.LogKBMinute)
+	if room > 0 {
+		return nil
+	}
+	e := newErr(ecRateLimited, Const(fmt.Sprintf("tando-mcp returned %d KB of log text in the last minute, its limit", c.conf.LogKBMinute)),
+		"wait until lifts_at, or narrow with since, until or query", true)
+	e.LiftsAt = mkStamp(lift.Unix() + 1)
+	e.RetryAfterS = int(lift.Sub(c.s.o.Now()).Seconds()) + 1
+	return e
+}
+
+// readLogs: `tando logs ... -n want` with the query; the page of a cursor: drop what is stamped S+1
+// or later, then the newest k. partial: the read timed out (what came is returned)
+func (c *Call) readLogs(q *logQuery, want int) ([]rawLine, *ErrBody, bool) {
+	if want > tcli.MaxLogLines {
+		want = tcli.MaxLogLines
+	}
+	argv := append([]string{"logs", c.app, "-H", c.host, "--json", "-n", strconv.Itoa(want)}, q.argv...)
+	b, e, partial := c.cliPartial(argv, tLong)
+	if e != nil && !partial {
+		return nil, e, false
+	}
+	ls := readLogLines(b, &c.drops)
+	if q.cursS > 0 {
+		k := len(ls)
+		for k > 0 && ls[k-1].us/1e6 > q.cursS {
+			k--
+		}
+		ls = ls[:k]
+		if q.cursK >= len(ls) {
+			ls = nil
+		} else {
+			ls = ls[:len(ls)-q.cursK]
+		}
+	}
+	return ls, e, partial
+}
+
+func runLogsFetch(c *Call) *Out {
+	a := c.argsV.(*logsArgs)
+	q, e := c.logQuery(&a.logArgsCommon)
+	if e != nil {
+		return fail(e)
+	}
+	if e := c.logRate(); e != nil {
+		return fail(e)
+	}
+	ls, e, partial := c.readLogs(q, q.n+q.cursK)
+	if e != nil && !partial {
+		return fail(e)
+	}
+	got := len(ls)
+	if len(ls) > q.n {
+		ls = ls[len(ls)-q.n:]
+	}
+	c.masked += maskLines(ls, c.rd)
+	d := &logsData{Lines: fold(ls, q.chars, &c.drops)}
+	d.Shown = len(d.Lines)
+	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got < q.n}
+	what := fmt.Sprintf("%d log lines of %s on %s", len(ls), c.app, c.host)
+	if len(d.Lines) < len(ls) {
+		what += fmt.Sprintf(" (%d after folding duplicates)", len(d.Lines))
+	}
+	if q.cursS > 0 {
+		what += ", older than the previous page"
+	}
+	if partial {
+		return fail(newErr(ecTimeoutPartial, Const("the log read did not finish in time ("+what+" had come)"),
+			"narrow since or until; this call is not retryable as is", false))
+	}
+	out := &Out{Data: d, Next: d.cursor()}
+	switch {
+	case d.page.pastEnd(d.Lines):
+		out.Truncated = true
+		out.Hints = []Const{"paging ends here (5,000 lines): narrow with since, until or logs_search"}
+		what += "; paging ends here (5,000 lines), narrow with since, until or a query"
+	case out.Next != "":
+		out.Hints = []Const{`logs_fetch with the same filters and {"cursor": <next_cursor>} for older lines`}
+	}
+	if len(ls) == 0 {
+		what = "no log lines of " + c.app + " on " + c.host + " match"
+	}
+	out.Summary = Const(what + ".")
+	return out
+}
+
+// ---- logs_search -------------------------------------------------------------------------------
+
+type perHour struct {
+	Hour  Stamp `json:"hour"`
+	Count int   `json:"count"`
+}
+
+type searchData struct {
+	Matched       int       `json:"matched"`
+	MatchedMore   bool      `json:"matched_more"`
+	MatchedMasked bool      `json:"matched_masked"`
+	Shown         int       `json:"shown"`
+	FirstAt       Stamp     `json:"first_at,omitempty"`
+	LastAt        Stamp     `json:"last_at,omitempty"`
+	PerHour       []perHour `json:"per_hour"`
+	Lines         []logLine `json:"lines"`
+	page          *logPage
+}
+
+func (d *searchData) trim() bool {
+	if len(d.Lines) > 0 {
+		d.Lines = d.Lines[1:]
+		d.Shown = len(d.Lines)
+		return true
+	}
+	if len(d.PerHour) > 0 {
+		d.PerHour = d.PerHour[1:]
+		return true
+	}
+	return false
+}
+
+func (d *searchData) cutNote() Const {
+	return Const(fmt.Sprintf("the newest %d matching lines shown", len(d.Lines)))
+}
+
+func (d *searchData) cursor() Cursor { return d.page.next(d.Lines) }
+
+const searchMax = 5000
+
+func runLogsSearch(c *Call) *Out {
+	a := c.argsV.(*searchArgs)
+	if !tcli.ValidGrep(a.Query) {
+		return fail(newErr(ecInvalidArg, "query is 1 to 256 characters, no control characters, no leading -", "call again with another query", false))
+	}
+	var re *regexp.Regexp
+	if a.Regex {
+		src := a.Query
+		if a.IgnoreCase {
+			src = "(?i)" + src
+		}
+		var err error
+		if re, err = regexp.Compile(src); err != nil {
+			return fail(newErr(ecInvalidArg, "query is not a regular expression (extended syntax)", "call again with another query, or regex false", false))
+		}
+	}
+	extra := []string{"--grep", a.Query}
+	if a.Regex {
+		extra = append(extra, "--regex")
+	}
+	if a.IgnoreCase {
+		extra = append(extra, "-i")
+	}
+	q, e := c.logQuery(&a.logArgsCommon, extra...)
+	if e != nil {
+		return fail(e)
+	}
+	if ok, lift := c.s.limits.take("search:"+c.host+"/"+c.app, 20, time.Minute); !ok {
+		e := newErr(ecRateLimited, "20 searches a minute of this app: the limit is reached", "wait until lifts_at", true)
+		e.LiftsAt = mkStamp(lift.Unix() + 1)
+		e.RetryAfterS = int(lift.Sub(c.s.o.Now()).Seconds()) + 1
+		return fail(e)
+	}
+	if e := c.logRate(); e != nil {
+		return fail(e)
+	}
+	ls, e, partial := c.readLogs(q, searchMax+q.cursK)
+	if e != nil && !partial {
+		return fail(e)
+	}
+	got := len(ls)
+	c.masked += maskLines(ls, c.rd)
+	// a line whose only match was inside a masked span no longer matches its masked text: it is
+	// neither shown nor counted (the search ran against the unmasked text on the server)
+	still := func(s string) bool {
+		if re != nil {
+			return re.MatchString(s)
+		}
+		if a.IgnoreCase {
+			return strings.Contains(strings.ToLower(s), strings.ToLower(a.Query))
+		}
+		return strings.Contains(s, a.Query)
+	}
+	kept := ls[:0]
+	hidden := 0
+	for _, l := range ls {
+		if strings.Contains(l.text, maskPrefix) && !still(l.text) {
+			hidden++
+			continue
+		}
+		kept = append(kept, l)
+	}
+	ls = kept
+	d := &searchData{Matched: len(ls), MatchedMore: got >= searchMax, MatchedMasked: hidden > 0, PerHour: []perHour{}}
+	hours := map[int64]int{}
+	for _, l := range ls {
+		hours[l.us/1e6/3600*3600]++
+	}
+	for _, h := range sortedInt64(hours) {
+		d.PerHour = append(d.PerHour, perHour{Hour: mkStamp(h), Count: hours[h]})
+	}
+	if len(ls) > 0 {
+		d.FirstAt, d.LastAt = mkStamp(ls[0].us/1e6), mkStamp(ls[len(ls)-1].us/1e6)
+	}
+	show := ls
+	if len(show) > q.n {
+		show = show[len(show)-q.n:]
+	}
+	d.Lines = fold(show, q.chars, &c.drops)
+	d.Shown = len(d.Lines)
+	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got <= q.n}
+	sum := fmt.Sprintf("%d lines of %s on %s match", d.Matched, c.app, c.host)
+	if d.MatchedMore {
+		sum = fmt.Sprintf("%d or more lines of %s on %s match (counted to %d)", searchMax, c.app, c.host, searchMax)
+	}
+	if hidden > 0 {
+		sum += fmt.Sprintf("; %d more matched only inside masked secrets and are not shown", hidden)
+	}
+	if partial {
+		return fail(newErr(ecTimeoutPartial, Const("the search did not finish in time ("+sum+" so far)"), "narrow since or until; this call is not retryable as is", false))
+	}
+	out := &Out{Data: d, Next: d.cursor(), Summary: Const(sum + ".")}
+	if out.Next != "" {
+		out.Hints = []Const{`logs_search with the same query and filters and {"cursor": <next_cursor>} for older matches`}
+	}
+	return out
+}
+
+func sortedInt64(m map[int64]int) []int64 {
+	out := make([]int64, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a] < out[b] })
+	return out
+}

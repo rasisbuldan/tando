@@ -203,10 +203,21 @@ func cut(s string, max int) (string, bool) {
 		i += n
 		k++
 	}
-	if insideMask(s, i) {
-		i = strings.LastIndex(s[:i], maskPrefix)
+	// a token that starts before the cut and ends after it goes whole
+	for j := 0; ; {
+		a := strings.Index(s[j:], maskPrefix)
+		if a < 0 || j+a >= i {
+			break
+		}
+		a += j
+		e := strings.IndexByte(s[a:], ']')
+		if e < 0 || a+e+1 > i {
+			i = a
+			break
+		}
+		j = a + e + 1
 	}
-	return s[:i] + "…", true
+	return s[:i] + "\u2026", true
 }
 
 // clean: sanitise then mask (the first two steps for one class-3 string)

@@ -1,0 +1,33 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "deploy 20261115-101010 of shop on web-1 did not verify.",
+ "data": {
+  "item": {
+   "kind": "deploy_failed",
+   "fingerprint": "d:20261115-101010",
+   "release": "20261115-101010",
+   "result": "failed",
+   "at": "2026-11-22T02:04:39Z",
+   "untrusted_note": "start test failed"
+  },
+  "history": {
+   "release": "20261115-101010",
+   "kind": "deploy",
+   "result": "failed",
+   "at": "2026-11-22T02:04:39Z",
+   "total_s": 20,
+   "build_s": 12,
+   "preflight_s": 2,
+   "untrusted_note": "start test failed"
+  }
+ },
+ "truncated": false,
+ "hints": [
+  "logs_fetch {\"host\": \"web-1\", \"app\": \"shop\", \"deploy\": \"20261115-101010\"}"
+ ],
+ "untrusted": true,
+ "source": "tando snapshot"
+}

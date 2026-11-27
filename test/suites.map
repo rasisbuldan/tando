@@ -145,6 +145,7 @@ test/dashboard-test.sh   dashboard-test lint
 test/addon-test.sh       addon-test lint
 test/e2e-mcp.sh          e2e-mcp lint
 test/mcp-client.py       e2e-mcp lint
+test/mcp-eval*           lint
 test/secret-scan-test.sh lint
 test/check.sh            lint
 test/portability*        lint

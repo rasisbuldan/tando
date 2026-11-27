@@ -1,0 +1,54 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1 since 24h: 0 alerts, 2 exception groups, 1 paths with 5xx, 0 failed deploys.",
+ "data": {
+  "window": "24h",
+  "counts": {
+   "alert": 0,
+   "exception": 2,
+   "http_5xx": 1,
+   "deploy_failed": 0
+  },
+  "items": [
+   {
+    "kind": "exception",
+    "fingerprint": "0a1b2c3d",
+    "untrusted_title": "TypeError: x is null",
+    "count": 3,
+    "first_seen": "2026-11-21T05:52:10Z",
+    "last_seen": "2026-11-21T07:47:10Z",
+    "release_first_seen": "20261117-101010",
+    "state": "new"
+   },
+   {
+    "kind": "exception",
+    "fingerprint": "4e5f6a7b",
+    "untrusted_title": "ERROR {db} timeout after 100 ms",
+    "count": 1,
+    "first_seen": "2026-11-21T07:43:50Z",
+    "last_seen": "2026-11-21T07:43:50Z",
+    "release_first_seen": "20261117-101010",
+    "state": "new"
+   },
+   {
+    "kind": "http_5xx",
+    "fingerprint": "h:4b4e9d031f13",
+    "count": 40,
+    "untrusted_path": "GET /api/items/:n",
+    "count_5xx": 5,
+    "share": 0.125,
+    "window": "24h",
+    "last_5xx_bucket": "2026-11-21T07:47:50Z"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [
+  "error_get {\"host\": \"web-1\", \"app\": \"shop\", \"fingerprint\": \u003can item's fingerprint\u003e}"
+ ],
+ "untrusted": true,
+ "source": "tando snapshot; tando errors; tando requests summary"
+}

@@ -378,6 +378,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		budget = c.maxBytes
 	}
 	b := fit(env, budget)
+	if t.Name == "logs_fetch" || t.Name == "logs_search" { // 512 KB of log text a minute (7.7)
+		s.limits.logUsed(len(b))
+	}
 	s.mu.Lock()
 	client := s.client
 	s.mu.Unlock()
@@ -416,6 +419,7 @@ type Call struct {
 	rd       *Redactor
 	source   []string
 	argsV    any // the decoded arguments (a pointer to the tool's Args type)
+	masked   int // masks a tool made itself (the log tools mask before they fold)
 }
 
 // Out: what a tool returns (the envelope is built from it)
@@ -474,6 +478,7 @@ func (c *Call) exec() *Envelope {
 		env.Masked += n
 	}
 	env.Dropped = c.drops.N
+	env.Masked += c.masked
 	return env
 }
 

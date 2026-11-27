@@ -1,0 +1,51 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "120 requests to shop on web-1 in the last 15m, 4.17% of them 5xx.",
+ "data": {
+  "window": "15m",
+  "total": 120,
+  "per_min": 8,
+  "share_4xx": 0.0833,
+  "share_5xx": 0.0417,
+  "p50_ms": 12.5,
+  "p95_ms": 80,
+  "p99_ms": 200,
+  "top_5xx": [
+   {
+    "untrusted_path": "GET /api/items/:n",
+    "count": 40,
+    "mean_ms": 30,
+    "count_5xx": 5
+   }
+  ],
+  "slowest": [
+   {
+    "untrusted_path": "GET /api/items/:n",
+    "count": 40,
+    "mean_ms": 30,
+    "count_5xx": 5
+   },
+   {
+    "untrusted_path": "POST /cart \"x\"",
+    "count": 20,
+    "mean_ms": 15,
+    "count_5xx": 0
+   },
+   {
+    "untrusted_path": "GET /",
+    "count": 60,
+    "mean_ms": 10,
+    "count_5xx": 0
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [
+  "requests_errors {\"host\": \"web-1\", \"app\": \"shop\", \"since\": \"15m\"}"
+ ],
+ "untrusted": true,
+ "source": "tando requests summary"
+}

@@ -1,0 +1,28 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "api",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "alert down of api on web-1 is firing.",
+ "data": {
+  "item": {
+   "kind": "alert",
+   "fingerprint": "a:api:down",
+   "state": "firing",
+   "check": "down",
+   "since": "2026-11-24T03:49:39Z",
+   "untrusted_detail": "exited"
+  },
+  "incident": {
+   "from": "2026-11-21T07:33:49Z",
+   "check": "down",
+   "untrusted_detail": "exited"
+  }
+ },
+ "truncated": false,
+ "hints": [
+  "logs_fetch {\"host\": \"web-1\", \"app\": \"api\", \"level\": \"err\"}"
+ ],
+ "untrusted": true,
+ "source": "tando snapshot; tando health"
+}
