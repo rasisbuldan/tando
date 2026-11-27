@@ -1,10 +1,16 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"tando-dash/internal/tcli"
 )
 
 // Tests from the security review of phases 0 and 1 (review-mcp-p01.md): each finding's exploit
@@ -244,5 +250,42 @@ func TestReviewS4Invisible(t *testing.T) {
 	}
 	if sanitize("日本語 é ü ok") != "日本語 é ü ok" {
 		t.Fatal("visible text changed")
+	}
+}
+
+// S5: a failed --version is not remembered as skew; S6: a new VERSION or lib/ is re-checked
+func TestReviewS5S6Version(t *testing.T) {
+	e := newEnv(t, confOne)
+	busy := true
+	e.s.run = tcli.FuncRunner(func(ctx context.Context, r tcli.Req) (tcli.Result, error) {
+		if r.Argv[0] == "--version" && busy {
+			return tcli.Result{}, tcli.ErrBusy
+		}
+		return e.f.Run(ctx, r)
+	})
+	env, _, _ := e.call("env_names", map[string]any{"app": "shop"})
+	if errCode(env) != ecVersionSkew || env["error"].(map[string]any)["retryable"] != true {
+		t.Fatalf("first (busy): %v", env)
+	}
+	busy = false
+	if env, _, _ := e.call("env_names", map[string]any{"app": "shop"}); env["ok"] != true {
+		t.Fatalf("second: %v", env["error"])
+	}
+	// the stamp follows VERSION and lib/ of the CLI's tree
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, "bin"), 0o755)
+	_ = os.MkdirAll(filepath.Join(home, "lib"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, "bin", "tando"), []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, "VERSION"), []byte("0.2.2\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(home, "lib", "common.sh"), []byte("x"), 0o644)
+	s1 := cliStamp(filepath.Join(home, "bin", "tando"))
+	time.Sleep(20 * time.Millisecond)
+	_ = os.WriteFile(filepath.Join(home, "VERSION"), []byte("0.2.3\n"), 0o644)
+	s2 := cliStamp(filepath.Join(home, "bin", "tando"))
+	time.Sleep(20 * time.Millisecond)
+	_ = os.WriteFile(filepath.Join(home, "lib", "common.sh"), []byte("yy"), 0o644)
+	s3 := cliStamp(filepath.Join(home, "bin", "tando"))
+	if s1 == s2 || s2 == s3 || s1 == "" {
+		t.Fatalf("stamps %q %q %q", s1, s2, s3)
 	}
 }

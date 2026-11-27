@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,34 +232,39 @@ func baseVer(v string) string {
 	return v
 }
 
-// versionCheck: nil when the CLI is of this version; re-checked when its file changes
+// versionCheck: nil when the CLI is of this version; re-checked when the CLI changes (its file,
+// VERSION, lib/). Only an answer is remembered: a probe that failed (busy, slow) is tried again
+// on the next call (review S5), one at a time.
 func (s *Server) versionCheck(ctx context.Context) *ErrBody {
 	st := s.o.Stamp()
 	s.mu.Lock()
 	vs := s.ver
 	s.mu.Unlock()
 	if !vs.checked || vs.stamp != st {
-		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		res, err := s.run.Run(cctx, tcli.Req{Argv: []string{"--version"}})
-		cancel()
-		out := tcli.FirstLine(string(res.Stdout))
-		v := ""
-		if strings.HasPrefix(out, "tando ") {
-			v = strings.Fields(out)[1]
-		} else if f := strings.Fields(out); len(f) > 0 && err == nil {
-			v = f[0]
-		}
-		if v == "" && ctx.Err() != nil {
-			return newErr(ecInternal, "cancelled", "", true)
-		}
-		vs = verState{stamp: st, cli: v, checked: true}
+		s.verMu.Lock()
 		s.mu.Lock()
-		s.ver = vs
+		vs = s.ver
 		s.mu.Unlock()
-	}
-	if vs.cli == "" {
-		return newErr(ecVersionSkew, "the tando CLI could not be run or did not say its version",
-			"a person checks the tando install (tando --version) and runs `tando addon install mcp`", false)
+		if !vs.checked || vs.stamp != st {
+			cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			res, _ := s.run.Run(cctx, tcli.Req{Argv: []string{"--version"}, Dir: "/"})
+			cancel()
+			out := tcli.FirstLine(string(res.Stdout))
+			v := ""
+			if f := strings.Fields(out); len(f) >= 2 && f[0] == "tando" {
+				v = f[1]
+			}
+			if v == "" {
+				s.verMu.Unlock()
+				return newErr(ecVersionSkew, "the tando CLI could not be run just now to read its version",
+					"try again; if it stays, a person checks `tando --version` and runs `tando addon install mcp`", true)
+			}
+			vs = verState{stamp: st, cli: v, checked: true}
+			s.mu.Lock()
+			s.ver = vs
+			s.mu.Unlock()
+		}
+		s.verMu.Unlock()
 	}
 	if baseVer(vs.cli) != baseVer(s.o.Version) || baseVer(s.o.Version) == "" {
 		cv := string(mkVersion(baseVer(vs.cli), nil))
@@ -268,6 +276,27 @@ func (s *Server) versionCheck(ctx context.Context) *ErrBody {
 			"a person runs `tando addon install mcp`", false)
 	}
 	return nil
+}
+
+// cliStamp: what identifies the CLI on disk: bin/tando (through its links), VERSION (what
+// `tando --version` prints) and the newest file of lib/ (an upgrade in place changes those, not
+// bin/tando; review S6)
+func cliStamp(tando string) string {
+	real, err := filepath.EvalSymlinks(tando)
+	if err != nil {
+		return ""
+	}
+	home := filepath.Dir(filepath.Dir(real))
+	st := tcli.FileStamp(real) + "|" + tcli.FileStamp(filepath.Join(home, "VERSION"))
+	var newest int64
+	if es, err := os.ReadDir(filepath.Join(home, "lib")); err == nil {
+		for _, e := range es {
+			if fi, err := e.Info(); err == nil && fi.ModTime().UnixNano() > newest {
+				newest = fi.ModTime().UnixNano()
+			}
+		}
+	}
+	return st + "|" + strconv.FormatInt(newest, 10)
 }
 
 func orUnknown(s string) string {

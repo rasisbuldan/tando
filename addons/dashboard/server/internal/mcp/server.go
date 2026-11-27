@@ -62,6 +62,7 @@ type Server struct {
 	seen    map[string]map[string]bool    // host -> apps a snapshot listed (ambiguous_target)
 	down    map[string]downState          // host -> backoff after an ssh failure
 	ver     verState
+	verMu   sync.Mutex // one --version probe at a time
 	limits  *limiter
 	tok     tokens
 	git     Git
@@ -87,7 +88,7 @@ func New(o Options) *Server {
 	}
 	if o.Stamp == nil {
 		t := o.Tando
-		o.Stamp = func() string { return tcli.FileStamp(t) }
+		o.Stamp = func() string { return cliStamp(t) }
 	}
 	if o.Log == nil {
 		o.Log = io.Discard
