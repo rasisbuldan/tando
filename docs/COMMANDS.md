@@ -1398,8 +1398,8 @@ Example: `tando ssh shop -- node scripts/migrate.js`
 Example: `tando cheat`
 
 ### addon
-`tando addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure]` ·
-`tando addon uninstall dashboard` · `tando addon status`. The dashboard (`addons/dashboard`) is not in
+`tando addon install dashboard|mcp [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure]` ·
+`tando addon uninstall dashboard|mcp` · `tando addon status`. The dashboard (`addons/dashboard`) is not in
 the main archive: it ships as its own release asset, `tando-dash-<v>-<darwin-universal|linux-amd64|
 linux-arm64>.tar.gz` with a `.sha256`, built by `scripts/release-dashboard.sh`.
 - `install` downloads the asset of this client's version (or `--version V`) for this OS and CPU from
@@ -1415,7 +1415,31 @@ linux-arm64>.tar.gz` with a `.sha256`, built by `scripts/release-dashboard.sh`.
   dashboard's cache files (`ls-all.json`, sessions, idempotency records, last port). Settings, hosts
   and everything else in `~/.config/tando` stay.
 - `status`: the installed version against this client's, and whether `tando-dash` runs (pid, port).
+- `mcp`: `tando addon install mcp` installs the MCP add-on the same way: `tando-mcp-<v>-<platform>.tar.gz`
+  (`scripts/release-dashboard.sh --addon mcp`) into `~/.local/lib/tando-mcp/<v>/`, linked as
+  `~/.local/bin/tando-mcp`. `uninstall mcp` removes those and leaves `mcp.conf` and `mcp-audit.log`.
 Example: `tando addon install dashboard`
+
+### mcp
+`tando mcp [--hosts a,b] [--apps host/app,...] [--read-only]`: the MCP server for AI agents
+(`tando-mcp`, the add-on: `tando addon install mcp`), on stdio. An MCP client starts it with
+`{"command": "tando", "args": ["mcp"]}`. Its tools read the fleet through this CLI's `--json` verbs,
+from a fixed list of argument shapes, with only what `~/.config/tando/mcp.conf` grants; the flags
+only narrow that. The policy file is always under `~/.config/tando` (never `TANDO_CONFIG_DIR`, which
+still selects the hosts), and is refused when it is a symlink, not yours, or readable by others.
+- `init [--force]`: writes `mcp.conf` with every registered server (`host.<h> = status`: the metadata
+  tools) and its apps (`app.<h>/<a> = logs`: logs, requests and errors); never `db` or a write.
+- `grant <host> status` · `grant <host>/<app> logs,db,deploy,rollback,power`: at a terminal only;
+  `db` prints what the grant means and asks for the app's name; a write asks for the confirm mode,
+  and `deploy` for the project folder and the branch (proposed from the server's records).
+- `check`: the file as it counts, each inactive grant with the line it needs (exit 1 then), what the
+  `db` grant means for each app that has it, and when the grants last changed.
+- `audit [-n N]`: the last lines of `~/.config/tando/mcp-audit.log` (every call, its result code and
+  size, the grant digest at each start; the raw error lines of failed commands, which never reach
+  the agent).
+Against a client that also has a shell, this is not a security boundary: such an agent can run
+`tando` itself. Text under `untrusted_` keys is written by apps and their users.
+Example: `tando mcp init && tando mcp check`
 
 ### dashboard
 `tando dashboard [--no-open] [--idle 30m] [--port N]`: runs `tando-dash` (the add-on) with these

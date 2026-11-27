@@ -28,15 +28,18 @@ func run() int {
 	apps := fs.String("apps", "", "only these host/app pairs")
 	ro := fs.Bool("read-only", false, "no write tool")
 	showVer := fs.Bool("version", false, "print the version")
-	args := os.Args[1:]
-	sub := ""
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		sub, args = args[0], args[1:]
-	}
 	force := fs.Bool("force", false, "init: write mcp.conf again")
 	n := fs.Int("n", 20, "audit: lines")
-	if err := fs.Parse(args); err != nil {
+	// flags, then the subcommand, then its own flags (tando mcp passes --tando first)
+	if err := fs.Parse(os.Args[1:]); err != nil {
 		return 2
+	}
+	sub := ""
+	if fs.NArg() > 0 {
+		sub = fs.Arg(0)
+		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			return 2
+		}
 	}
 	if *showVer {
 		fmt.Println("tando-mcp " + version)

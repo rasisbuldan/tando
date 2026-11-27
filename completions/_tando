@@ -57,11 +57,12 @@ _tando() {
     'audit:Who changed what on the server - one row per deploy, env change, restart,'
     'adopt:Take over an app that was deployed by hand (a systemd unit behind Caddy) - plan'
     'help:The list of commands, or the help of one command (tando help alerts notifier'
-    'addon:the dashboard add-on (tando-dash)'
+    'addon:the add-ons (tando-dash, tando-mcp)'
     'cheat:the commands that matter, on one screen'
     'dashboard:open the dashboard in the browser (the add-on - tando addon install dashboard)'
     'go:the setup wizard (docs/EASE.md)'
     'link:print the apps address (its own domain, else its link), for scripts'
+    'mcp:the MCP server for AI agents, on stdio (the add-on - tando addon install mcp)'
     'menubar:menu bar icon with a problem badge (macOS)'
     'next:what you could do next on this app and server, with the command'
     'open:open the app in the browser (prints the address when there is none)'
@@ -125,6 +126,7 @@ _tando() {
         dashboard) subs="" flags="--no-open --idle --port" args="" ;;
         go) subs="" flags="--port --key --domain --dns --yes --forget" args="" ;;
         link) subs="" flags="" args="apps" ;;
+        mcp) subs="init check grant audit" flags="--hosts --apps --read-only --force -n" args="hosts" ;;
         menubar) subs="install uninstall status build" flags="--dry-run --out" args="" ;;
         next) subs="" flags="-H" args="apps" ;;
         open) subs="" flags="" args="apps" ;;

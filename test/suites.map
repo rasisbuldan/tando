@@ -77,6 +77,7 @@ lib/datanode.sh          lint ui-test e2e-cli e2e-datanode
 lib/cmd-menubar.sh       lint ui-test e2e-cli install-test
 lib/cmd-addon.sh         lint ui-test e2e-cli install-test addon-test
 lib/cmd-dashboard.sh     lint ui-test e2e-cli install-test addon-test
+lib/cmd-mcp.sh           lint ui-test e2e-cli addon-test e2e-mcp
 macos/*                  ui-test install-test
 
 # ---- server side
@@ -117,6 +118,9 @@ bench/*                  lint
 
 # ---- add-ons (shipped on their own, never in the main archive)
 addons/dashboard/*       dashboard-test
+addons/dashboard/server/internal/mcp/*  e2e-mcp
+addons/dashboard/server/internal/tcli/*  e2e-mcp
+addons/dashboard/server/cmd/tando-mcp/*  e2e-mcp
 scripts/release.sh       dashboard-test
 scripts/release-dashboard.sh dashboard-test addon-test
 
@@ -139,6 +143,8 @@ test/top-pty.py          e2e-top
 test/install-test.sh     install-test lint
 test/dashboard-test.sh   dashboard-test lint
 test/addon-test.sh       addon-test lint
+test/e2e-mcp.sh          e2e-mcp lint
+test/mcp-client.py       e2e-mcp lint
 test/secret-scan-test.sh lint
 test/check.sh            lint
 test/portability*        lint

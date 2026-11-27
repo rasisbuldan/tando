@@ -6,6 +6,8 @@
 #   scripts/release-dashboard.sh --only P[,P]     only these: darwin-universal, linux-amd64, linux-arm64
 #   scripts/release-dashboard.sh --skip-web       do not build the web app (the placeholder page is embedded; tests)
 #   scripts/release-dashboard.sh --check          build twice (second time with an empty Go cache), compare the bytes
+#   scripts/release-dashboard.sh --addon mcp      the MCP add-on instead: tando-mcp-<v>-<platform>.tar.gz
+#                                                 (cmd/tando-mcp of the same Go module; no web app)
 #
 # Writes dist/tando-dash-<v>-<platform>.tar.gz and .sha256 (<v> is addons/dashboard/VERSION, which
 # is tando's VERSION). Each archive holds one directory, tando-dash-<v>-<platform>/, with
@@ -19,13 +21,14 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-out=$ROOT/dist check=0 only="darwin-universal linux-amd64 linux-arm64" web=1
+out=$ROOT/dist check=0 only="darwin-universal linux-amd64 linux-arm64" web=1 PROG=tando-dash PKG=.
 while [ $# -gt 0 ]; do
   case $1 in
     --out) out=${2:?--out needs a directory}; shift;;
     --only) only=$(printf '%s' "${2:?--only needs a platform list}" | tr ',' ' '); shift;;
     --skip-web) web=0;;
     --check) check=1;;
+    --addon) case ${2:-} in dashboard) ;; mcp) PROG=tando-mcp PKG=./cmd/tando-mcp;; *) echo "release-dashboard: --addon is dashboard or mcp" >&2; exit 2;; esac; shift;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
     *) echo "release-dashboard: unknown argument $1" >&2; exit 2;;
   esac
@@ -53,7 +56,7 @@ sha256() {
 # gobuild <goos> <goarch> <file>
 gobuild() {
   ( cd addons/dashboard/server && CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -buildvcs=false \
-      -ldflags "-s -w -X main.version=$V" -o "$3" . )
+      -ldflags "-s -w -X main.version=$V" -o "$3" "$PKG" )
 }
 
 # binary <platform> <file>: the tando-dash program of a platform
@@ -95,10 +98,10 @@ build() {
   for p in $only; do
     bin=$d/bin/$p
     binary "$p" "$bin" || return 1
-    a=tando-dash-$V-$p.tar.gz
-    { printf 'tando-dash\t%s\n' "$bin"; printf 'VERSION\t%s\n' "$ROOT/addons/dashboard/VERSION"
+    a=$PROG-$V-$p.tar.gz
+    { printf '%s\t%s\n' "$PROG" "$bin"; printf 'VERSION\t%s\n' "$ROOT/addons/dashboard/VERSION"
       [ -f LICENSE ] && printf 'LICENSE\t%s\n' "$ROOT/LICENSE"; true; } | LC_ALL=C sort |
-      pack "tando-dash-$V-$p" "$d/$a" || return 1
+      pack "$PROG-$V-$p" "$d/$a" || return 1
     ( cd "$d" && sha256 "$a" > "$a.sha256" )
   done
 }
@@ -117,6 +120,7 @@ restore_placeholder() {
   fi
 }
 
+[ "$PROG" = tando-dash ] || web=0   # (the MCP add-on embeds no web app)
 webbuild || { restore_placeholder; exit 1; }
 trap restore_placeholder EXIT
 
@@ -126,7 +130,7 @@ if [ "$check" = 1 ]; then
   build "$t/a" && GOCACHE=$t/gocache build "$t/b" || exit 1
   rc=0
   for p in $only; do
-    f=tando-dash-$V-$p.tar.gz
+    f=$PROG-$V-$p.tar.gz
     if cmp -s "$t/a/$f" "$t/b/$f"; then echo "release-dashboard: reproducible: $(cut -d' ' -f1 < "$t/a/$f.sha256")  $f"
     else echo "release-dashboard: NOT reproducible: $f differs between two builds" >&2; rc=1; fi
   done
@@ -137,9 +141,9 @@ mkdir -p "$out" || exit 1
 t=$(mktemp -d "${TMPDIR:-/tmp}/tando-dash-release.XXXXXX") || exit 2
 trap 'rm -rf "$t"; restore_placeholder' EXIT
 build "$t" || exit 1
-echo "release-dashboard: tando-dash $V, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
+echo "release-dashboard: $PROG $V, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
 for p in $only; do
-  f=tando-dash-$V-$p.tar.gz
+  f=$PROG-$V-$p.tar.gz
   cp "$t/$f" "$t/$f.sha256" "$out/" || exit 1
   echo "  ${out#"$ROOT"/}/$f  $(wc -c < "$out/$f" | tr -d ' ') bytes"
   echo "  $(cat "$out/$f.sha256")"

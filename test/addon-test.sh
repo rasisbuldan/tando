@@ -12,6 +12,7 @@
 #   r2 no checksum refused; --sha256 accepts; a wrong --sha256 refused   r3 unsafe paths refused
 #   r4 --version that the archive does not hold refused                  r5 a foreign ~/.local/bin/tando-dash is left alone
 #   d1 file:// URL download with its .sha256                             u1 uninstall stops a running tando-dash and leaves nothing
+#   m0-m4 the MCP add-on: its archive, install, `tando mcp`, status, uninstall (keeps mcp.conf)
 # One PASS/FAIL/SKIP line per check. Needs Go and perl (SKIP without Go).
 set -u
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -82,7 +83,7 @@ check "i5 installing again is fine and leaves one version directory" \
 r addon install > "$E/n1.out" 2>&1; rc=$?
 r addon install nope > "$E/n2.out" 2>&1; rc2=$?
 check "i6 'addon install' without a name, or with an unknown one, says what exists (rc=$rc,$rc2)" \
-  eval 'test $rc != 0 && test $rc2 != 0 && grep -q "which add-on" "$E/n1.out" && grep -q "there is: dashboard" "$E/n2.out"'
+  eval 'test $rc != 0 && test $rc2 != 0 && grep -q "which add-on" "$E/n1.out" && grep -q "there are: dashboard, mcp" "$E/n2.out"'
 
 # ---- refusals: each in a fresh HOME so "nothing installed" is a fact ---------------------------
 fresh() { rm -rf "${E:?}/h2"; mkdir -p "$E/h2"; HOME=$E/h2; export HOME; : > "$E/xattr.log"; }
@@ -126,6 +127,28 @@ check "d1 --from file:// downloads the archive and its .sha256 (rc=$rc)" eval 't
 rm -f "$E/gone.tar.gz"; cp "$A/$ASSET" "$E/gone.tar.gz"
 r addon install dashboard --from "file://$E/gone.tar.gz" > "$E/d2.out" 2>&1; rc=$?
 check "d2 a URL without a .sha256 next to it is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "no checksum" "$E/d2.out"'
+
+# ---- the MCP add-on: the same archive rules, its own program and directories -------------------
+HOME=$H; export HOME
+MASSET=tando-mcp-$V-$PLAT.tar.gz
+"$ROOT/scripts/release-dashboard.sh" --addon mcp --only "$PLAT" --out "$A" > "$E/mrel.out" 2>&1; rc=$?
+[ "$rc" = 0 ] || cat "$E/mrel.out" >&2
+tar -tzf "$A/$MASSET" > "$E/mlist" 2>&1
+check "m0 release-dashboard.sh --addon mcp builds $MASSET with tando-mcp and VERSION (rc=$rc)" \
+  eval 'test "$rc" = 0 && grep -qx "tando-mcp-$V-$PLAT/tando-mcp" "$E/mlist" && grep -qx "tando-mcp-$V-$PLAT/VERSION" "$E/mlist"'
+r addon install mcp --from "$A/$MASSET" > "$E/m1.out" 2>&1; rc=$?
+[ "$rc" = 0 ] || cat "$E/m1.out" >&2
+check "m1 install mcp: ~/.local/lib/tando-mcp/$V/tando-mcp and ~/.local/bin/tando-mcp; the dashboard is untouched (rc=$rc)" \
+  eval 'test "$rc" = 0 && test -x "$H/.local/lib/tando-mcp/$V/tando-mcp" && test -L "$H/.local/bin/tando-mcp" && test -x "$LIB/$V/tando-dash" && grep -q "tando mcp init" "$E/m1.out"'
+out=$(r mcp --version 2>&1)
+check "m2 'tando mcp' runs tando-mcp ('$out')" t_eq "$out" "tando-mcp $V"
+r addon status > "$E/mst" 2>&1
+check "m3 status lists both add-ons" eval 'grep -q "mcp *$V" "$E/mst" && grep -q "dashboard *$V" "$E/mst"'
+mkdir -p "$H/.config/tando"; echo "host.web-1 = status" > "$H/.config/tando/mcp.conf"
+r addon uninstall mcp > "$E/m4.out" 2>&1; rc=$?
+check "m4 uninstall mcp removes its program and link, keeps mcp.conf and the dashboard (rc=$rc)" \
+  eval 'test "$rc" = 0 && test ! -e "$H/.local/lib/tando-mcp" && test ! -L "$H/.local/bin/tando-mcp" && test -s "$H/.config/tando/mcp.conf" && test -x "$LIB/$V/tando-dash"'
+rm -f "${H:?}/.config/tando/mcp.conf"
 
 # ---- uninstall: stops a running tando-dash, leaves nothing ------------------------------------
 HOME=$H; export HOME

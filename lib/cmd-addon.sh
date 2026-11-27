@@ -1,16 +1,28 @@
 # shellcheck shell=bash
-# help: addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] | uninstall dashboard | status   the dashboard add-on (tando-dash)
+# help: addon install dashboard|mcp [--version V] [--from PATH|URL] [--sha256 HEX] | uninstall dashboard|mcp | status   the add-ons (tando-dash, tando-mcp)
 #
 # lib/cmd-addon.sh: `tando addon`. Installs the dashboard add-on, which ships as its own release
 # asset (tando-dash-<v>-<darwin-universal|linux-amd64|linux-arm64>.tar.gz of the same GitHub
 # release as the client; scripts/release-dashboard.sh builds it). The archive is checked against
 # its SHA-256 before anything is unpacked, then installed as ~/.local/lib/tando-dash/<v>/ with a
 # `current` link, and linked as ~/.local/bin/tando-dash. `tando dashboard` (lib/cmd-dashboard.sh)
-# runs it. bash 3.2.
+# runs it. The MCP add-on (tando-mcp, `tando mcp`) ships the same way: tando-mcp-<v>-<platform>.tar.gz
+# (scripts/release-dashboard.sh --addon mcp), into ~/.local/lib/tando-mcp/<v>/ and
+# ~/.local/bin/tando-mcp. bash 3.2.
 
 AD_REPO=${TANDO_REPO:-rasisbuldan/tando}
 AD_LIB=$HOME/.local/lib/tando-dash
 AD_BIN=$HOME/.local/bin/tando-dash
+AD_PROG=tando-dash
+
+# ad_select name: the add-on's program, install directory and link
+ad_select() {
+  case $1 in
+    mcp) AD_PROG=tando-mcp;;
+    *) AD_PROG=tando-dash;;
+  esac
+  AD_LIB=$HOME/.local/lib/$AD_PROG AD_BIN=$HOME/.local/bin/$AD_PROG
+}
 
 cmd_addon() {
   local sub=${1:-status} name="" ver="" from="" sum="" insecure=0
@@ -28,10 +40,11 @@ cmd_addon() {
   done
   case $sub in
     install|uninstall|status) ;;
-    *) die "addon: unknown subcommand: $sub (tando addon install dashboard | uninstall dashboard | status)";;
+    *) die "addon: unknown subcommand: $sub (tando addon install dashboard|mcp | uninstall dashboard|mcp | status)";;
   esac
-  [ -z "$name" ] || [ "$name" = dashboard ] || die "addon: no add-on called $name (there is: dashboard)"
-  [ "$sub" = status ] || [ -n "$name" ] || die "addon: $sub which add-on? (tando addon $sub dashboard)"
+  [ -z "$name" ] || [ "$name" = dashboard ] || [ "$name" = mcp ] || die "addon: no add-on called $name (there are: dashboard, mcp)"
+  [ "$sub" = status ] || [ -n "$name" ] || die "addon: $sub which add-on? (tando addon $sub dashboard, or mcp)"
+  ad_select "$name"
   case $sub in
     install) ad_install "$ver" "$from" "$sum" "$insecure";;
     uninstall) ad_uninstall;;
@@ -81,7 +94,7 @@ ad_install() {
   case $ver in *[!0-9.]*) die "addon: bad version: $ver";; esac
   [ -n "$ver" ] && pinned=1
   [ -n "$ver" ] || ver=$client
-  asset=tando-dash-$ver-$plat.tar.gz
+  asset=$AD_PROG-$ver-$plat.tar.gz
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/tando-addon.XXXXXX") || die "addon: mktemp failed"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
@@ -120,19 +133,19 @@ ad_install() {
   mkdir "$tmp/x" && tar -xzf "$tmp/a.tgz" -C "$tmp/x" || die "addon: cannot unpack the archive"
   [ "$(find "$tmp/x" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 1 ] || die "addon: archive must hold one directory"
   d=$(find "$tmp/x" -mindepth 1 -maxdepth 1 -type d | head -1)
-  [ -n "$d" ] && [ -f "$d/tando-dash" ] && [ -f "$d/VERSION" ] || die "addon: archive has no tando-dash and VERSION"
+  [ -n "$d" ] && [ -f "$d/$AD_PROG" ] && [ -f "$d/VERSION" ] || die "addon: archive has no $AD_PROG and VERSION"
   v=$(tr -d ' \n' < "$d/VERSION")
   case $v in [0-9]*.[0-9]*.[0-9]*) case $v in *[!0-9.]*) v="";; esac;; *) v="";; esac
   [ -n "$v" ] || die "addon: the archive's VERSION is not X.Y.Z"
   [ "$pinned" = 0 ] || [ "$v" = "$ver" ] || die "addon: the archive holds version $v, not $ver (nothing was installed)"
-  chmod 755 "$d/tando-dash"
-  "$d/tando-dash" --version > "$tmp/ver" 2>&1 || die "addon: the downloaded tando-dash does not run on this machine ($(head -1 "$tmp/ver")); nothing was installed"
-  grep -q "tando-dash $v\$" "$tmp/ver" || die "addon: tando-dash says '$(head -1 "$tmp/ver")', the archive says $v (nothing was installed)"
+  chmod 755 "$d/$AD_PROG"
+  "$d/$AD_PROG" --version > "$tmp/ver" 2>&1 || die "addon: the downloaded $AD_PROG does not run on this machine ($(head -1 "$tmp/ver")); nothing was installed"
+  grep -q "$AD_PROG $v\$" "$tmp/ver" || die "addon: $AD_PROG says '$(head -1 "$tmp/ver")', the archive says $v (nothing was installed)"
   # install: <v>/ then the links
   mkdir -p "$AD_LIB" "$(dirname "$AD_BIN")" || die "addon: cannot create $AD_LIB"
   if [ -e "$AD_BIN" ] || [ -L "$AD_BIN" ]; then
     case $(readlink "$AD_BIN" 2> /dev/null) in
-      *lib/tando-dash/*) ;;
+      *lib/$AD_PROG/*) ;;
       *) die "addon: $(ad_tilde "$AD_BIN") exists and is not the add-on's link: remove it first (nothing was changed)";;
     esac
   fi
@@ -142,18 +155,32 @@ ad_install() {
   if [ "$(uname -s)" = Darwin ] && command -v xattr > /dev/null 2>&1; then
     for f in "$AD_LIB/$v"/*; do [ -f "$f" ] && xattr -d com.apple.quarantine "$f" > /dev/null 2>&1; done
   fi
-  ln -sfn "$v" "$AD_LIB/current" && ln -sfn ../lib/tando-dash/current/tando-dash "$AD_BIN" || die "addon: cannot make the links"
+  ln -sfn "$v" "$AD_LIB/current" && ln -sfn "../lib/$AD_PROG/current/$AD_PROG" "$AD_BIN" || die "addon: cannot make the links"
   for f in "$AD_LIB"/*; do
     case ${f##*/} in current|"$v") ;; *) [ -d "$f" ] && rm -rf "${f:?}";; esac
   done
-  echo "dashboard $v installed: $(ad_tilde "$AD_BIN") -> $(ad_tilde "$AD_LIB")/$v (checksum ok)"
-  [ "$v" = "$client" ] || echo "note: the client is $client and the dashboard is $v: use matching versions (tando addon install dashboard)"
+  local what=dashboard; [ "$AD_PROG" = tando-mcp ] && what=mcp
+  echo "$what $v installed: $(ad_tilde "$AD_BIN") -> $(ad_tilde "$AD_LIB")/$v (checksum ok)"
+  [ "$v" = "$client" ] || echo "note: the client is $client and $AD_PROG is $v: use matching versions (tando addon install $what)"
+  if [ "$what" = mcp ]; then
+    echo "Next: tando mcp init (what an agent may read), then give your MCP client {\"command\": \"tando\", \"args\": [\"mcp\"]}"
+    return 0
+  fi
   case ":$PATH:" in *":$(dirname "$AD_BIN"):"*) ;; *) echo "add $(ad_tilde "$(dirname "$AD_BIN")") to PATH to run tando-dash by name; \`tando dashboard\` works without it";; esac
   echo "Open it: tando dashboard   (or the menu bar's Open dashboard)"
 }
 
 ad_uninstall() {
   local p i did="" f
+  if [ "$AD_PROG" = tando-mcp ]; then
+    if [ -L "$AD_BIN" ]; then
+      case $(readlink "$AD_BIN") in *lib/tando-mcp/*) rm -f "$AD_BIN"; echo "removed $(ad_tilde "$AD_BIN")"; did=1;; esac
+    fi
+    [ -d "$AD_LIB" ] && { rm -rf "${AD_LIB:?}"; echo "removed $(ad_tilde "$AD_LIB")"; did=1; }
+    rmdir "$(dirname "$AD_LIB")" 2> /dev/null
+    [ -z "$did" ] && echo "the mcp add-on is not installed" || echo "the mcp add-on is removed (mcp.conf and mcp-audit.log stay: they are yours)"
+    return 0
+  fi
   if p=$(ad_running_pid); then
     kill "$p" 2> /dev/null
     i=0; while kill -0 "$p" 2> /dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
@@ -175,6 +202,7 @@ ad_uninstall() {
 
 ad_status() {
   local inst client p port
+  ad_select dashboard
   inst=$(ad_installed); client=$(ad_client)
   ui_box_open "tando addon"
   if [ -n "$inst" ]; then
@@ -185,6 +213,11 @@ ad_status() {
     ui_kv dashboard "not installed (tando addon install dashboard)"
     ui_kv client "$client"
   fi
+  ad_select mcp
+  inst=$(ad_installed)
+  if [ -n "$inst" ]; then ui_kv mcp "$inst ($(ad_tilde "$AD_LIB")/current)"
+  else ui_kv mcp "not installed (tando addon install mcp)"; fi
+  ad_select dashboard
   if p=$(ad_running_pid); then
     port=$(ad_lock_get port)
     ui_kv running "yes (pid $p, http://127.0.0.1:$port/)"
