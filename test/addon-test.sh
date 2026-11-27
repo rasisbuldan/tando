@@ -201,10 +201,15 @@ r dashboard --no-open > "$E/dash0.out" 2>&1 &
 dpid=$!
 t_until 20 test -s "$TANDO_CONFIG_DIR/dash.lock"
 lp=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$TANDO_CONFIG_DIR/dash.lock" | head -1)
+# (tando dashboard execs tando-dash: this shell is its parent and reaps it only at the wait below,
+# so once stopped it is a zombie that kill -0 still finds; the stop must see its lock free, review S4)
+t0=$SECONDS
 r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/s1.out" 2>&1; rc=$?
+# shellcheck disable=SC2034  # (read in the eval below)
+took=$((SECONDS - t0))
 wait "$dpid" 2> /dev/null
-check "s1 install stops the running tando-dash (pid $lp): the next start is the new program (rc=$rc)" \
-  eval 'test $rc = 0 && test -n "$lp" && ! kill -0 "$lp" 2> /dev/null && grep -q "stopped tando-dash" "$E/s1.out"'
+check "s1 install stops the running tando-dash (pid $lp) in ${took}s, not waiting out its zombie: the next start is the new program (rc=$rc)" \
+  eval 'test $rc = 0 && test -n "$lp" && ! kill -0 "$lp" 2> /dev/null && grep -q "stopped tando-dash" "$E/s1.out" && [ "$took" -lt 8 ]'
 : > "$TANDO_CONFIG_DIR/dash.lock"
 r dashboard --no-open > "$E/dash.out" 2>&1 &
 dpid=$!

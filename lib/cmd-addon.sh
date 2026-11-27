@@ -71,12 +71,27 @@ ad_sha256() {
 
 # the dash.lock fields (JSON on one line): pid, port
 ad_lock_get() { sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" "$CFG/dash.lock" 2> /dev/null | head -1; }
+# ad_isdash <pid>: a live (not zombie) process whose program is tando-dash (the name, not a path's substring)
+ad_isdash() {
+  local l st c
+  l=$(ps -p "$1" -o stat=,comm= 2> /dev/null) || return 1
+  st=${l%% *}; c=${l#* }; c=${c#"${c%%[! ]*}"}
+  case $st in Z*) return 1;; esac
+  [ "${c##*/}" = tando-dash ]
+}
 # the pid of a running tando-dash (the lock names a live process that is a tando-dash), else nothing
 ad_running_pid() {
   local p
   p=$(ad_lock_get pid)
-  [ -n "$p" ] && kill -0 "$p" 2> /dev/null || return 1
-  case $(ps -p "$p" -o comm= 2> /dev/null) in *tando-dash*) printf '%s\n' "$p";; *) return 1;; esac
+  [ -n "$p" ] && kill -0 "$p" 2> /dev/null && ad_isdash "$p" || return 1
+  printf '%s\n' "$p"
+}
+# ad_lock_free: nobody holds dash.lock (perl's flock; without perl: the lock's pid is no tando-dash)
+ad_lock_free() {
+  [ -f "$CFG/dash.lock" ] || return 0
+  if command -v perl > /dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or exit 0; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$CFG/dash.lock"
+  else ! ad_isdash "$1"; fi
 }
 
 # ad_verify <file> <sig>: signed by a tando release key (lib/release-keys; TANDO_RELEASE_KEYS
@@ -91,13 +106,18 @@ ad_verify() {
   echo "signature ok"
 }
 
-# ad_stop: stop a running tando-dash (the lock's pid, when it is one); the next start is the new one
+# ad_stop: stop a running tando-dash (the lock's pid, when it is one); the next start is the new one.
+# Gone = its lock is free (a zombie that kill -0 still finds holds no lock); SIGKILL only to a pid
+# that is still that tando-dash.
 ad_stop() {
   local p i
   p=$(ad_running_pid) || return 0
   kill "$p" 2> /dev/null
-  i=0; while kill -0 "$p" 2> /dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-  kill -0 "$p" 2> /dev/null && kill -9 "$p" 2> /dev/null
+  i=0; while ! ad_lock_free "$p" && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  if ! ad_lock_free "$p" && ad_isdash "$p"; then
+    kill -9 "$p" 2> /dev/null
+    i=0; while ! ad_lock_free "$p" && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+  fi
   echo "stopped tando-dash (pid $p)"
 }
 

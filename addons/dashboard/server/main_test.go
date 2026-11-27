@@ -20,7 +20,7 @@ func TestTakeOver(t *testing.T) {
 	}
 	dir := t.TempDir()
 	build := func(v string) string {
-		out := filepath.Join(dir, "tando-dash-"+v)
+		out := filepath.Join(dir, v, "tando-dash") // (the name takeOver checks)
 		b, err := exec.Command("go", "build", "-ldflags", "-X main.version="+v, "-o", out, ".").CombinedOutput()
 		if err != nil {
 			t.Fatalf("go build: %v\n%s", err, b)
@@ -63,17 +63,22 @@ func TestTakeOver(t *testing.T) {
 	if v := lock().Version; v != "0.2.2" {
 		t.Fatalf("dash.lock version %q, want 0.2.2", v)
 	}
-	aDone := make(chan error, 1)
-	go func() { aDone <- a.Wait() }()
-
+	// A is not reaped until B has taken over: once it exits it is a zombie, which kill(pid, 0)
+	// still finds; the take-over must see it gone by its lock (review S4)
 	b := start(newBin)
 	defer func() { _ = b.Process.Kill(); _, _ = b.Process.Wait() }()
+	t0 := time.Now()
+	until("the new one to hold the lock", func() bool { li := lock(); return li.Pid == b.Process.Pid && li.Version == "0.2.3" })
+	if d := time.Since(t0); d > 10*time.Second {
+		t.Fatalf("the take-over took %s: it waited for the zombie", d)
+	}
+	aDone := make(chan error, 1)
+	go func() { aDone <- a.Wait() }()
 	select {
 	case <-aDone:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the old tando-dash was not stopped by the new version")
 	}
-	until("the new one to hold the lock", func() bool { li := lock(); return li.Pid == b.Process.Pid && li.Version == "0.2.3" })
 
 	// the same version: reuses the running one (asks it for a link) and exits
 	c := exec.Command(newBin, "--no-open", "--tando", fake)

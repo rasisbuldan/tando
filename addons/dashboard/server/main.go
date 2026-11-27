@@ -71,7 +71,8 @@ func run() int {
 	// an older running tando-dash (one that wrote no version is older) gives way to this one; a
 	// newer one, or another build of the same X.Y.Z, is reused (two binaries on disk must not take
 	// turns killing each other)
-	if other != nil && version != "dev" && (other.Version == "" || dash.OlderVersion(other.Version, version)) && takeOver(other) {
+	if other != nil && version != "dev" && (other.Version == "" || dash.OlderVersion(other.Version, version)) &&
+		takeOver(other, filepath.Join(cfgDir, "dash.lock")) {
 		lock, other, err = dash.AcquireLock(filepath.Join(cfgDir, "dash.lock"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
@@ -193,13 +194,8 @@ func listen(cfgDir string, port int) (net.Listener, error) {
 // takeOver: an older tando-dash runs (an upgrade): stop it, so this one serves. It
 // finishes like on SIGTERM (a write's child keeps running in its own process group and is
 // reattached by this one). true when it is gone; false leaves it running (reuse it then).
-func takeOver(li *dash.LockInfo) bool {
-	if li.Pid <= 1 || li.Pid == os.Getpid() {
-		return false
-	}
-	// only a tando-dash: the lock names a pid, which may since belong to anything else
-	out, err := exec.Command("ps", "-p", strconv.Itoa(li.Pid), "-o", "comm=").Output()
-	if err != nil || !strings.Contains(string(out), "tando-dash") {
+func takeOver(li *dash.LockInfo, lockPath string) bool {
+	if li.Pid <= 1 || li.Pid == os.Getpid() || !isDash(li.Pid) {
 		return false
 	}
 	old := li.Version
@@ -210,15 +206,53 @@ func takeOver(li *dash.LockInfo) bool {
 	if syscall.Kill(li.Pid, syscall.SIGTERM) != nil {
 		return false
 	}
+	// gone = its lock is free (its descriptors close when it exits, even while it waits to be
+	// reaped as a zombie, which kill(pid, 0) would still find)
 	for i := 0; i < 150; i++ { // its graceful stop takes up to about 8 s
-		if syscall.Kill(li.Pid, 0) != nil {
+		if lockFree(lockPath) {
 			return true
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// still holding it: SIGKILL, but only to that tando-dash (the pid is checked again)
+	if lockFree(lockPath) {
+		return true
+	}
+	if !isDash(li.Pid) {
+		return false
+	}
 	_ = syscall.Kill(li.Pid, syscall.SIGKILL)
-	time.Sleep(200 * time.Millisecond)
-	return syscall.Kill(li.Pid, 0) != nil
+	for i := 0; i < 20; i++ {
+		if lockFree(lockPath) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
+// isDash: pid is a running tando-dash (its program's name, not a substring of a path)
+func isDash(pid int) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=,comm=").Output()
+	if err != nil {
+		return false
+	}
+	f := strings.Fields(string(out))
+	return len(f) >= 2 && !strings.HasPrefix(f[0], "Z") && filepath.Base(strings.Join(f[1:], " ")) == "tando-dash"
+}
+
+// lockFree: nobody holds dash.lock (we could take it, and let it go at once)
+func lockFree(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return false
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return true
 }
 
 // reuse: a tando-dash runs already: ask it for a fresh link
