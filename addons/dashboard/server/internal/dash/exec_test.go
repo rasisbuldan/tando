@@ -322,3 +322,31 @@ func TestLockFile(t *testing.T) {
 	}
 	l3.Release()
 }
+
+// G9: a crashed instance's info is not shown to a second tando-dash; it waits for the holder's own
+func TestLockStaleInfoIsNotShown(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "dash.lock")
+	stale := `{"pid":2147483646,"port":51234,"url":"http://127.0.0.1:51234/","key":"old"}` + "\n"
+	if err := os.WriteFile(p, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, other, err := AcquireLock(p) // the new instance: takes the lock, empties the old info
+	if err != nil || l == nil || other != nil {
+		t.Fatal(l, other, err)
+	}
+	defer l.Release()
+	if b, _ := os.ReadFile(p); len(b) != 0 {
+		t.Fatalf("the stale info is still there: %q", b)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = l.Write(LockInfo{Pid: os.Getpid(), Port: 4567, URL: "u", Key: "new"})
+	}()
+	old := LockWait
+	LockWait = 5 * time.Second
+	defer func() { LockWait = old }()
+	l2, other, err := AcquireLock(p)
+	if err != nil || l2 != nil || other == nil || other.Key != "new" {
+		t.Fatalf("second: %v %v %v", l2, other, err)
+	}
+}
