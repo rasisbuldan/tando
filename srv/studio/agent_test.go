@@ -81,7 +81,9 @@ type agentFake struct {
 	deny    [][3]string // schema, name, kind
 	denyErr bool
 	plan    string   // the EXPLAIN answer (default: a Result)
-	funcs   []string // the app\'s own functions
+	funcs   []string // the app's own functions
+	strict  string   // tando.memory_strict as the server records it
+	tamper  bool     // a role or database setting names tando.*
 	block   bool     // the user's statement runs until cancelled
 }
 
@@ -90,6 +92,12 @@ func (a *agentFake) db() *fakeDB {
 		switch {
 		case sql == pinSQL:
 			return step{cols: []string{"p", "s"}, rows: [][]*string{{sp(`"$user", public`), sp("pg_catalog, pg_temp")}}}
+		case sql == memSQL:
+			n := "0"
+			if a.tamper {
+				n = "1"
+			}
+			return step{cols: []string{"strict", "n"}, rows: [][]*string{{sp(a.strict), n2p(n)}}}
 		case sql == funcSQL:
 			st := step{cols: []string{"proname"}, res: pgwire.Result{Tag: "SELECT"}}
 			for _, fn := range a.funcs {
@@ -556,33 +564,34 @@ func TestAgentClockAndLockWait(t *testing.T) {
 	}
 }
 
-// Review B1: agent mode needs strict memory overcommit where the database is: this kernel's
-// mode for a local database, the mode host link recorded for one on a data node; anything else,
-// unreadable included, is host_not_hardened before anything runs
+// Review B1, re-review RS2: strict overcommit as the database server records it (tando.memory_strict
+// from its configuration file, read on every request), not faked by a role's or database's
+// setting; a data node has only this way
 func TestAgentHardenedGate(t *testing.T) {
 	dir := t.TempDir()
-	write := func(n, v string) string {
-		p := dir + "/" + n
-		os.WriteFile(p, []byte(v), 0o644)
-		return p
-	}
 	for _, c := range []struct {
-		name               string
-		file, conf, rootCA string
-		ok                 bool
+		name   string
+		strict string
+		tamper bool
+		remote bool
+		ok     bool
 	}{
-		{"local, strict", write("oc2", "2\n"), "", "", true},
-		{"local, heuristic", write("oc0", "0\n"), "", "", false},
-		{"local, always", write("oc1", "1\n"), "", "", false},
-		{"local, unreadable", dir + "/none", "", "", false},
-		{"data node recorded strict", "", write("h2", "role=app\ndb_host=data-1\ndb_overcommit=2\n"), "/ca.pem", true},
-		{"data node recorded 0", "", write("h0", "db_host=data-1\ndb_overcommit=0\n"), "/ca.pem", false},
-		{"data node not recorded", write("oc2b", "2\n"), write("hn", "db_host=data-1\n"), "/ca.pem", false},
+		{"local, strict", "on", false, false, true},
+		{"local, not strict (and no MemoryHigh)", "off", false, false, false},
+		{"local, not recorded", "", false, false, false},
+		{"local, faked by ALTER ROLE ... SET", "on", true, false, false},
+		{"data node, strict", "on", false, true, true},
+		{"data node, not strict", "off", false, true, false},
+		{"data node, faked", "on", true, true, false},
 	} {
-		f := (&agentFake{exts: []string{"plpgsql"}}).db()
-		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+		f := (&agentFake{exts: []string{"plpgsql"}, strict: c.strict, tamper: c.tamper}).db()
+		cfg := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
-			Agent: &Policy{}, OvercommitFile: c.file, HostConf: c.conf, PGRootCert: c.rootCA, CgroupRoot: dir + "/cg", MemWait: 50 * time.Millisecond})
+			Agent: &Policy{}, CgroupRoot: dir + "/cg", MemWait: 50 * time.Millisecond}
+		if c.remote {
+			cfg.PGRootCert = "/ca.pem"
+		}
+		s, err := New(context.Background(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -592,12 +601,13 @@ func TestAgentHardenedGate(t *testing.T) {
 			t.Errorf("%s: %d %s", c.name, code, body)
 		case !c.ok && (code != 403 || r.Error == nil || r.Error.Code != "host_not_hardened" || len(f.explains) != 0):
 			t.Errorf("%s: %d %s", c.name, code, body)
+		case !c.ok && c.remote && !strings.Contains(body, "pg_overcommit=on"):
+			t.Errorf("%s: %s", c.name, body)
 		}
 	}
 	// the dashboard's studio has no such gate
 	f := newFake(nil)
 	s, _ := newStudio(t, f)
-	s.cfg.OvercommitFile = dir + "/oc0"
 	if q, w := query(t, s, "SELECT 1"); w.Code != 200 || q.Error != nil {
 		t.Errorf("dashboard: %d", w.Code)
 	}
@@ -607,8 +617,6 @@ func TestAgentHardenedGate(t *testing.T) {
 // agent's scope with MemoryHigh is hardened too (a local database only); the hint names both
 func TestAgentMemoryHighGate(t *testing.T) {
 	dir := t.TempDir()
-	oc := dir + "/oc"
-	os.WriteFile(oc, []byte("0\n"), 0o644)
 	scope := dir + "/cg/tando-shop-studiodb-4242.scope" // (the fake session's backend is pid 4242)
 	mk := func(high, procs, swap string) {
 		os.RemoveAll(dir + "/cg")
@@ -623,10 +631,10 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		}
 	}
 	try := func(remote bool) (int, aresp, string) {
-		f := (&agentFake{exts: []string{"plpgsql"}}).db()
+		f := (&agentFake{exts: []string{"plpgsql"}, strict: "off"}).db()
 		c := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
-			Agent: &Policy{}, OvercommitFile: oc, HostConf: dir + "/none", CgroupRoot: dir + "/cg", MemWait: 300 * time.Millisecond}
+			Agent: &Policy{}, CgroupRoot: dir + "/cg", MemWait: 300 * time.Millisecond}
 		if remote {
 			c.PGRootCert = "/ca.pem"
 		}
@@ -691,7 +699,7 @@ func TestAgentOneBackendPerApp(t *testing.T) {
 		f := (&agentFake{exts: []string{"plpgsql"}}).db()
 		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
-			Agent: &Policy{}, OvercommitFile: dir + "/none", CgroupRoot: dir, MemWait: 50 * time.Millisecond, BusyWait: 300 * time.Millisecond})
+			Agent: &Policy{}, CgroupRoot: dir, MemWait: 50 * time.Millisecond, BusyWait: 300 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -712,3 +720,5 @@ func TestAgentOneBackendPerApp(t *testing.T) {
 		t.Fatalf("it ended within the wait: %d %s", code, body)
 	}
 }
+
+func n2p(s string) *string { return &s }

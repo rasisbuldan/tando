@@ -3777,8 +3777,6 @@ cmd_info() {
   echo "domain_tls=$(domain_tls)"
   # a data node, or an app node whose databases are on one (docs/DATA-NODE.md)
   echo "role=${H[role]:-app}"; echo "db_host=${H[db_host]:-}"
-  # the kernel's memory overcommit mode (2: strict, pg_overcommit): host link records a data node's
-  echo "overcommit=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)"
 }
 
 # host setup, from a fresh Ubuntu server to a ready one. Idempotent: a second run changes nothing
@@ -7093,6 +7091,32 @@ pg_setup() {
 # MemoryHigh (studio_lower): srv/studio/agent.go hardened.
 PG_OVERCOMMIT_CONF=/etc/sysctl.d/60-tando-postgres.conf
 pg_overcommit() {
+  pg_overcommit_set
+  pg_memory_fact
+}
+# pg_memory_strict: on when the kernel's overcommit is strict now and its limit is no more than
+# RAM + swap (mode 2 with overcommit_ratio = 1000 protects nothing), else off
+pg_memory_strict() {
+  local mode lim ram swap
+  mode=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  read -r lim ram swap < <(awk '/^CommitLimit:/ { l = $2 } /^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } END { print l, m, s }' /proc/meminfo)
+  if [[ $mode == 2 && $lim =~ ^[0-9]+$ && $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ ]] && ((lim <= ram + swap)); then echo on; else echo off; fi
+}
+# pg_memory_fact: PostgreSQL's own record of the server's memory mode, tando.memory_strict in
+# conf.d/tando-memory.conf (reloaded when it changes): the studio's agent mode reads it on every
+# request, as pg_settings shows it from the configuration file (a role's or database's own SET of
+# it has another source and does not count), on this server or on a data node. Written at every
+# host setup; tando doctor says when the kernel no longer matches it (a sysctl changed by hand).
+pg_memory_fact() {
+  local v=${H[postgres_version]:-} f
+  [[ -n $v && -d /etc/postgresql/$v/main/conf.d ]] || return 0
+  f=/etc/postgresql/$v/main/conf.d/tando-memory.conf
+  printf "# written by tando (host setup): the server's memory overcommit (srv/studio agent mode)\ntando.memory_strict = '%s'\n" "$(pg_memory_strict)" |
+    write_if_changed "$f" || { echo "tando-agent: could not write $f" >&2; return 0; }
+  chmod 644 "$f"
+  pgsql -c "SELECT pg_reload_conf()" > /dev/null 2>&1 || true
+}
+pg_overcommit_set() {
   local f=$PG_OVERCOMMIT_CONF ram swap cas lim cur
   cur=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
   case ${H[pg_overcommit]:-} in
@@ -7415,7 +7439,11 @@ pg_host_sync() {
 
 # pg_doctor: rows for tando doctor
 pg_doctor() {
-  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj
+  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj fact
+  fact=$(sed -n "s/^tando.memory_strict = '\(on\|off\)'$/\1/p" "/etc/postgresql/$ver/main/conf.d/tando-memory.conf" 2> /dev/null)
+  if [[ -n $fact && $fact != "$(pg_memory_strict)" ]]; then
+    row check warn "memory overcommit" "PostgreSQL's record (tando.memory_strict = $fact) no longer matches the kernel (vm.overcommit_memory changed by hand?): tando host setup <host> records it again"
+  fi
   if pg_isready -q -h 127.0.0.1; then row check ok postgresql "${ver:+$ver/main, }accepting connections"
   else row check fail postgresql "not running: sudo systemctl start postgresql (sudo journalctl -u 'postgresql@*' -n 20 says why)"; fi
   if [[ -z $ver ]]; then
@@ -7984,11 +8012,8 @@ db_remote() { [[ -n ${H[db_host]:-} && ${C[database]:-} == postgres ]]; }
 # by the apps: their sslrootcert). Refused while an app here has a local database.
 cmd_db_link() {
   need_root; host_lock; load "$R/host.conf" H
-  local name=${1:-} addr=${2:-} me=${3:-} oc=${4:-} ca a
+  local name=${1:-} addr=${2:-} me=${3:-} ca a
   valid_node "$name" || die "bad data node name: $name"
-  # overcommit=N: the data node's memory overcommit mode as host link read it (the studio's agent
-  # mode needs 2 there; an older client sends none, which leaves it off)
-  case $oc in overcommit=[012]) oc=${oc#overcommit=};; "") ;; *) die "bad overcommit: overcommit=0, 1 or 2";; esac
   valid_ip "$addr" || die "bad address of the data node: $addr"
   valid_node "$me" || die "bad name of this node: $me"
   dn_is && die "<host> is a data node itself"
@@ -8002,7 +8027,7 @@ cmd_db_link() {
   fi
   command -v pg_dump > /dev/null || apt_install postgresql-client
   printf '%s\n' "$ca" > "$DB_CA.tmp" && chmod 644 "$DB_CA.tmp" && mv -f "$DB_CA.tmp" "$DB_CA" || die "could not write $DB_CA"
-  H[db_host]=$name H[db_addr]=$addr H[db_node]=$me H[db_overcommit]=$oc
+  H[db_host]=$name H[db_addr]=$addr H[db_node]=$me
   save "$R/host.conf" H; chmod 644 "$R/host.conf"
   fw_sync || die "could not load the firewall rules"
   studio_setup || die "could not let the studio reach the data node (sudo journalctl -u tando-studio shows why)"
@@ -8104,8 +8129,7 @@ studio_setup() {
   rm -rf /run/tando/studio
   [[ -d $STUDIO_RUN ]] && find "$STUDIO_RUN" -mindepth 1 -maxdepth 1 -regextype egrep -regex '.*/[0-9a-f]{32}' -exec rm -rf {} + 2> /dev/null
   local p=() x
-  # (ProcSubset=pid stays off: the helpers read /proc/sys/vm/overcommit_memory, agent mode's gate)
-  for x in ${SD_HARD[@]+"${SD_HARD[@]}"}; do [[ $x == RestrictAddressFamilies=* || $x == ProcSubset=* ]] || p+=("$x"); done
+  for x in ${SD_HARD[@]+"${SD_HARD[@]}"}; do [[ $x == RestrictAddressFamilies=* ]] || p+=("$x"); done
   write_if_changed /etc/systemd/system/tando-studio.service <<EOF || return 1
 [Unit]
 Description=tando: database studio (tando db studio; docs/STUDIO.md)

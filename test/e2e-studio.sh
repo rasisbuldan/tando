@@ -814,6 +814,9 @@ ST_PORT=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/s17.out"); c=$(sed -n '1s/.
 # session's own database process (studio_lower), checked by the studio on the scope itself
 srv "test -f /etc/sysctl.d/60-tando-postgres.conf" && s17p=written || s17p=none
 check "S17p without pg_overcommit=on host setup writes no sysctl ($s17p)" test "$s17p" = none
+s17f=$(srv "sudo sh -c 'cat /etc/postgresql/*/main/conf.d/tando-memory.conf'" | sed -n "s/^tando.memory_strict = '\(.*\)'$/\1/p")
+check "S17r PostgreSQL records the server's memory mode for the studio (tando.memory_strict = $s17f, kernel mode $(srv cat /proc/sys/vm/overcommit_memory))" \
+  eval '[ "$s17f" = off ] || [ "$(srv cat /proc/sys/vm/overcommit_memory)" = 2 ]' 
 api /api/session '{"code":"x"}'
 check "S17o a session without mode is refused (400), never the dashboard's by default" test "$CODE" = 400
 ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' \

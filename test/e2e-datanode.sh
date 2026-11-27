@@ -116,8 +116,10 @@ check "dn24 the project's role owns schema public and a migration creates a tabl
 # reads pg_extension there (SPEC open question 1), read-only, a denied table, an extension
 # outside the allow-list, the studio's clock
 bsql "CREATE TABLE agent_deny (v text); INSERT INTO agent_deny VALUES ('dn-agent-canary'); ALTER TABLE agent_deny OWNER TO tando_notes" tando_notes > /dev/null
-check "dn27a host link recorded the data node's memory overcommit mode ($(srv "sudo sed -n 's/^db_overcommit=//p' /opt/tando/host.conf"))" \
-  eval '[ "$(srv "sudo sed -n '"'"'s/^db_overcommit=//p'"'"' /opt/tando/host.conf")" = "$(srvB cat /proc/sys/vm/overcommit_memory)" ]'
+dnfact=$(srvB "sudo sh -c 'cat /etc/postgresql/*/main/conf.d/tando-memory.conf'" | sed -n "s/^tando.memory_strict = '\(.*\)'$/\1/p")
+dnmode=$(srvB cat /proc/sys/vm/overcommit_memory)
+check "dn27a the data node's PostgreSQL records its memory mode for the studio (tando.memory_strict = $dnfact, kernel mode $dnmode)" \
+  eval '{ [ "$dnmode" = 2 ] && [ "$dnfact" = on ]; } || { [ "$dnmode" != 2 ] && [ "$dnfact" = off ]; }'
 # (the data node is a container: its kernel is not its own; overcommit=2 stands in for a hardened one)
 srv "echo timeout=4 overcommit=2 | sudo tee /opt/tando/studio.test > /dev/null"   # (the helper's clock: 4 s)
 rm -f "$E/ag.in"; mkfifo "$E/ag.in"
