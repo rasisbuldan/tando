@@ -762,6 +762,22 @@ srv 'sudo rm -rf /run/tando-test /etc/tando-test-server'; rm -f SCHEMA
 check "M10b a migrating deploy that fails to switch (rc=$rc) is dropped, v9 keeps serving; a rollback past it still warns that the schema is newer (rc=$rc2)" \
   eval '[ $rc != 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ $rc2 != 0 ] && flat "$E/m10c.out" | grep -q "schema of notes is newer than the code of" &&
         flat "$E/m10c.out" | grep -q "tando backup restore [0-9]*-[0-9]*-predeploy -a notes"'
+# M10c. the same after a rollback: a failed migrating deploy made on the CURRENT release, while a newer
+# release (C) is still listed, must be named by the rollback warning too (its migx row says it ran on
+# the current release, not on C: S[migbase_<id>])
+relA=$(newest)
+echo 11 > VERSION; "$R" deploy > "$E/m10d.out" 2>&1
+relC=$(newest)
+"$R" rollback "$relA" --yes > "$E/m10e.out" 2>&1; rcb=$?
+echo 'ALTER TABLE migrated ADD COLUMN IF NOT EXISTS extra3 text' > SCHEMA; echo 12 > VERSION
+srv 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=notes\n" | sudo tee /run/tando-test/fault > /dev/null'
+"$R" deploy > "$E/m10f.out" 2>&1; rcx=$?
+srv 'sudo rm -rf /run/tando-test /etc/tando-test-server'; rm -f SCHEMA
+nmx=$(srv "sudo $AGENT releases notes" | awk -F '\t' -v a="$relA" '$1 == "migx" && $4 == a' | wc -l | tr -d ' ')
+"$R" rollback < /dev/null > "$E/m10g.out" 2>&1; rcw=$?; cat "$E/m10g.out" >&2
+check "M10c after a rollback from $relC to $relA (rc=$rcb), a migrating deploy made on $relA fails and is dropped (rc=$rcx); its migx row names $relA (rows naming it: $nmx, the earlier M10b one included), and a rollback to the release before warns (rc=$rcw)" \
+  eval '[ $rcb = 0 ] && [ $rcx != 0 ] && [ "$nmx" = 2 ] && [ $rcw != 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] &&
+        flat "$E/m10g.out" | grep -q "schema of notes is newer than the code of"'
 printf 'release_backup = maybe\n' >> tando.conf
 out=$("$R" deploy 2>&1); sed -i.bak '/^release_backup/d' tando.conf; rm -f tando.conf.bak
 # shellcheck disable=SC2034  # (read in the check's eval)
