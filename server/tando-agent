@@ -5682,9 +5682,11 @@ import_release() {
   [[ -n $prev ]] && { fp imp.unshare; unshare_release "$rel" "$group" || fail "copy failed: could not copy a shared file"; }
   release_own "$rel" "$group" || fail "chown failed"
   open_public "$rel"
+  # (against the resolved release: /opt/tando or its apps/ may be a symlink, and readlink -f resolves it)
+  local relr; relr=$(readlink -f "$rel") || relr=$rel
   while IFS= read -r -d '' l; do
     bad=$(readlink -f "$l") || bad=/
-    [[ $bad == "$rel"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
+    [[ $bad == "$relr"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
   done < <(find "$rel" -type l -print0)
   bad=$(find "$rel" -name '.env*' -print -quit)
   [[ -z $bad ]] || fail "secret file in release: ${bad#"$rel"/}"

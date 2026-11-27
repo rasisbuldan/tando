@@ -313,6 +313,14 @@ sv_release 10; deploy sv "$SV" svl10; rc=$?
 sv_release 11; deploy sv "$SV" svl11; rc2=$?
 check "K33 with /opt/tando/apps a symlink (rc=$rc/$rc2): v10's hashed file still answers after v11 went live, and the deploy did not say it could not share" \
   eval '[ $rc = 0 ] && [ $rc2 = 0 ] && [ "$(code sv /assets/index-R10abcdef.js)" = 200 ] && ! grep -q "could not all be shared" "$E/svl11.log"'
+# ... also for a Node-style release: a node_modules/.bin link inside the release (import_release's symlink
+# check) and a writable directory (the writable check), both resolved through the symlinked apps/
+LK=$W/lk; rm -rf "$LK"; cp -R "$ROOT/examples/hello" "$LK"; mkdir -p "$LK/node_modules/tool" "$LK/node_modules/.bin" "$LK/cache"
+echo 'console.log("tool")' > "$LK/node_modules/tool/cli.js"; ln -s ../tool/cli.js "$LK/node_modules/.bin/tool"; echo x > "$LK/cache/keep"
+printf 'app = lk\nwritable = cache\n' >> "$LK/tando.conf"
+(cd "$LK" && "$R" up --yes > "$E/lk.log" 2>&1); rc3=$?
+check "K33b with /opt/tando/apps a symlink, a release with a node_modules/.bin link and writable = cache deploys (rc=$rc3)" \
+  eval '[ $rc3 = 0 ] && [ "$(code lk /)" = 200 ] && ! grep -qE "symlink leaves the release|goes through a symlink" "$E/lk.log"'
 "$SSH" 'sudo rm /opt/tando/apps && sudo mv /opt/tando/apps.real /opt/tando/apps'
 
 # the same when the disk fills inside assets_link, after it replaced the same-name files (the spec
@@ -327,5 +335,5 @@ fired=$("$SSH" 'sudo cat /run/tando-test/fired 2> /dev/null' | sed -n 's/^point=
 check "K35 a deploy whose assets_link fails after replacing files (rc=$rc, last fault fired: $fired) leaves the live release v$live's same-name file in the shared assets" \
   eval '[ $rc != 0 ] && [ "$fired" = link.mv ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
 
-for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
+for a in sv nx pv dk ne assetsweep lk; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done
