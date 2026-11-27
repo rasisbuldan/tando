@@ -2445,9 +2445,9 @@ assets_sample() {
   install -d -m 700 -o root -g root "$D/assetlog" &&
     printf '%s\n' "$cc" > "$D/assetlog/$id.cc" || true
 }
-# mig_gc: the schema records (migrated_/prerelease_/seq_) of releases that are no longer listed (pruned
-# or dropped after a failed deploy) go once their seq is below every listed release's: no rollback
-# target is older than them any more (migx rows say nothing for them). Until then they stay: a rollback
+# mig_gc: the seq_ and migbase_ of releases that are no longer listed (pruned or dropped after a failed
+# deploy) and that migrated go once their seq is below every listed release's: no rollback target is
+# older than them any more (migx rows say nothing for them). Until then they stay: a rollback
 # to an older release that is still kept must warn about them (releases, cmd_releases_verb)
 mig_gc() {
   local k i first min=0 qs
@@ -2458,7 +2458,8 @@ mig_gc() {
     i=${k#migrated_}
     valid_id "$i" && [[ ! -e $D/releases/$i && ! -L $D/releases/$i ]] || continue
     qs=${S[seq_$i]:-}
-    if [[ ! $qs =~ ^[0-9]{1,9}$ ]] || ((10#$qs < min)); then unset "S[migrated_$i]" "S[prerelease_$i]" "S[seq_$i]"; fi
+    # (migrated_ and prerelease_ stay: tando history shows them; seq_ and migbase_ are what migx rows need)
+    [[ $qs =~ ^[0-9]{1,9}$ ]] && ((10#$qs < min)) && unset "S[seq_$i]" "S[migbase_$i]"
   done
 }
 prune() {
@@ -2475,7 +2476,7 @@ prune() {
       case ${S[status_$i]:-} in verified|rolledback|superseded) ;; *) rm -f "$D/assetlog/$i" "$D/assetlog/$i".*;; esac
       rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[git_$i]"
       # (one that changed the schema keeps its record: a rollback to an older kept release still warns; mig_gc)
-      [[ ${S[migrated_$i]:-} == yes ]] || unset "S[seq_$i]" "S[migrated_$i]" "S[prerelease_$i]"
+      [[ ${S[migrated_$i]:-} == yes ]] || unset "S[seq_$i]" "S[migrated_$i]" "S[prerelease_$i]" "S[migbase_$i]"
       [[ ${C[recipe]:-node} == container ]] && podman rmi -f "localhost/tando-$A:$i" > /dev/null 2>&1
     fi
   done
@@ -5466,7 +5467,7 @@ cmd_run_activation() {
       local fp1; fp1=$(schema_fp)
       if [[ $fp0 == "?" || $fp1 == "?" ]]; then st "migrated_$id" "?"
       elif [[ $fp0 == "$fp1" ]]; then st "migrated_$id" no
-      else st "migrated_$id" yes; fi
+      else st "migrated_$id" yes; st "migbase_$id" "$prev"; fi   # (migbase: the release it ran on, for migx rows)
       st "prerelease_$id" "$bk"
     fi
     pg t_release "$(el "$t")" phase switch
@@ -8658,11 +8659,14 @@ cmd_releases_verb() {
   for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]' | sort); do
     i=${k#migrated_}
     [[ ${S[$k]} == yes && ${S[seq_$i]:-} =~ ^[0-9]{1,9}$ ]] && valid_id "$i" && [[ $'\n'$ord$'\n' != *$'\n'"$i"$'\n'* ]] || continue
-    a=""
-    for q in $ord; do
-      qs=${S[seq_$q]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] || qs=0
-      ((10#$qs < 10#${S[seq_$i]})) && a=$q
-    done
+    a=${S[migbase_$i]:-}   # the release it ran on, when still listed (after a rollback that is not the newest older one)
+    if [[ -z $a || $'\n'$ord$'\n' != *$'\n'"$a"$'\n'* ]]; then
+      a=""
+      for q in $ord; do
+        qs=${S[seq_$q]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] || qs=0
+        ((10#$qs < 10#${S[seq_$i]})) && a=$q
+      done
+    fi
     [[ -n $a ]] && echo "$((10#${S[seq_$i]})) $i $a"
   done | sort -k1,1n -k2,2 | while read -r xs i a; do row migx "$i" "${S[prerelease_$i]:--}" "$a"; done
   skew_rows

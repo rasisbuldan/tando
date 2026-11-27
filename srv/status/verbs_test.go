@@ -412,4 +412,17 @@ func TestMigxRows(t *testing.T) {
 	// 170108 is a listed file, 170107 has no valid seq: no row; 170109 (seq 8) before 170110 (seq 9)
 	eq(t, got, rows("rel\t20261114-170108\tpending\t0\t0", "rel\t20261114-170102\tpending\t1\t0", "rel\t20261114-170101\tpending\t0\t0",
 		"mig\t20261114-170108\tyes\t-", "migx\t20261114-170109\t-\t20261114-170108", "migx\t20261114-170110\t-\t20261114-170108"))
+	// a drop that ran after a rollback: made on 170101 (migbase), though 170102 is the newest older one by seq
+	h.app("web3", "port=4102\n", "current=20261114-170101\nseq_20261114-170101=1\nseq_20261114-170102=2\n"+
+		"seq_20261114-170110=9\nmigrated_20261114-170110=yes\nmigbase_20261114-170110=20261114-170101\n"+
+		"seq_20261114-170111=10\nmigrated_20261114-170111=yes\nmigbase_20261114-170111=20261114-170199\n")
+	h.write("root/apps/web3/releases/20261114-170101/x", "")
+	h.write("root/apps/web3/releases/20261114-170102/x", "")
+	got, err = h.out(func(c *Collector, b *bytes.Buffer) error { return c.Releases(context.Background(), b, "web3") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (a migbase that is not listed any more falls back to the seq rule)
+	eq(t, got, rows("rel\t20261114-170102\tpending\t0\t0", "rel\t20261114-170101\tpending\t1\t0",
+		"migx\t20261114-170110\t-\t20261114-170101", "migx\t20261114-170111\t-\t20261114-170102"))
 }

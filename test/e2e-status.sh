@@ -81,7 +81,7 @@ printf 'current=20261103-000000-2\nseq_20261103-000000=x\nseq_20261103-000000-2=
 touch $R/odd/releases/20261103-000007
 echo >> $R/odd/state   # (the line above has no newline)
 printf '%s\n' seq_20261103-000009=9 migrated_20261103-000009=yes prerelease_20261103-000009=20261103-000009-predeploy \
-  seq_20261103-000010=8 migrated_20261103-000010=yes seq_20261103-000007=6 migrated_20261103-000007=yes \
+  seq_20261103-000010=8 migrated_20261103-000010=yes migbase_20261103-000010=20261103-000000 seq_20261103-000007=6 migrated_20261103-000007=yes \
   seq_20261103-000011=x migrated_20261103-000011=yes >> $R/odd/state
 # shared-file records (skew_rows): of pruned releases (one with an .end, one with a bad .end), of a
 # kept release and of the current one; only the first is a skew row (a verb's recovery may run

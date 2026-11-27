@@ -605,6 +605,10 @@ check "U41b the client warns for a dropped migrating release and names its backu
 warns() { [[ $(rs "$1") == *"is newer than the code"* ]]; }
 check "U41c a dropped release made on the target itself (after = b, target b) warns; made on an older one (after = a) does not" eval 'warns "${rel}migx\td\tbk-d\tb\n" && ! warns "${rel}migx\td\tbk-d\ta\n"'
 check "U41d without a migx row there is no warning; a mig row of the current release is one" eval '! warns "$rel" && warns "${rel}mig\tc\tyes\tbk-c\n"'
+# after a rollback: C, A (current), Z; X ran on A and was dropped, its after is A (migbase), not the newer C
+relc='rel\tC\tverified\t0\t0\nrel\tA\tverified\t1\t1\nrel\tZ\tverified\t0\t0\n'
+check "U41f a failed deploy made on the current release after a rollback (after = A, listed above it: C) warns for a rollback to Z" \
+  eval 'warns "${relc}migx\tX\tbk-x\tA\n" && ! warns "$relc"'
 check "U41e the warning says a dropped release is no longer listed" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"a deploy that failed, so it is no longer listed"* && $(rs "${rel}mig\tc\tyes\tbk-c\n") != *"no longer listed"* ]]'
 
 # ---- B4 the pre-deploy backup failure offers --force / release_backup = off only with a release command (prerel is 0 or 1: test its value, not its emptiness)

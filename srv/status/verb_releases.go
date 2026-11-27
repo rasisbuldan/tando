@@ -66,13 +66,17 @@ func migxRows(s *sink, st kv, ids []string) {
 	})
 	for _, d := range drops {
 		after := ""
-		for _, q := range ids {
-			qs := st.get("seq_" + q)
-			if !seqNum(qs) {
-				qs = "0"
-			}
-			if numCompare(qs, d.seq) < 0 {
-				after = q
+		if b := st.get("migbase_" + d.id); kept[b] {
+			after = b // the release it ran on, when still listed (after a rollback, not the newest older one)
+		} else {
+			for _, q := range ids {
+				qs := st.get("seq_" + q)
+				if !seqNum(qs) {
+					qs = "0"
+				}
+				if numCompare(qs, d.seq) < 0 {
+					after = q
+				}
 			}
 		}
 		if after != "" {
