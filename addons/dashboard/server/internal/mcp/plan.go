@@ -598,4 +598,3 @@ func (s *Server) markWritten(host, app string) {
 	}
 	s.written[host+"/"+app] = true
 }
-

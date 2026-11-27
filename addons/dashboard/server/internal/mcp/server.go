@@ -55,14 +55,14 @@ type Server struct {
 	tools  []*Tool
 	byName map[string]*Tool
 
-	outMu  sync.Mutex
-	mu     sync.Mutex
-	client string
-	calls  map[string]context.CancelFunc // in-flight requests by id
-	seen   map[string]map[string]bool    // host -> apps a snapshot listed (ambiguous_target)
-	down   map[string]downState          // host -> backoff after an ssh failure
-	ver    verState
-	limits *limiter
+	outMu   sync.Mutex
+	mu      sync.Mutex
+	client  string
+	calls   map[string]context.CancelFunc // in-flight requests by id
+	seen    map[string]map[string]bool    // host -> apps a snapshot listed (ambiguous_target)
+	down    map[string]downState          // host -> backoff after an ssh failure
+	ver     verState
+	limits  *limiter
 	tok     tokens
 	git     Git
 	opt     opsTable
@@ -438,7 +438,7 @@ type Call struct {
 	drops    Drops
 	rd       *Redactor
 	source   []string
-	argsV    any // the decoded arguments (a pointer to the tool's Args type)
+	argsV    any             // the decoded arguments (a pointer to the tool's Args type)
 	masked   int             // masks a tool made itself (the log tools mask before they fold)
 	done     map[string]bool // class-3 strings a tool sanitised and masked itself
 }

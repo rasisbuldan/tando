@@ -166,6 +166,7 @@ var (
 //     BEGIN, an already masked line, 100 lines or the start of the window;
 //   - a backstop: a line that is nothing but base64 (40 or more characters, upper and lower case
 //     letters) is a key's body wherever it stands (a search for its text, a sample, a page);
+//
 // then each line gets the single-line masks. Returns the masks made.
 func maskLines(ls []rawLine, rd *Redactor) int {
 	n := 0
@@ -474,14 +475,14 @@ type perHour struct {
 }
 
 type searchData struct {
-	Matched       int       `json:"matched"`
-	MatchedMore   bool      `json:"matched_more"`
-	Shown         int       `json:"shown"`
-	FirstAt       Stamp     `json:"first_at,omitempty"`
-	LastAt        Stamp     `json:"last_at,omitempty"`
-	PerHour       []perHour `json:"per_hour"`
-	Lines         []logLine `json:"lines"`
-	page          *logPage
+	Matched     int       `json:"matched"`
+	MatchedMore bool      `json:"matched_more"`
+	Shown       int       `json:"shown"`
+	FirstAt     Stamp     `json:"first_at,omitempty"`
+	LastAt      Stamp     `json:"last_at,omitempty"`
+	PerHour     []perHour `json:"per_hour"`
+	Lines       []logLine `json:"lines"`
+	page        *logPage
 }
 
 func (d *searchData) trim() bool {
