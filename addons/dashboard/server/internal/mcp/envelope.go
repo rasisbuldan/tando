@@ -75,7 +75,7 @@ var errorCodes = []string{ecNotConfigured, ecNotEnabled, ecUnknownHost, ecUnknow
 	ecNotFound, ecUnreachable, ecVersionSkew, ecBusy, ecRateLimited, "locked", "confirm_required", "confirm_invalid",
 	"approval_timeout", ecBeyondRetention, ecTimeoutPartial, "deploy_folder", "not_on_host", "build_files_missing",
 	"nothing_to_roll_back", ecNoRequestsLog, ecNoDatabase, "read_only", "scope", "statement_timeout", "syntax",
-	"extension_not_allowed", ecOperationLost, "too_late_to_cancel", ecInternal}
+	"extension_not_allowed", "host_not_hardened", "sql", ecOperationLost, "too_late_to_cancel", ecInternal}
 
 func newErr(code string, msg, next Const, retry bool) *ErrBody {
 	return &ErrBody{Code: Enum(code), Message: msg, Next: next, Retryable: retry}

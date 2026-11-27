@@ -48,6 +48,7 @@ type Rec struct {
 	Argv    string `json:"argv,omitempty"`
 	Stderr  string `json:"stderr,omitempty"`
 	Note    string `json:"note,omitempty"`
+	SQL     string `json:"sql,omitempty"` // db_query's statement (7.6)
 }
 
 // Write: append r (errors are reported on stderr, never to the client)
@@ -60,6 +61,9 @@ func (a *Audit) Write(r Rec) {
 		now = a.Now
 	}
 	r.T = now().UTC().Format(time.RFC3339)
+	if len(r.SQL) > 16<<10 {
+		r.SQL = r.SQL[:16<<10]
+	}
 	if len(r.Stderr) > 4096 {
 		r.Stderr = r.Stderr[:4096]
 	}

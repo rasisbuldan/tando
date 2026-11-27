@@ -70,6 +70,7 @@ type Server struct {
 	git     Git
 	opt     opsTable
 	written map[string]bool // host/app written in this process (the cross-app rule)
+	fw      forwards        // the studio forwards (database tools)
 }
 
 type downState struct {
@@ -179,6 +180,7 @@ func (s *Server) Serve() error {
 	}
 	s.mu.Unlock()
 	s.shutdownOps()
+	s.closeForwards()
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
