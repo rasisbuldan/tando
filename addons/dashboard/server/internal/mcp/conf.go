@@ -368,6 +368,13 @@ func LoadConf(path string) (*Conf, string, error) {
 	if _, err := checkFile(path); err != nil {
 		return nil, "", err
 	}
+	// its directory: this user's, and nobody else may write it (review N1: a rename in)
+	if fi, err := os.Stat(filepath.Dir(path)); err == nil {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if ok && int(st.Uid) != os.Getuid() || fi.Mode().Perm()&0o022 != 0 {
+			return nil, "", errors.New("mcp.conf is refused: its directory may be changed by others (chmod go-w)")
+		}
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", ErrNoConf

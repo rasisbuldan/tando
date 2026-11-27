@@ -225,10 +225,11 @@ func (s *Server) backoff(host string) {
 
 // ---- the CLI's version (D21, section 8) ----------------------------------------------------
 
+// baseVer: the version without its +build (packaging); a pre-release (-rc.1) is kept: 0.3.0-rc.1
+// is not 0.3.0 (review N8)
 func baseVer(v string) string {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	v, _, _ = strings.Cut(v, "+")
-	v, _, _ = strings.Cut(v, "-")
 	return v
 }
 

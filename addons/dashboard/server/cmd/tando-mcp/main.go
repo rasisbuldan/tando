@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 
@@ -45,8 +46,14 @@ func run() int {
 		fmt.Println("tando-mcp " + version)
 		return 0
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	// the user's own home directory (the password database), not $HOME: a client's config sets
+	// the environment, and must not select another mcp.conf (review N2)
+	home := ""
+	u, err := user.Current()
+	if err == nil {
+		home = u.HomeDir
+	}
+	if home == "" {
 		fmt.Fprintln(os.Stderr, "tando-mcp: no home directory")
 		return 1
 	}

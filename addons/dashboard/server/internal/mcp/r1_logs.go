@@ -362,7 +362,7 @@ func (c *Call) logQuery(a *logArgsCommon, extra ...string) (*logQuery, *ErrBody)
 		s, k, ok2 := strings.Cut(v, ":")
 		S, e1 := strconv.ParseInt(s, 10, 64)
 		K, e2 := strconv.Atoi(k)
-		if !ok || !ok2 || e1 != nil || e2 != nil || S <= 0 || K < 0 || K > tcli.MaxLogLines {
+		if !ok || !ok2 || e1 != nil || e2 != nil || S <= 0 || S > 99999999999 || K < 0 || K > tcli.MaxLogLines {
 			return bad("cursor is not a next_cursor of this tool with these filters")
 		}
 		q.cursS, q.cursK = S, K

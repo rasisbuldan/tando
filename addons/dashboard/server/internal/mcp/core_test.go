@@ -333,6 +333,9 @@ func (c *rpcClient) req(method string, params any) map[string]any {
 
 func TestProtocol(t *testing.T) {
 	c := startRPC(t, confOne)
+	if r := c.req("tools/list", nil); r["error"] == nil {
+		t.Fatalf("tools/list before initialize: %v", r)
+	}
 	r := c.req("initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
 		"clientInfo": map[string]any{"name": "test\x1b[31m", "version": "1"}})
 	res := r["result"].(map[string]any)
@@ -350,6 +353,10 @@ func TestProtocol(t *testing.T) {
 	r = c.req("initialize", map[string]any{"protocolVersion": "2025-03-26"})
 	if r["error"] == nil {
 		t.Fatalf("an older revision was accepted: %v", r)
+	}
+	r = c.req("initialize", map[string]any{"protocolVersion": "9"})
+	if r["error"] == nil {
+		t.Fatalf("a revision that is no date: %v", r)
 	}
 	r = c.req("initialize", map[string]any{"protocolVersion": "2026-06-30"})
 	if r["result"].(map[string]any)["protocolVersion"] != "2025-11-25" {
@@ -406,6 +413,7 @@ func TestCancel(t *testing.T) {
 		<-ctx.Done()
 		return tcli.Result{}, ctx.Err()
 	})
+	c.req("initialize", map[string]any{"protocolVersion": "2025-11-25"})
 	c.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"alerts","arguments":{}}}`)
 	<-started
 	c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`)

@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,7 @@ type Server struct {
 	outMu   sync.Mutex
 	mu      sync.Mutex
 	client  string
+	inited  bool // initialize was answered
 	calls   map[string]context.CancelFunc // in-flight requests by id
 	seen    map[string]map[string]bool    // host -> apps a snapshot listed (ambiguous_target)
 	down    map[string]downState          // host -> backoff after an ssh failure
@@ -189,12 +191,13 @@ func (s *Server) Serve() error {
 // readMsg: one line, at most maxMsg bytes (a longer one is read to its end and refused)
 func readMsg(br *bufio.Reader) ([]byte, error) {
 	var buf []byte
+	over := false
 	for {
 		chunk, err := br.ReadSlice('\n')
-		if len(buf)+len(chunk) <= maxMsg {
+		if !over && len(buf)+len(chunk) <= maxMsg {
 			buf = append(buf, chunk...)
-		} else if buf != nil {
-			buf = []byte(" ") // over: answered as a parse error
+		} else if !over {
+			over, buf = true, []byte(" ") // over: the rest of the line is dropped; a parse error
 		}
 		if err == bufio.ErrBufferFull {
 			continue
@@ -222,6 +225,7 @@ func (s *Server) reply(id json.RawMessage, result any) {
 }
 
 func (s *Server) replyErr(id json.RawMessage, code int, msg string, data any) {
+	s.audit.Write(Rec{Event: "refused", Code: strconv.Itoa(code), Note: safeName(msg)}) // (refusals too, 7.6)
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
@@ -239,6 +243,17 @@ func (s *Server) handle(line []byte, wg *sync.WaitGroup) {
 		return
 	}
 	isReq := len(m.ID) > 0 && string(m.ID) != "null"
+	if strings.HasPrefix(m.Method, "tools/") { // (review N10: not before initialize)
+		s.mu.Lock()
+		inited := s.inited
+		s.mu.Unlock()
+		if !inited {
+			if isReq {
+				s.replyErr(m.ID, -32600, "initialize first", nil)
+			}
+			return
+		}
+	}
 	switch m.Method {
 	case "initialize":
 		if isReq {
@@ -309,6 +324,8 @@ func (s *Server) handle(line []byte, wg *sync.WaitGroup) {
 	}
 }
 
+var reProto = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`)
+
 var reClient = regexp.MustCompile(`[^A-Za-z0-9 ._/-]`)
 
 func safeName(s string) string {
@@ -335,7 +352,7 @@ func (s *Server) initialize(m rpcMsg) {
 		}
 	}
 	if v == "" {
-		if p.ProtocolVersion > protocols[0] { // a newer revision: we answer with ours
+		if reProto.MatchString(p.ProtocolVersion) && p.ProtocolVersion > protocols[0] { // a newer revision: we answer with ours
 			v = protocols[0]
 		} else {
 			s.replyErr(m.ID, -32602, "unsupported protocol version", map[string]any{
@@ -345,6 +362,7 @@ func (s *Server) initialize(m rpcMsg) {
 	}
 	s.mu.Lock()
 	s.client = safeName(p.ClientInfo.Name + " " + p.ClientInfo.Version)
+	s.inited = true
 	s.mu.Unlock()
 	s.reply(m.ID, map[string]any{
 		"protocolVersion": v,
@@ -399,7 +417,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 		budget = c.maxBytes
 	}
 	b := fit(env, budget)
-	if t.Name == "logs_fetch" || t.Name == "logs_search" { // 512 KB of log text a minute (7.7)
+	if t.Grant == gLogs { // 512 KB of log text a minute (7.7): every R1 tool counts (review N7)
 		s.limits.logUsed(len(b))
 	}
 	s.mu.Lock()
@@ -670,14 +688,29 @@ func argProblem(err error) string {
 	}
 }
 
+// confProblem: what is wrong, in constants only: the file's own text and paths never reach the
+// model (review N3); tando mcp check tells the person the details
+var reConfLine = regexp.MustCompile(`^(?:mcp\.conf is refused: )?line ([0-9]{1,6}):`)
+
 func confProblem(err error) string {
 	s := err.Error()
-	s = strings.TrimPrefix(s, "mcp.conf is refused: ")
-	// (the message names a line number and our own words; a key it quotes passed %q)
-	if len(s) > 200 {
-		s = s[:200]
+	switch {
+	case reConfLine.MatchString(s):
+		return "line " + reConfLine.FindStringSubmatch(s)[1] + " is not valid; tando mcp check says why"
+	case strings.Contains(s, "symlink"):
+		return "it is a symlink"
+	case strings.Contains(s, "group or others"):
+		return "group or others may access it"
+	case strings.Contains(s, "not owned"):
+		return "it is not owned by this user"
+	case strings.Contains(s, "regular"):
+		return "it is not a regular file"
+	case strings.Contains(s, "256 KB"):
+		return "it is over 256 KB"
+	case strings.Contains(s, "directory"):
+		return "its directory may be changed by others"
 	}
-	return s
+	return "it cannot be read; tando mcp check says why"
 }
 
 // candidates: for ambiguous_target: the host/app grants matching the app name; with host grants
