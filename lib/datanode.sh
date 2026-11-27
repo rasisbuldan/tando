@@ -46,7 +46,7 @@ dn_call() {
 # node's address (pg_hba, firewall) and the app node pins the data node's CA; from then on an app
 # with database = postgres on the app node gets its database on the data node
 host_link() {
-  local app=${1:-} dn=${2:-} kv aaddr="" daddr="" ca move="" old
+  local app=${1:-} dn=${2:-} kv aaddr="" daddr="" ca move="" old dnoc
   [ -n "$app" ] && [ -n "$dn" ] || usage_err "tando host link <app-node> <data-node>" host
   [ "$app" != "$dn" ] || usage_err "an app node and its data node are two servers" host
   shift 2
@@ -61,8 +61,9 @@ host_link() {
     case $kv in *[!0-9a-fA-F.:]*) usage_err "bad address: $kv (an IP address)" host;; esac
   done
   ( host_use "$dn"; agent info ) > "$TMPD/dn" || exit 1
-  kv_read "$TMPD/dn" role
+  kv_read "$TMPD/dn" role overcommit
   [ "$K_role" = data ] || die "$dn is not a data node: tando host setup $dn role=data"
+  dnoc=$K_overcommit   # (its memory overcommit mode: the studio's agent mode needs 2 there)
   host_use "$app"
   agent info > "$TMPD/an"
   kv_read "$TMPD/an" role ip db_host
@@ -75,7 +76,8 @@ host_link() {
   kv_read "$TMPD/dl" addr ca
   [ -n "$K_addr" ] && [ -n "$K_ca" ] || die "$dn gave no address or CA"
   ca=$(printf '%s' "$K_ca" | base64 -d 2> /dev/null) || die "$dn gave a CA that is not base64"
-  printf '%s\n' "$ca" | agent sudo db-link "$dn" "$K_addr" "$app" > "$TMPD/o"
+  case $dnoc in 0|1|2) ;; *) dnoc="";; esac
+  printf '%s\n' "$ca" | agent sudo db-link "$dn" "$K_addr" "$app" ${dnoc:+"overcommit=$dnoc"} > "$TMPD/o"
   mkdir -p "$CFG/links" && chmod 700 "$CFG/links" &&
     printf 'data=%s\nnode=%s\nca=%s\n' "$dn" "$app" "$(printf '%s\n' "$ca" | openssl x509 -noout -fingerprint -sha256 2> /dev/null | sed 's/.*=//')" |
     write_file "$CFG/links/$app" || die "cannot write $CFG/links/$app"

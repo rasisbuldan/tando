@@ -682,6 +682,17 @@ database connections for a few seconds; setup then leaves PostgreSQL running, sa
 database step and in `tando doctor` (row `postgresql settings`), and restarts it only with
 `--pg-restart` (asked first, `--yes` does not ask). A server with no app database yet restarts by
 itself. `pg_max_connections=N` (20 to 9999; `auto`: from RAM again) sets max_connections.
+A server with PostgreSQL (`postgres=yes`, or `role=data`) also gets strict memory overcommit, as
+PostgreSQL's docs advise: `/etc/sysctl.d/60-tando-postgres.conf` sets `vm.overcommit_ratio = 100`
+and `vm.overcommit_memory = 2`, so the limit is swap + all of RAM. A query that asks for more
+memory than there is then fails with "out of memory" in its own backend, instead of the OOM
+killer killing one and PostgreSQL ending every app's connections. What can now fail instead is a
+process that reserves far more memory than it uses, or the fork of a large one; with the apps'
+memory caps inside RAM that is rare. Setup does not set it when more than 80% of that limit is
+committed already (it says to add swap or memory), nor in a container (the kernel is the
+host's). `pg_overcommit=off` leaves the kernel's default (and removes the file). The studio's
+agent mode (`tando mcp`'s database tools) refuses to run without it (`host_not_hardened`); for a
+data node, `tando host link` records its mode on the app node.
 Example: `tando host setup vps apps_domain=apps.example.com tls=auto`
 
 `tando host status [name] [--json] [--watch N]` · `tando host care [name]` ·

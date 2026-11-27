@@ -3777,6 +3777,8 @@ cmd_info() {
   echo "domain_tls=$(domain_tls)"
   # a data node, or an app node whose databases are on one (docs/DATA-NODE.md)
   echo "role=${H[role]:-app}"; echo "db_host=${H[db_host]:-}"
+  # the kernel's memory overcommit mode (2: strict, pg_overcommit): host link records a data node's
+  echo "overcommit=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)"
 }
 
 # host setup, from a fresh Ubuntu server to a ready one. Idempotent: a second run changes nothing
@@ -3827,6 +3829,7 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
       pg_restart=yes) PG_RESTART_OK=1;;   # tando host setup --pg-restart (asked first): pg_tune may restart
       pg_max_connections=auto) unset 'H[pg_max_connections]';;
+      pg_overcommit=strict|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit)
       data_pool_max=*|data_conn_per_node=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       data_temp_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}[MG]$ ]] || die "bad data_temp_max (like 8G)"; H[data_temp_max]=${kv#*=};;
       data_timeout_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}[smh]$ ]] || die "bad data_timeout_max (like 1h)"; H[data_timeout_max]=${kv#*=};;
@@ -4074,6 +4077,7 @@ EOF
   done
   DR_FLAG=$drf prio_sync
   DR_FLAG=$drf core_protect
+  [[ ${H[postgres]:-} == yes ]] && pg_overcommit
   [[ -f $drf ]] && { rm -f "$drf"; systemctl daemon-reload; }
   backup_sched_install || die "could not enable the backup queue (tando-backups.timer)"
   drill_sched_install || die "could not set up the restore drill timer (tando-drill.timer)"
@@ -7065,12 +7069,54 @@ pg_setup() {
   pg_pin || die "$PG_PIN_ERR"
   pg_protect || die "could not write $PG_DROPIN"
   pg_tune || die "$PG_TUNE_ERR"
+  pg_overcommit
   systemctl enable -q postgresql
   # apps reach only their own database: no default CONNECT on the shared databases
   pgsql -c "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC" -c "REVOKE CONNECT ON DATABASE template1 FROM PUBLIC" ||
     die "could not configure postgresql"
   # (in a subshell: a pgbouncer that cannot be installed is a warning; the apps then connect directly)
   ( pgb_setup ) || echo "tando-agent: pgbouncer could not be set up; apps connect to PostgreSQL directly until host setup sets it up (tando doctor)" >&2
+}
+
+# pg_overcommit (a server with PostgreSQL: an app node with postgres=yes, a data node): strict
+# memory overcommit, as PostgreSQL's docs advise ("Linux Memory Overcommit"). A backend's huge
+# allocation (an agent's or anyone's query) then fails with "out of memory" in that backend,
+# instead of the OOM killer killing one, after which the postmaster ends every connection and
+# runs crash recovery. vm.overcommit_ratio = 100: the limit is swap + all of RAM, so what the
+# apps' memory caps allow in RAM still fits; a process that reserves much more than it uses
+# (and fork of a large one) is what can now fail. Not set when what is committed now is over
+# 80% of that limit: the apps would start failing allocations; the warning says what to add.
+# host setup pg_overcommit=off leaves (or puts back) the kernel's default. The studio's agent
+# mode (tando mcp) needs it: srv/studio/agent.go hardened.
+PG_OVERCOMMIT_CONF=/etc/sysctl.d/60-tando-postgres.conf
+pg_overcommit() {
+  local f=$PG_OVERCOMMIT_CONF ram swap cas lim cur
+  cur=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  if [[ ${H[pg_overcommit]:-strict} == off ]]; then
+    [[ -f $f ]] || return 0
+    rm -f "$f"; sysctl -q -w vm.overcommit_memory=0 vm.overcommit_ratio=50 > /dev/null 2>&1
+    echo "tando-agent: strict memory overcommit removed (pg_overcommit=off); the studio's agent mode is off here" >&2
+    return 0
+  fi
+  read -r ram swap cas < <(awk '/^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } /^Committed_AS:/ { c = $2 } END { print m, s, c }' /proc/meminfo)
+  [[ $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ && $cas =~ ^[0-9]+$ ]] || { echo "tando-agent: could not read /proc/meminfo: strict memory overcommit not set" >&2; return 0; }
+  lim=$((ram + swap))
+  if [[ $cur != 2 ]] && ((cas * 10 > lim * 8)); then
+    echo "tando-agent: strict memory overcommit not set: $((cas / 1024)) MB are committed, over 80% of the $((lim / 1024)) MB it would allow (RAM + swap); add swap (host setup swap=yes) or memory, then host setup again. The studio's agent mode stays off here" >&2
+    return 0
+  fi
+  # in a container the kernel is the host's (and every other container's): never set there
+  if systemd-detect-virt -c -q 2> /dev/null; then
+    [[ $cur == 2 ]] || echo "tando-agent: in a container: strict memory overcommit is the host's to set (vm.overcommit_memory=2); the studio's agent mode stays off until it is" >&2
+    return 0
+  fi
+  # (the ratio first: with mode 2 and the default ratio of 50, half of RAM would be the limit)
+  printf '%s\n' "# tando host setup: PostgreSQL on this server (pg_overcommit; docs/COMMANDS.md)" \
+    "vm.overcommit_ratio = 100" "vm.overcommit_memory = 2" > "$f.tmp" && chmod 644 "$f.tmp" && mv -f "$f.tmp" "$f" ||
+    { rm -f "$f.tmp"; echo "tando-agent: could not write $f" >&2; return 0; }
+  sysctl -q -p "$f" > /dev/null 2>&1 ||
+    echo "tando-agent: could not apply $f: the studio's agent mode stays off here" >&2
+  return 0
 }
 
 # pg_sizing: PostgreSQL's memory settings from the server's RAM (MemTotal, or the cgroup's limit
@@ -7932,8 +7978,11 @@ db_remote() { [[ -n ${H[db_host]:-} && ${C[database]:-} == postgres ]]; }
 # by the apps: their sslrootcert). Refused while an app here has a local database.
 cmd_db_link() {
   need_root; host_lock; load "$R/host.conf" H
-  local name=${1:-} addr=${2:-} me=${3:-} ca a
+  local name=${1:-} addr=${2:-} me=${3:-} oc=${4:-} ca a
   valid_node "$name" || die "bad data node name: $name"
+  # overcommit=N: the data node's memory overcommit mode as host link read it (the studio's agent
+  # mode needs 2 there; an older client sends none, which leaves it off)
+  case $oc in overcommit=[012]) oc=${oc#overcommit=};; "") ;; *) die "bad overcommit: overcommit=0, 1 or 2";; esac
   valid_ip "$addr" || die "bad address of the data node: $addr"
   valid_node "$me" || die "bad name of this node: $me"
   dn_is && die "<host> is a data node itself"
@@ -7947,7 +7996,7 @@ cmd_db_link() {
   fi
   command -v pg_dump > /dev/null || apt_install postgresql-client
   printf '%s\n' "$ca" > "$DB_CA.tmp" && chmod 644 "$DB_CA.tmp" && mv -f "$DB_CA.tmp" "$DB_CA" || die "could not write $DB_CA"
-  H[db_host]=$name H[db_addr]=$addr H[db_node]=$me
+  H[db_host]=$name H[db_addr]=$addr H[db_node]=$me H[db_overcommit]=$oc
   save "$R/host.conf" H; chmod 644 "$R/host.conf"
   fw_sync || die "could not load the firewall rules"
   studio_setup || die "could not let the studio reach the data node (sudo journalctl -u tando-studio shows why)"
