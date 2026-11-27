@@ -1,6 +1,10 @@
 package sqlsplit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 // Agent mode's text half: every way of writing a refused call is refused, and the dashboard's
 // studio (ReadOnly, Scope) still allows what it allowed.
@@ -76,5 +80,59 @@ func TestAgentRefusals(t *testing.T) {
 		if name, _, _ := Scope(q); !ReadOnly(q) || name != "" {
 			t.Errorf("the dashboard's studio now refuses %q", q)
 		}
+	}
+}
+
+// Review S2, B1 (defence in depth), NIT 2 and 4: EXPLAIN only of a query, no INTO, no SETTINGS;
+// value amplifiers and big literal series; server facts; names cut at 63 bytes.
+func TestAgentReview(t *testing.T) {
+	refused := []string{
+		"EXPLAIN ANALYZE CREATE TABLE t2 AS SELECT * FROM items",
+		"EXPLAIN (ANALYZE) INSERT INTO items VALUES (99, 'x')",
+		"EXPLAIN DELETE FROM items",
+		"EXPLAIN (SETTINGS) SELECT 1",
+		"EXPLAIN (ANALYZE, SETTINGS true) SELECT 1",
+		"SELECT * INTO t3 FROM items",
+		`SELECT * "INTO" t3 FROM items`,
+		"SELECT repeat('x', 1000000000) a, repeat('x', 1000000000) b",
+		`SELECT "repeat" ('x', 10)`,
+		"SELECT lpad('', 1000000000, 'x')",
+		"SELECT rpad('', 1000000000)",
+		"SELECT array_to_string(array_fill('x'::text, ARRAY[1000000000]), '')",
+		"SELECT length(string_agg(md5(i::text), '')) FROM generate_series(1, 30000000) i",
+		"SELECT * FROM generate_series(1, 3e7::int)",
+		"SELECT * FROM generate_series('1'::bigint, '30000000000'::bigint)",
+		"SELECT * FROM pg_catalog.generate_series(-5000000, 0)",
+		"SELECT * FROM generate_series(1, 2000000, 1)",
+		"SELECT version()",
+		"SELECT inet_server_addr(), inet_server_port()",
+		"SELECT uuid_generate_v1()",
+	}
+	for _, q := range refused {
+		name, _, _ := AgentScope(q)
+		if AgentReadOnly(q) && name == "" {
+			t.Errorf("agent mode allows %q", q)
+		}
+	}
+	fine := []string{
+		"EXPLAIN SELECT * FROM items",
+		"EXPLAIN (ANALYZE, BUFFERS) WITH x AS (SELECT 1) SELECT * FROM x",
+		"SELECT version, applied_at FROM schema_migrations ORDER BY version DESC",
+		"SELECT * FROM generate_series(1, 1000)",
+		"SELECT * FROM generate_series(1, 2000000, 2)",
+		"SELECT * FROM generate_series('2026-01-01'::date, '2026-12-31'::date, '1 day')",
+		"SELECT * FROM generate_series(1, (SELECT max(id) FROM items))",
+		"SELECT 'repeat(1)' AS s",
+	}
+	for _, q := range fine {
+		if name, why, _ := AgentScope(q); !AgentReadOnly(q) || name != "" {
+			t.Errorf("agent mode refuses %q (%s %s)", q, name, why)
+		}
+	}
+	long := strings.Repeat("v", 63)
+	var got []string
+	NameAt("SELECT * FROM "+long+"zzz, é"+strings.Repeat("é", 40), func(w string, _ int) bool { got = append(got, w); return true })
+	if len(got) != 4 || got[2] != long || len(got[3]) > 63 || !utf8.ValidString(got[3]) {
+		t.Errorf("63-byte names: %q", got)
 	}
 }

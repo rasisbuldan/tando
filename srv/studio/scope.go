@@ -138,7 +138,7 @@ func (p *planRules) walkRels(n map[string]any, depth int) (string, string, error
 		if why := sqlsplit.SystemName(fn); why != "" {
 			return sch + "." + fn, why, nil
 		}
-		if why := sqlsplit.AgentName(fn); p.agent && why != "" {
+		if why := sqlsplit.AgentCall(fn); p.agent && why != "" {
 			return sch + "." + fn, why, nil
 		}
 	}
