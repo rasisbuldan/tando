@@ -172,6 +172,13 @@ mkdir -p "$E/ren"; cp "$E/dist/tando-$v.tar.gz" "$E/ren/tando-9.9.9.tar.gz"
 check "I8c a downloaded tando-9.9.9.tar.gz that holds $v is refused (rc=$rc)" \
   eval '[ $rc != 0 ] && grep -q "holds tando $v, not 9.9.9" "$E/ren.out" && [ ! -e "$E/p-ren/lib/tando" ]'
 
+# an archive with a link in it is refused before anything is unpacked (review S2)
+mkdir -p "$E/lnk/tando-$v"; (cd "$E/lnk" && tar -xzf "$E/dist/tando-$v.tar.gz" && rm "tando-$v/bin/tando" &&
+  ln -s /etc/passwd "tando-$v/bin/tando" && tar -czf "$E/lnk.tar.gz" "tando-$v")
+/bin/bash install.sh --prefix "$E/p-lnk" --from "$E/lnk.tar.gz" --sha256 "$(shasum -a 256 "$E/lnk.tar.gz" | cut -d' ' -f1)" > "$E/lnk.out" 2>&1; rc=$?
+check "I9 an archive holding a symlink (bin/tando -> /etc/passwd) is refused, nothing installed (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "archive has links" "$E/lnk.out" && [ ! -e "$E/p-lnk/lib/tando" ]'
+
 # signatures (a throwaway key stands in for the release key): a signed archive installs, a changed
 # one is refused before anything is unpacked; install.sh carries the keys of lib/release-keys
 ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null

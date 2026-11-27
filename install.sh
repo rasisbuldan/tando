@@ -185,6 +185,9 @@ if [ -n "$from" ]; then
   # refuse absolute names and ".." before unpacking
   tar -tzf "$tmp/a.tgz" > "$tmp/list" || die "not a tar.gz archive"
   if grep -qE '^/|(^|/)\.\.(/|$)' "$tmp/list"; then die "archive has unsafe paths"; fi
+  # and no symbolic or hard links: a link named bin/tando would be followed by the chmod below,
+  # as root with --system (the release archive has none)
+  tar -tvzf "$tmp/a.tgz" 2> /dev/null | grep -q '^[lh]' && die "archive has links; nothing was installed"
   mkdir "$tmp/x" || die "mktemp dir vanished"
   tar -xzf "$tmp/a.tgz" -C "$tmp/x" || die "cannot unpack the archive"
   src=$(find "$tmp/x" -mindepth 1 -maxdepth 1 -type d | head -1)
