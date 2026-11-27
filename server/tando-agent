@@ -4381,6 +4381,8 @@ cmd_doctor() {
     if systemctl is-active -q tando-studio.service; then
       row check ok "studio" "$(studio_rows | awk -F'\t' 'BEGIN { s = "running, no session" } { s = "running, " $2 " session(s), open: " ($3 == "-" ? "none" : $3) } END { print s }')"
     else row check warn "studio" "not running: tando host setup <host>"; fi
+    # (re-review RN6: the test servers' knobs; overcommit=2 lets agents past the memory gate)
+    [[ -f $R/studio.test ]] && row check warn "studio test knobs" "$R/studio.test is for tando's test servers ($(tr -s ' \n' ' ' < "$R/studio.test" | head -c 80)): on any other server, sudo rm $R/studio.test"
   fi
   if [[ -x $R/bin/tando-gate ]]; then   # CI: sshd reads deploy keys as tando-keys (docs/CI.md)
     if getent passwd tando-keys > /dev/null && [[ -f /etc/ssh/sshd_config.d/50-tando-ci.conf ]]; then

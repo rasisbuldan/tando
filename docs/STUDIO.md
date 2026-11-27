@@ -108,7 +108,7 @@ everything above, in the same read-only transaction and before anything else of 
 The guard queries are schema-qualified and run with `search_path` pinned to `pg_catalog`; every
 session pins `standard_conforming_strings = on`. Caps: one statement of 16 KB, 50 rows by default
 and 200 at most, 4,000-character cells, a 10 s clock and a 1 s lock wait, 10 queries and 30 schema
-requests a minute per admin and app (at the front, across sessions), no table browsing, its own
+requests a minute per admin and app (at the front, across sessions; each admin has their own), no table browsing, its own
 app only. `GET /api/policy` lists the extensions (allowed or not), whether the host is hardened,
 and the expanded `db_deny`.
 

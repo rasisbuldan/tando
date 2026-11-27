@@ -123,6 +123,8 @@ func startupParams(c Config) [][2]string {
 		// set_config are refused (sqlsplit)
 		{"work_mem", "2MB"},
 		{"hash_mem_multiplier", "1"},
+		// (also what keeps an agent's backend whole in its MemoryHigh scope: a parallel worker
+		// would be a process outside it; agent.go hardened)
 		{"max_parallel_workers_per_gather", "0"},
 		{"max_parallel_workers", "0"},
 		{"temp_buffers", "1MB"},
