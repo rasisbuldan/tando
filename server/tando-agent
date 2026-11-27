@@ -5333,7 +5333,9 @@ cmd_run_activation() {
     # (a failed switch_to linked this release's changed files into the shared assets before the link
     # moved: the live release's own files are put back, as revert does)
     if [[ ${SW_ASSETS:-} == "$id" && -n $prev && $prev != "$id" ]]; then
-      ASSETS_DONE=""; assets_link "$prev" || rm -f "$D/assetlog/$prev.spec"
+      ASSETS_DONE=""
+      # (when that fails too its spec goes, and the site is written again so that it mounts no prefix for it)
+      assets_link "$prev" || { rm -f "$D/assetlog/$prev.spec"; write_caddy > /dev/null 2>&1 || true; }
     fi
     { fp fail.start_back && start_back "$prev" && { ((!CONF_PUT)) || conf_put; }; } ||
       echo "tando-agent: could not put back the live release's settings (disk full?)" >&2
