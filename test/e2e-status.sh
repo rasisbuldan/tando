@@ -75,6 +75,14 @@ printf 'port=4192\nrecipe=node\ndomains=a.odd.test|off  b.odd.test|redirect\nbac
 # 14th field, after "-" or the release command's seconds; a 15th field is no record)
 printf 'current=20261103-000000-2\nseq_20261103-000000=x\nseq_20261103-000000-2=007\nnoequals\n=novalue\nstatus_20261103-000000-2=verified\ngit_20261103-000000-2=0123456789abcdef0123456789abcdef01234567:3:feat/x\nmigrated_20261103-000000-2=?\nmigrated_20261103-000000=\nmigrated_20261103-000001=yes\nprerelease_20261103-000001=x\ty\nstopped=1' \
   > $R/odd/state
+# dropped releases that migrated (migx rows of releases): two after the same listed release (their order is
+# their seq's: -000010 has seq 8), a plain file named like a release (listed, so not dropped), one with a
+# damaged seq (no row); the kept -000000 has the damaged seq "x" (counts as 0)
+touch $R/odd/releases/20261103-000007
+echo >> $R/odd/state   # (the line above has no newline)
+printf '%s\n' seq_20261103-000009=9 migrated_20261103-000009=yes prerelease_20261103-000009=20261103-000009-predeploy \
+  seq_20261103-000010=8 migrated_20261103-000010=yes seq_20261103-000007=6 migrated_20261103-000007=yes \
+  seq_20261103-000011=x migrated_20261103-000011=yes >> $R/odd/state
 # shared-file records (skew_rows): of pruned releases (one with an .end, one with a bad .end), of a
 # kept release and of the current one; only the first is a skew row (a verb's recovery may run
 # assets_expire on the app: the bad one goes then, the others stay as they are)

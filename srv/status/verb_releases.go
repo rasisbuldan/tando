@@ -42,30 +42,41 @@ func (c *Collector) Releases(ctx context.Context, w io.Writer, name string) erro
 }
 
 // migxRows are the agent's "migx <id> <backup id or -> <after>" rows: a release whose release command
-// changed the schema (migrated_<id> = yes) and that was dropped after a failed deploy keeps its
-// record; <after> is the newest kept release (ids, oldest first) that is older than it by seq.
+// changed the schema (migrated_<id> = yes) and that is no longer listed (dropped after a failed
+// deploy) keeps its record; <after> is the newest listed release (ids, oldest first) that is older
+// than it by seq, a damaged seq counting as 0. Rows that share <after> come in the order of their seq.
 func migxRows(s *sink, st kv, ids []string) {
 	kept := map[string]bool{}
 	for _, id := range ids {
 		kept[id] = true
 	}
-	var drop []string
+	type drop struct{ id, seq string }
+	var drops []drop
 	for k, v := range st.m {
 		id := strings.TrimPrefix(k, "migrated_")
 		if id != k && v == "yes" && !kept[id] && valid.ID(id) && seqNum(st.get("seq_"+id)) {
-			drop = append(drop, id)
+			drops = append(drops, drop{id, st.get("seq_" + id)})
 		}
 	}
-	sort.Strings(drop)
-	for _, id := range drop {
+	sort.Slice(drops, func(i, j int) bool {
+		if c := numCompare(drops[i].seq, drops[j].seq); c != 0 {
+			return c < 0
+		}
+		return drops[i].id < drops[j].id
+	})
+	for _, d := range drops {
 		after := ""
 		for _, q := range ids {
-			if numCompare(st.or("seq_"+q, "0"), st.get("seq_"+id)) < 0 {
+			qs := st.get("seq_" + q)
+			if !seqNum(qs) {
+				qs = "0"
+			}
+			if numCompare(qs, d.seq) < 0 {
 				after = q
 			}
 		}
 		if after != "" {
-			s.row("migx", id, st.or("prerelease_"+id, "-"), after)
+			s.row("migx", d.id, st.or("prerelease_"+d.id, "-"), after)
 		}
 	}
 }
