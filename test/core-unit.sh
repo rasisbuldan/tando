@@ -599,6 +599,7 @@ rs() { # rows... -> the client's schema warning for `rollback` (current = the fi
   "$BASH" -c 'eval "$1"; APP=a TMPD=$2 YES=1; note() { echo "$*"; }; agent_raw() { cat "$TMPD/fx"; }
     rollback_schema_check' _ "$(sed -n '/^rollback_schema_check() {/,/^}/p' "$ROOT/bin/tando")" "$T" 2>&1
 }
+# shellcheck disable=SC2034  # (read in the check's eval)
 rel='rel\tc\tverified\t1\t1\nrel\tb\tverified\t0\t0\nrel\ta\tverified\t0\t0\n'
 check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d ran a release command"*"tando backup restore bk-d -a a"* ]]'
 check "U41c ... but not when the target is newer than the dropped one (it sits after b: target b is not older)" eval '[[ $(rs "${rel}migx\td\tbk-d\ta\n") != *"is newer than the code"* ]]'
@@ -609,6 +610,7 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
   ! grep -q "prerel:+ (tando up --force" "$ROOT/server/tando-agent" && grep -q "((prerel)) && echo \" (tando up --force goes on" "$ROOT/server/tando-agent"'
 
 # ---- B6 the symlink checks compare with the resolved release directory (a symlinked /opt/tando/apps)
+# shellcheck disable=SC2034  # (read in the check's eval)
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
