@@ -136,3 +136,42 @@ func TestAgentReview(t *testing.T) {
 		t.Errorf("63-byte names: %q", got)
 	}
 }
+
+// Re-review RB1: padding and growth in one C loop (no look at a cancel) are refused; ordinary uses pass
+func TestAgentGrowth(t *testing.T) {
+	refused := []string{
+		"SELECT format('%1000000000s', 'x')",
+		"SELECT format('%-2000s|', 'x')",
+		"SELECT format('%1$*2$s', 'x', 1000000000)",
+		"SELECT format('%*s', 1000000000, 'x')",
+		"SELECT format(f, 'x') FROM t",
+		"SELECT format('%1000000000s'::text, 'x'::text)", // (as a plan prints it)
+		"SELECT replace(s, 'x', md5('a')) FROM t",
+		"SELECT replace(s, 'x', 'abcdefgh') FROM t",
+		"SELECT regexp_replace(s, '.', 'abc', 'g') FROM t",
+		"SELECT regexp_replace(s, '(.)', '\\1\\1\\1\\1', 'g') FROM t",
+		"SELECT to_char(1, p) FROM t",
+		"SELECT to_char(1, '" + strings.Repeat("9", 201) + "')",
+	}
+	for _, q := range refused {
+		if name, _, _ := AgentScope(q); name == "" {
+			t.Errorf("allowed %q", q)
+		}
+	}
+	fine := []string{
+		"SELECT format('%s has %s rows', name, n) FROM t",
+		"SELECT format('%-10s|%5s', a, b) FROM t",
+		"SELECT format('100%%') ",
+		"SELECT replace(email, '@example.com', '') FROM users",
+		"SELECT replace(s, 'a', 'bc') FROM t",
+		"SELECT replace(s, 'colour', 'color') FROM t",
+		"SELECT regexp_replace(s, '\\s+', ' ', 'g') FROM t",
+		"SELECT to_char(created, 'YYYY-MM-DD HH24:MI') FROM t",
+		"SELECT to_char(n, 'FM999,999.00'::text) FROM t",
+	}
+	for _, q := range fine {
+		if name, why, _ := AgentScope(q); name != "" {
+			t.Errorf("refused %q: %s", q, why)
+		}
+	}
+}

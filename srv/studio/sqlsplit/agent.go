@@ -123,6 +123,12 @@ func AgentScope(stmt string) (name, why string, at int) {
 			return false
 		}
 		why = ""
+		if g := grows[strings.ToLower(w)]; g != nil && isCall(stmt, i) {
+			if why = g(callArgs(stmt, strings.IndexByte(stmt[i:], '(')+i)); why != "" {
+				name, at = w, i
+				return false
+			}
+		}
 		if strings.EqualFold(w, "generate_series") && seriesTooBig(stmt, i) {
 			name, at, why = w, i, "a series of more than 1,000,000 rows (refused for agents)"
 			return false
@@ -152,6 +158,121 @@ func seriesTooBig(s string, i int) bool {
 		return (stop-start)/step > SeriesCap
 	}
 	return ok1 && (start > SeriesCap || start < -SeriesCap) || ok2 && (stop > SeriesCap || stop < -SeriesCap)
+}
+
+// grows: functions whose one C loop can build a value far larger than their input, with no look
+// at a cancel (re-review RB1: under MemoryHigh such a loop is throttled for as long as it runs).
+// Each says why its arguments are refused, or "". A text the check cannot read (not a literal)
+// is refused: it could say anything.
+var grows = map[string]func(args []string) string{
+	// format('%1000000000s', x), format('%*s', n, x): a width or precision over 1,000, or from
+	// an argument
+	"format": func(a []string) string {
+		if len(a) == 0 {
+			return ""
+		}
+		f, ok := literalStr(a[0])
+		if !ok {
+			return "a format() whose format is not a literal (refused for agents)"
+		}
+		if formatWide(f) {
+			return "a format() width over 1,000 or from an argument (refused for agents)"
+		}
+		return ""
+	},
+	// replace(s, from, to): no longer than from (or 2 characters)
+	"replace": func(a []string) string {
+		if len(a) != 3 {
+			return ""
+		}
+		to, ok := literalStr(a[2])
+		from, okf := literalStr(a[1])
+		if !ok || utf8.RuneCountInString(to) > 2 && (!okf || utf8.RuneCountInString(to) > utf8.RuneCountInString(from)) {
+			return "a replace() that can grow its text (refused for agents: the replacement must be a literal no longer than what it replaces)"
+		}
+		return ""
+	},
+	// regexp_replace(s, pattern, to [, ...]): to at most 2 characters
+	"regexp_replace": func(a []string) string {
+		if len(a) < 3 {
+			return ""
+		}
+		if to, ok := literalStr(a[2]); !ok || utf8.RuneCountInString(to) > 2 {
+			return "a regexp_replace() that can grow its text (refused for agents: the replacement must be a literal of at most 2 characters)"
+		}
+		return ""
+	},
+	// to_char(x, pattern): a literal pattern of at most 200 characters
+	"to_char": func(a []string) string {
+		if len(a) != 2 {
+			return ""
+		}
+		if p, ok := literalStr(a[1]); !ok || utf8.RuneCountInString(p) > 200 {
+			return "a to_char() pattern that is long or not a literal (refused for agents)"
+		}
+		return ""
+	},
+}
+
+// formatWide: a format() string with a width or precision over 1,000, or taken from an argument (*)
+func formatWide(f string) bool {
+	for i := 0; i < len(f); i++ {
+		if f[i] != '%' {
+			continue
+		}
+		j := i + 1
+		if j < len(f) && f[j] == '%' {
+			i = j
+			continue
+		}
+		// [argpos$] [flags] [width] : width is digits or * [argpos$]
+		k := j
+		for k < len(f) && f[k] >= '0' && f[k] <= '9' {
+			k++
+		}
+		if k < len(f) && f[k] == '$' {
+			j = k + 1
+		}
+		for j < len(f) && f[j] == '-' {
+			j++
+		}
+		if j < len(f) && f[j] == '*' {
+			return true
+		}
+		n := 0
+		for j < len(f) && f[j] >= '0' && f[j] <= '9' {
+			if n = n*10 + int(f[j]-'0'); n > 1000 {
+				return true
+			}
+			j++
+		}
+		i = j - 1
+	}
+	return false
+}
+
+// literalStr: an argument that is a string literal, as written or as a plan prints it
+// ('x', 'x'::text, E'x', (('x'))::text); its value (” as ')
+func literalStr(a string) (string, bool) {
+	a = strings.TrimSpace(a)
+	for {
+		if k := strings.LastIndex(a, "::"); k > 0 && !strings.Contains(a[k:], "'") {
+			a = strings.TrimSpace(a[:k])
+			continue
+		}
+		if len(a) >= 2 && a[0] == '(' && a[len(a)-1] == ')' {
+			a = strings.TrimSpace(a[1 : len(a)-1])
+			continue
+		}
+		break
+	}
+	if len(a) > 0 && (a[0] == 'E' || a[0] == 'e') {
+		a = a[1:]
+	}
+	if len(a) < 2 || a[0] != '\'' || skipQuote(a, 1, '\'', false) != len(a) {
+		return "", false
+	}
+	return strings.ReplaceAll(a[1:len(a)-1], "''", "'"), true
 }
 
 // callArgs: the top-level arguments of the call whose '(' is at i (quotes and nested
