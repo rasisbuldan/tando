@@ -782,3 +782,34 @@ func TestMemSQLCaseAndSource(t *testing.T) {
 		t.Fatal(memSQL)
 	}
 }
+
+// Re-review 2 NIT: app foo's scopes only (not app foo-studiodb-x's); such a name gets a clear refusal
+func TestAgentScopePrefix(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name string) string {
+		d := dir + "/" + name
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(d+"/memory.high", []byte("268435456\n"), 0o644)
+		os.WriteFile(d+"/cgroup.procs", []byte("777\n"), 0o644)
+		return d
+	}
+	mk("tando-shop-studiodb-x-studiodb-777.scope")
+	s := &Studio{cfg: Config{App: "shop", CgroupRoot: dir}}
+	if got := s.otherAgentBackends(4242); len(got) != 0 {
+		t.Fatalf("another app's scope counted: %v", got)
+	}
+	mk("tando-shop-studiodb-778.scope")
+	if got := s.otherAgentBackends(4242); len(got) != 1 {
+		t.Fatalf("its own: %v", got)
+	}
+	f := (&agentFake{exts: []string{"plpgsql"}}).db()
+	a, err := New(context.Background(), Config{App: "shop-studiodb-x", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+		Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
+		Agent: &Policy{}, Overcommit: "2", CgroupRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := agentQuery(t, a, map[string]any{"sql": "SELECT 1"}); code != 403 || !strings.Contains(body, "-studiodb-") {
+		t.Errorf("%d %s", code, body)
+	}
+}

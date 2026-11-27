@@ -369,11 +369,15 @@ func (s *Studio) cgroupRoot() string {
 // otherAgentBackends: the processes still in this app's other agent scopes (the root agent's
 // tando-<app>-studiodb-<pid>.scope with a numeric memory.high), not the one of pid mine
 func (s *Studio) otherAgentBackends(mine uint32) []string {
-	ds, _ := filepath.Glob(filepath.Join(s.cgroupRoot(), "tando-"+s.cfg.App+"-studiodb-*.scope"))
-	own := "tando-" + s.cfg.App + "-studiodb-" + strconv.FormatUint(uint64(mine), 10) + ".scope"
+	pre := "tando-" + s.cfg.App + "-studiodb-"
+	ds, _ := filepath.Glob(filepath.Join(s.cgroupRoot(), pre+"*.scope"))
+	own := pre + strconv.FormatUint(uint64(mine), 10) + ".scope"
 	var out []string
 	for _, d := range ds {
-		if filepath.Base(d) == own {
+		// this app's scopes only: the rest is a pid (re-review 2: app foo's glob also matches
+		// app foo-studiodb-x's tando-foo-studiodb-x-studiodb-<pid>.scope)
+		rest := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(d), pre), ".scope")
+		if _, err := strconv.ParseUint(rest, 10, 32); err != nil || filepath.Base(d) == own {
 			continue
 		}
 		hb, err := os.ReadFile(filepath.Join(d, "memory.high"))
@@ -403,12 +407,26 @@ const termSQL = `SELECT pg_catalog.pg_terminate_backend($1::pg_catalog.int4)::pg
 // is still there after AgentBusyWait the request is refused (busy): a stuck backend costs the
 // agent, not the app.
 func (x *txn) oneBackend() error {
+	if strings.Contains(x.s.cfg.App, "-studiodb-") {
+		return &agentRefusal{code: "scope", msg: "an app whose name holds -studiodb- cannot use the studio's agent mode (its database processes' scopes would be read as another app's): rename the app"}
+	}
 	others := x.s.otherAgentBackends(x.db.PID())
 	if len(others) == 0 {
 		return nil
 	}
 	for _, p := range others {
-		x.query(1, termSQL, p) // (best effort: another role's process, or one gone already, errors)
+		// (best effort: a process gone already, or another role's, errors; the savepoint keeps
+		// that error from aborting the request's transaction)
+		if err := x.db.Simple("SAVEPOINT tando_term"); err != nil {
+			x.broken = true
+			return err
+		}
+		if _, err := x.query(1, termSQL, p); err != nil && !x.broken {
+			if err := x.db.Simple("ROLLBACK TO SAVEPOINT tando_term"); err != nil {
+				x.broken = true
+				return err
+			}
+		}
 		if x.broken {
 			return errors.New("the studio's connection broke")
 		}
