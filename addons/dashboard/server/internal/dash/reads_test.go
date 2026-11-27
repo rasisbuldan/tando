@@ -321,3 +321,25 @@ func TestOverviewSlowHostKeepsRunning(t *testing.T) {
 		t.Fatalf("b ran %d times", runs.Load())
 	}
 }
+
+// G4: a doctor run cancelled with its waiters is not kept as the result
+func TestCareCancelledRunNotCached(t *testing.T) {
+	c := newCache(5, true)
+	now := time.Now
+	fetch := func(ctx context.Context) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, &CLIError{Code: "cancelled", Msg: "cancelled"}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	c.get(ctx, context.Background(), "k", time.Minute, time.Second, now, fetch)
+	time.Sleep(100 * time.Millisecond)
+	ok := func(context.Context) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }
+	_, cached, err := c.get(context.Background(), context.Background(), "k", time.Minute, time.Second, now, ok)
+	if cached || err != nil {
+		t.Fatalf("cached=%v err=%v", cached, err)
+	}
+	if _, runs := c.stats(); runs != 2 {
+		t.Fatalf("runs %d", runs)
+	}
+}

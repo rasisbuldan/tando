@@ -96,7 +96,7 @@ func (c *cache) getD(detach bool, ctx, base context.Context, key string, ttl, ti
 			c.mu.Lock()
 			// a run killed because its waiters left is no result (its CLIError says "cancelled",
 			// which does not unwrap to context.Canceled: ask the run's own context)
-			if err == nil || c.keepErr && !errors.Is(err, context.Canceled) {
+			if err == nil || c.keepErr && !errors.Is(err, context.Canceled) && !errors.Is(rctx.Err(), context.Canceled) {
 				c.m[key] = &res
 				c.evictLocked()
 			}
