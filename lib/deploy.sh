@@ -157,7 +157,10 @@ agent_wait() {
   local pid wpid rc=0 v=$1
   [ "$v" = sudo ] && v=$2
   cat > "$TMPD/aw.in"
-  PG_RUN=1; pg_phase running
+  # (--progress-fd: phase=waiting while the call waits for the app's lock, phase=running once it
+  # is known to run, each once: aw_watch writes them as it learns, and marks running in aw.run;
+  # a call that ended before aw_watch knew gets its running line here)
+  PG_RUN=1; rm -f "$TMPD/aw.run"
   agent_raw "$@" < "$TMPD/aw.in" > "$TMPD/aw.out" &
   pid=$!
   aw_watch "$v" < /dev/null > /dev/null &
@@ -169,6 +172,7 @@ agent_wait() {
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
   [ $rc = 255 ] && PG_RUN=""   # (ssh's own failure: the call never ran)
+  [ -n "$PG_RUN" ] && [ ! -f "$TMPD/aw.run" ] && pg_phase running
   [ $rc = 0 ] || { pg_why call "${ERRF:-$TMPD/err}"; bail 1; }
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
@@ -188,11 +192,12 @@ aw_watch() {
         BUSY_BY=$(printf '%s' "$K_busy_by" | tr -cd 'a-z -')
         busy_text
         note "tando: waiting for $BUSY_WHAT; then $1 runs"
-        [ -n "$PG_ON" ] || return 0
+        [ -n "$PG_ON" ] && [ ! -f "$TMPD/aw.run" ] || return 0
         pg_emit phase waiting; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"
         aw_running
         return 0
       fi
+      [ -z "$PG_ON" ] || [ -f "$TMPD/aw.run" ] || { : > "$TMPD/aw.run"; pg_emit phase running; }
     fi
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
   done
@@ -206,7 +211,7 @@ aw_running() {
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
     ERRF=$TMPD/aw.err agent_raw sudo busy "$APP" < /dev/null > "$TMPD/aw.busy" 2> /dev/null || continue
     kv_read "$TMPD/aw.busy" busy busy_waiting
-    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then pg_emit phase running; return 0; fi
+    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then : > "$TMPD/aw.run"; pg_emit phase running; return 0; fi
   done
 }
 

@@ -124,7 +124,7 @@ are printable ASCII, at most 512 bytes; a key not listed here may be added later
 
 | Key | Values | When |
 |---|---|---|
-| `phase` | deploy: `prepare` (the `--ref` checkout, a dependency install), `build`, `stage`, `waiting` (another operation holds the app before upload), `upload`, `queued` (the activation waits on the server), `copy`, `preflight`, `release`, `switch`, `verify`, `soak` (live), `done`. The others: `running`, `waiting`, `done` | each phase once, in that order; a phase line means the step began (or was passed) |
+| `phase` | deploy: `prepare` (the `--ref` checkout, a dependency install), `build`, `stage`, `waiting` (another operation holds the app before upload), `upload`, `queued` (the activation waits on the server), `copy`, `preflight`, `release`, `switch`, `verify`, `soak` (live), `done`. The others: `waiting` (only when the call waits for the app's lock: a soak, another operation), `running`, `done` | each phase once, in that order; a phase line means the step began (or was passed). `running` comes once the call is known to run, which for a quick call is just before `done` |
 | `release` | a release id (`20261113-171442`, optional `-N`) | deploy: the new release, after upload; rollback: the release now live |
 | `waiting_for` | text, at most 400 bytes | after `phase=waiting` or `phase=queued`: what it waits for |
 | `already_live` | `1` | deploy: the upload and settings are the live release's; nothing changed |

@@ -668,7 +668,20 @@ check "U19o pg_end: a build cut short by a signal is not a failed build" eq "$(p
 check "U19p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "
 check "U19p2 pg_end: activate sent, no release id back (a dropped link): unknown, never not_started" eq "$(pge deploy 'pg_phase upload; PG_ACT=1' 1)" "phase=upload result=unknown "
 check "U19q2 agent_wait: a power call whose ssh never connected (255) is not_started" eq "$(pgs stop '
-  agent_raw() { return 255; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running refused=not_started result=not_started "
+  agent_raw() { return 255; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+# agent_wait's phases: waiting (with waiting_for) while the call waits for the app's lock, then
+# running once, whatever the timing (aw: the call takes $1 s; the first $2 busy answers say it waits)
+aw() {
+  pgs restart "
+    agent_raw() { if [ \"\$2\" = busy ]; then n=\$(cat \"\$TMPD/bn\" 2> /dev/null || echo 0); echo \$((n + 1)) > \"\$TMPD/bn\"
+        if [ \$n -lt $2 ]; then printf 'busy=20261113-171442\\nbusy_phase=soak\\nbusy_left=9\\nbusy_soak=30\\nbusy_waiting=1\\n'; else printf 'busy=x\\nbusy_waiting=0\\n'; fi
+      else sleep $1; fi; }
+    note() { :; }; rm -f \"\$TMPD/bn\"; APP=demo; agent_wait sudo restart demo < /dev/null; pg_phase done"
+}
+check "U19q4 a quick call: running, done" eq "$(aw 0 0)" "phase=running phase=done "
+check "U19q5 a long call that never waits: running once" eq "$(aw 4 0)" "phase=running phase=done "
+check "U19q6 a call that waits for the lock: waiting, what for, then running once" eq "$(aw 7 2)" \
+  "phase=waiting waiting_for=the soak of release 20261113-171442 (live, watched by the server) phase=running phase=done "
 check "U19q3 agent_wait: one the server ran and failed is failed" eq "$(pgs stop '
   agent_raw() { return 1; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=failed "
 check "U19q pg_end: a power call that began and failed" eq "$(pge stop 'PG_RUN=1; pg_phase running' 1)" "phase=running result=failed "
