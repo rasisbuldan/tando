@@ -16,7 +16,8 @@
 #   d5 a key that is not a release key is refused
 #   c1 a checkout's own build (X.Y.Z+<sha>) installs from a path; status names the other commit; a version mismatch
 #      in the binary (not the VERSION file) shows in status
-#   g1 install.sh (checkout) replaces a stale add-on with one built for this tando; g2 not again; g3 not for another prefix
+#   g0 install.sh (checkout) leaves a stale add-on without --build-dashboard; g1 with it, one built for this tando;
+#      g2 not again; g3 not for another prefix
 #   s1 install stops a running tando-dash (the next start is the new one) u1 uninstall stops a running tando-dash and leaves nothing
 # One PASS/FAIL/SKIP line per check. Needs Go and perl (SKIP without Go).
 set -u
@@ -181,19 +182,25 @@ r addon status > "$E/c2s.out" 2>&1
 check "c2 status reads the binary's version, not the VERSION file: 0.0.1 differs" \
   eval 'grep -q "dashboard *0.0.1" "$E/c2s.out" && grep -q "versions differ" "$E/c2s.out"'
 
-# ---- install.sh replaces a stale add-on (review G3) ---------------------------------------------
-# A stub npm: the web app's build is release-dashboard.sh's business (the placeholder page is
-# embedded); what counts is that install.sh builds tando-dash for this exact tando and installs it.
+# ---- install.sh replaces a stale add-on (review G3), from a checkout only when asked (S7) ------
+# A stub npm that logs its calls: the web app's build is release-dashboard.sh's business (the
+# placeholder page is embedded); what counts is that install.sh builds tando-dash for this exact
+# tando, and runs npm only with --build-dashboard. The prefix is ~/.local, the one the dashboard uses.
 rm -rf "${E:?}/h3"; mkdir -p "$E/h3" "$E/stubnpm"; HOME=$E/h3; export HOME
-printf '#!/bin/sh\nexit 0\n' > "$E/stubnpm/npm"; chmod +x "$E/stubnpm/npm"
+printf '#!/bin/sh\necho "$*" >> "%s/npm.log"\nexit 0\n' "$E" > "$E/stubnpm/npm"; chmod +x "$E/stubnpm/npm"; : > "$E/npm.log"
 r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/g0.out" 2>&1
-TANDO_INSTALL_DASH=1 PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/pi" --no-completions > "$E/g1.out" 2>&1; rc=$?
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions > "$E/g0b.out" 2>&1; rc=$?
+check "g0 without --build-dashboard (and no terminal) the stale add-on is left, npm not run, the flag named (rc=$rc)" \
+  eval '[ $rc = 0 ] && grep -q -- "--build-dashboard rebuilds it" "$E/g0b.out" && [ ! -s "$E/npm.log" ] &&
+        [ "$("$E/h3/.local/bin/tando-dash" --version)" = "tando-dash $V" ]'
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions --build-dashboard > "$E/g1.out" 2>&1; rc=$?
 cat "$E/g1.out" >&2
-cv=$("$E/pi/bin/tando" version 2> /dev/null | head -1); cv=${cv#tando }
+cv=$("$E/h3/.local/bin/tando" version 2> /dev/null | head -1); cv=${cv#tando }
 dv=$("$E/h3/.local/bin/tando-dash" --version 2> /dev/null)
-check "g1 install.sh from the checkout replaces the stale add-on ($V) with one built for this tando: '$dv' (rc=$rc)" \
-  eval '[ $rc = 0 ] && [ -n "$cv" ] && [ "$dv" = "tando-dash $cv" ] && grep -q "replacing it" "$E/g1.out"'
-TANDO_INSTALL_DASH=1 PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/pi" --no-completions > "$E/g2.out" 2>&1; rc=$?
+check "g1 --build-dashboard replaces the stale add-on ($V) with one built for this tando: '$dv', saying npm runs (rc=$rc)" \
+  eval '[ $rc = 0 ] && [ -n "$cv" ] && [ "$dv" = "tando-dash $cv" ] && grep -q "replacing it" "$E/g1.out" &&
+        grep -q "building the dashboard add-on: npm ci" "$E/g1.out" && grep -q "^ci" "$E/npm.log"'
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions --build-dashboard > "$E/g2.out" 2>&1; rc=$?
 check "g2 installing the same tree again leaves the add-on alone (rc=$rc)" eval '[ $rc = 0 ] && ! grep -q "replacing it" "$E/g2.out"'
 /bin/bash "$ROOT/install.sh" --prefix "$E/pi2" --no-completions > "$E/g3.out" 2>&1
 check "g3 an install into a prefix the dashboard does not use leaves the add-on alone" \

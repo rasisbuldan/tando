@@ -17,6 +17,9 @@
 #                                        next to the archive is not read
 #   --insecure                           allow a plain http:// --from (refused otherwise)
 #   --allow-downgrade                    install an older X.Y.Z over a newer one (refused otherwise)
+#   --build-dashboard                    from a checkout: rebuild a stale dashboard add-on (Go, and npm ci
+#                                        in addons/dashboard/web, which downloads packages and runs
+#                                        their install scripts); asked first when not given
 #   --no-completions                     skip the bash and zsh completion files
 #
 # Needs only what tando needs: /bin/bash (3.2 or newer), ssh, rsync, and curl for downloads;
@@ -44,7 +47,7 @@ BASE=${TANDO_RELEASE_URL:-https://github.com/$REPO/releases/download}
 # TANDO_RELEASE_KEYS=<file> replaces them (tests, forks).
 RELEASE_KEYS='
 '
-prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file" downgrade=0
+prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file" downgrade=0 builddash=0
 self=${BASH_SOURCE[0]:-}   # empty when the script comes on stdin (curl ... | bash)
 
 die() { echo "install: $*" >&2; exit 1; }
@@ -60,6 +63,7 @@ while [ $# -gt 0 ]; do
     --no-completions) comps=0;;
     --insecure) insecure=1;;
     --allow-downgrade) downgrade=1;;
+    --build-dashboard) builddash=1;;
     -h|--help) [ -f "$self" ] && sed -n '2,/^set -u/p' "$self" | sed '$d; s/^# \{0,1\}//'
                [ -f "$self" ] || echo "see https://github.com/$REPO/blob/main/install.sh"; exit 0;;
     *) die "unknown argument: $1 (see --help)";;
@@ -300,7 +304,8 @@ say "tando $ver installed: $prefix/bin/tando -> $dest"
 # tando-dash (~/.local/lib/tando-dash, `tando addon install dashboard`) is built for one tando: an
 # older one left beside a new CLI refuses it or reads it wrong. When the add-on is installed and
 # its binary is not this exact build, replace it: from a checkout, build it here (Go and npm, as
-# scripts/release-dashboard.sh does); from a release, download that release's add-on (signed).
+# scripts/release-dashboard.sh does; only with --build-dashboard or a yes on the terminal); from a
+# release, download that release's add-on (signed).
 # `tando addon install` stops a running tando-dash, so the next start is the new one. Only for an
 # install the dashboard uses (~/.local, or what PATH or menubar.conf names), or TANDO_INSTALL_DASH=1;
 # TANDO_INSTALL_DASH=0 skips it.
@@ -323,11 +328,23 @@ dash_refresh() {
       Darwin/*) plat=darwin-universal;; Linux/x86_64|Linux/amd64) plat=linux-amd64;; Linux/aarch64|Linux/arm64) plat=linux-arm64;;
       *) say "warning: no dashboard build for $(uname -sm)"; return 0;;
     esac
+    # npm ci downloads packages and runs their install scripts: never without a yes
+    if [ "$builddash" = 0 ] && [ "${TANDO_INSTALL_DASH:-}" != 1 ]; then
+      if [ -t 1 ] && { : < /dev/tty; } 2> /dev/null; then
+        printf 'install: rebuild it now? That runs npm ci in addons/dashboard/web (downloads packages, runs their install scripts) and go build [y/N] ' > /dev/tty
+        read -r f < /dev/tty || f=""
+        case $f in y|Y|yes) ;; *) say "the dashboard add-on was left as it is: ./install.sh --build-dashboard rebuilds it"; return 0;; esac
+      else
+        say "the dashboard add-on was left as it is: ./install.sh --build-dashboard rebuilds it (Go; npm ci in addons/dashboard/web)"
+        return 0
+      fi
+    fi
     if ! command -v go > /dev/null 2>&1 || ! command -v npm > /dev/null 2>&1; then
       say "warning: the dashboard add-on is out of date and building it needs Go and npm: install them and
   run ./install.sh again, or remove it (tando addon uninstall dashboard)"
       return 0
     fi
+    say "building the dashboard add-on: npm ci and npm run build in addons/dashboard/web, then go build"
     "$src/scripts/release-dashboard.sh" --unsigned --only "$plat" --version "$want" --out "$tmp/dash" > "$tmp/dash.out" 2>&1 &&
       f=$tmp/dash/tando-dash-$want-$plat.tar.gz && [ -f "$f" ] ||
       { sed 's/^/  /' "$tmp/dash.out" | tail -5 >&2; say "warning: could not build the dashboard add-on (scripts/release-dashboard.sh)"; return 0; }

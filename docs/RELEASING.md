@@ -134,8 +134,10 @@ curl -fsSL .../install.sh | TANDO_VERSION=0.2.3 bash -s -- --prefix DIR         
   next to an archive is never read: whoever swapped the archive could swap it too.
 - **The dashboard add-on.** When `~/.local/lib/tando-dash` is installed and its binary does not say
   this exact version (`tando-dash 0.2.3`, or `0.2.3+<sha>` from a checkout), install.sh replaces it:
-  from a checkout it builds it (`scripts/release-dashboard.sh --version`, Go and npm; without them it
-  says so and leaves it), from a release it runs `tando addon install dashboard` (signed download).
+  from a checkout it builds it (`scripts/release-dashboard.sh --version`, Go and npm), but only with
+  `--build-dashboard` or a yes at its question on the terminal, since `npm ci` downloads packages
+  and runs their install scripts; otherwise it says so and leaves it. From a release it runs
+  `tando addon install dashboard` (a signed download).
   Either stops a running tando-dash; a newer tando-dash also replaces an older running one itself.
   Only for the install the dashboard uses (`~/.local`, the `tando` on PATH, or menubar.conf's);
   `TANDO_INSTALL_DASH=0` skips it, `=1` forces it.

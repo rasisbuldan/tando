@@ -140,8 +140,8 @@ fixing what it complained about.
 
 - Update: run the one line again (or `install.sh` with the new archive or checkout). The new tree
   replaces the old one in one rename; `~/.config/tando` is not touched. When the dashboard add-on is
-  installed and is not this exact build, it is replaced too (from a checkout it is built, which
-  needs Go and npm) and a running `tando-dash` is stopped. Then update the server's side: `tando host setup vps`
+  installed and is not this exact build, it is replaced too and a running `tando-dash` is stopped
+  (from a checkout only with `--build-dashboard`, or a yes when it asks: it needs Go and runs `npm ci`). Then update the server's side: `tando host setup vps`
   (tando says `host vps runs agent X, this client is Y: tando host setup vps updates it` when they
   differ).
 - Uninstall: `~/.local/lib/tando/uninstall.sh` (add `--prefix DIR` or `--system` to match the install).
