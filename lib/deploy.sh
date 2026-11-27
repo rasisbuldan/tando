@@ -534,9 +534,13 @@ target_guard() {
 # dir_lock: one deploy at a time from a project directory (both would build into .tando/stage).
 # A directory .tando/deploy.lock holds the pid; a lock whose process is gone is taken over. It is
 # not removed at exit (no trap to spare): the next deploy finds the pid dead.
+# A --ref deploy locks the directory it was started in (its build runs in a checkout of its own):
+# two deploys from one folder see each other however they build. A pid that is alive but is no
+# tando (a lock committed to the repository, a pid reused since) does not hold the lock.
 dir_lock() {
-  local l=.tando/deploy.lock p n=0
-  mkdir -p .tando
+  local d=${REF_ORIG:-.} p n=0 l
+  l=$d/.tando/deploy.lock
+  mkdir -p "$d/.tando"
   # mkdir is the atomic step: whoever creates the directory holds the lock. A directory without a
   # pid yet belongs to a deploy that is just starting (wait for it to write one); a pid that is
   # gone is a stale lock, moved away by exactly one taker (dir_unstale).
@@ -544,7 +548,7 @@ dir_lock() {
     p=$(cat "$l/pid" 2> /dev/null)
     if is_num "$p"; then
       [ "$p" = $$ ] && break
-      if kill -0 "$p" 2> /dev/null; then
+      if kill -0 "$p" 2> /dev/null && ps -p "$p" -o command= 2> /dev/null | grep -q tando; then
         PG_REFUSE=busy
         die "another tando deploy is running in this directory (pid $p); wait for it, or run this one from another checkout"
       fi
