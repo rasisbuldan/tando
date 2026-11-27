@@ -579,5 +579,16 @@ check "U18t a wake whose count cannot be taken (lock timeout) is refused, never 
 check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^ReloadPropagatedFrom=nftables.service" "$ROOT/server/tando-agent" && grep -q "^ExecReload=-\$AGENT fw-sync" "$ROOT/server/tando-agent"'
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
+# ---- B1 prov_detect: tando's own .tando/ (made without its .gitignore by target_guard, dir_lock,
+# a failed build, --ref's cache) is not an uncommitted file
+pd() { # -> PROV_N of a committed tree holding a bare .tando/
+  rm -rf "${T:?}/pd"; mkdir -p "$T/pd/.tando"
+  (cd "$T/pd" && export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid &&
+    git init -q -b main . && echo a > a.txt && git add -A && git commit -q -m m && echo t > .tando/target && [ -z "${1:-}" ] || echo x > "$1" &&
+    "$BASH" -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N")
+}
+check "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
+check "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

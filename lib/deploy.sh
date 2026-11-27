@@ -941,7 +941,8 @@ prov_detect() {
   [ ${#sha} = 40 ] || return 0
   br=$(git symbolic-ref --short -q HEAD 2> /dev/null) || br=""
   br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
-  n=$(git status --porcelain -- . 2> /dev/null | wc -l | tr -d ' ')
+  # tando's own directory is never a change: it exists without its .gitignore until a stage (target, lock, ref cache)
+  n=$(git status --porcelain -- . ':(exclude).tando' 2> /dev/null | wc -l | tr -d ' ')
   case $n in ""|*[!0-9]*) n=0;; esac
   [ "$n" -le 999999 ] || n=999999
   PROV="$sha:$n:${br:--}" PROV_N=$n
