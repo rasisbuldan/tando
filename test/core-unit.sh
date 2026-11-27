@@ -673,13 +673,25 @@ check "U19q3 agent_wait: one the server ran and failed is failed" eq "$(pgs stop
   agent_raw() { return 1; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=failed "
 check "U19q pg_end: a power call that began and failed" eq "$(pge stop 'PG_RUN=1; pg_phase running' 1)" "phase=running result=failed "
 check "U19r pg_end: nothing after a result" eq "$(pge deploy 'pg_result live' 1)" "result=live "
-check "U19s pg_why: the agent's refusals as codes" eq "$(pgs deploy '
-  for m in "tando-agent: the upload is 9000 MB, over this server'"'"'s limit of 8192 MB per app" \
-           "tando-agent: another deploy is uploading (started 3s ago by a@b)" \
-           "tando-agent: another deploy is activating release 20261113-171442 (started 3s ago by a@b)" \
-           "tando-agent: no such app: shop" "tando-agent: something else"; do
-    PG_REFUSE=-; printf "%s\n" "$m" > "$TMPD/e"; pg_why "$TMPD/e"; printf "%s " "$PG_REFUSE" >&2
-  done 2>&1 >/dev/null | { read -r l; pg_emit waiting_for "$l"; }')" "waiting_for=app_too_large busy busy not_on_host - "
+# pwy mode lines...: the code pg_why gives for an error file of those lines ("-" for none)
+pwy() {
+  local m=$1; shift
+  printf '%s\n' "$@" > "$T/pg/e"
+  # shellcheck disable=SC2016
+  "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; PG_ON=1 APP=shop PG_REFUSE=-; pg_why "$2" "$3"; echo "$PG_REFUSE"' _ "$ROOT" "$m" "$T/pg/e"
+}
+check "U19s pg_why: the agent's own refusals as codes" eq "$(
+  pwy begin "tando-agent: the upload is 9000 MB, over this server's limit of 8192 MB per app (tando host setup <host> app_max_mb=N); nothing was sent"
+  pwy begin "tando-agent: another deploy is uploading (started 3s ago by a@b). Wait for it, or if that terminal is gone: tando unlock"
+  pwy begin "tando-agent: another deploy is activating release 20261113-171442 (started 3s ago by a@b); try again shortly (tando status shows it)"
+  pwy begin "tando-agent: another deploy of shop from this machine (a@b) is uploading now (started 3s ago, another terminal?); nothing"
+  pwy call "tando-agent: no such app: shop")" "$(printf 'app_too_large\nbusy\nbusy\nbusy\nnot_on_host')"
+check "U19s2 pg_why: the same words elsewhere on stderr (a banner, an app's output in a message), for another app, or from the wrong call, are no code" eq "$(
+  pwy call "Banner: no such app: shop" "tando-agent: restart failed: the health check said: no such app: shop"
+  pwy call "tando-agent: no such app: shop2"
+  pwy call "tando-agent: another deploy is uploading (started 3s ago by a@b)."
+  pwy begin "tando-agent: no such app: shop"
+  pwy begin "another deploy is uploading (started 3s ago by a@b)")" "$(printf -- '-\n-\n-\n-\n-')"
 # pg_act: the phases from deploy-status answers, in order, once each, a fast phase filled in
 pga() { # answers as "phase:result:t_copy,t_preflight,t_release,t_switch,t_verify" ...
   local s='PHASES="copy preflight switch verify"' a

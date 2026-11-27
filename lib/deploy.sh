@@ -169,7 +169,7 @@ agent_wait() {
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
   [ $rc = 255 ] && PG_RUN=""   # (ssh's own failure: the call never ran)
-  [ $rc = 0 ] || { pg_why "${ERRF:-$TMPD/err}"; bail 1; }
+  [ $rc = 0 ] || { pg_why call "${ERRF:-$TMPD/err}"; bail 1; }
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
 # lock: only a call that waits says so (busy_waiting=1; an agent without that field: any holder),
@@ -294,13 +294,20 @@ pg_result() {
   PG_END=1
   pg_emit result "$1"
 }
-# pg_why errfile: a refusal of the agent's that the stream names (PG_REFUSE); others say nothing
+# pg_why begin|call errfile: a refusal of the agent's that the stream names (PG_REFUSE), read
+# from the agent's own last line only (its die: "tando-agent: <message>"), never from other text
+# on stderr (ssh banners, an app's output relayed in a message). busy and app_too_large come
+# from begin only, not_on_host from a rollback or power call
 pg_why() {
-  [ -n "$PG_ON" ] && [ -f "$1" ] || return 0
-  if grep -q "over this server's limit" "$1"; then PG_REFUSE=app_too_large
-  elif grep -q 'another deploy .*\(is activating\|is uploading\)' "$1"; then PG_REFUSE=busy
-  elif grep -q 'no such app' "$1"; then PG_REFUSE=not_on_host
-  fi
+  [ -n "$PG_ON" ] && [ -f "$2" ] || return 0
+  local l
+  l=$(tail -n 1 "$2" 2> /dev/null)
+  case $1:$l in
+    "begin:tando-agent: the upload is "[0-9]*" MB, over this server's limit of "*) PG_REFUSE=app_too_large;;
+    "begin:tando-agent: another deploy is activating release "*|"begin:tando-agent: another deploy is uploading (started "*) PG_REFUSE=busy;;
+    "begin:tando-agent: another deploy of $APP from this machine ("*") is uploading now "*) PG_REFUSE=busy;;
+    "call:tando-agent: no such app: $APP") PG_REFUSE=not_on_host;;
+  esac
   return 0
 }
 # pg_act: after each deploy-status answer (K_*), the phases the activation reached, in order and
@@ -422,7 +429,7 @@ upload() { # sets UPLOAD_SECS, UPLOAD_FILES, UPLOAD_BYTES, TOKEN
   local kb=""; [ -n "${DEPLOY_KEY:-}" ] || kb=$(du -sk "$STAGE" 2> /dev/null | awk '{ print $1 }')
   # (a begin that failed after it printed the token may have written the lease: given back)
   if ! agent_raw sudo begin "$APP" "$(client_name)" ${kb:+"$kb"} > "$TMPD/lease"; then
-    lease_giveback "$TMPD/lease"; pg_why "${ERRF:-$TMPD/err}"; bail 1
+    lease_giveback "$TMPD/lease"; pg_why begin "${ERRF:-$TMPD/err}"; bail 1
   fi
   kv_read "$TMPD/lease" token upload_as
   TOKEN=$K_token
