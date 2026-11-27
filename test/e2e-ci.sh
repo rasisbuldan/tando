@@ -1066,7 +1066,7 @@ case "$method $path" in
     m=$(printf '%s' "$jq" | grep -o '<!-- tando-preview:[a-z0-9-]* -->')
     for c in "$d"/*/; do
       [ -f "$c/body" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] && grep -qF "$m" "$c/body" && basename "$c"
-    done;;
+    done; true;;
   "PATCH repos/"*/issues/comments/*)
     c=$d/${path##*/}
     [ -d "$c" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] || { echo "gh: HTTP 403" >&2; exit 1; }

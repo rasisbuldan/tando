@@ -490,7 +490,7 @@ the app itself) and prints the CI secrets once; github writes
 comment per pull request); hook installs a git pre-push hook. See docs/CI.md.
 
 @@ preview
-flags: -a= -H= --branch= --ttl= --json --yes
+flags: -a= -H= --branch= --ttl= --ref= --json --yes
 subs: up=0 ls=0 rm=0 default=ls
 usage: tando preview up [--branch B] [--ttl 7d] [--ref COMMIT]
 usage: tando preview ls [--json] | tando preview rm [--branch B]
