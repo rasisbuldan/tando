@@ -526,3 +526,43 @@ func TestServiceAgentSession(t *testing.T) {
 		t.Fatalf("dashboard other app: %d %+v", c, q.Error)
 	}
 }
+
+// Review S4: agent mode's minute is per admin and app at the front: a fresh session (a new
+// mint) does not reset it and two sessions share it; the dashboard's sessions are not counted
+func TestServiceAgentRateShared(t *testing.T) {
+	g := newSvc(t, map[string]bool{"shop": true})
+	g.dbs["shop"].script = (&agentFake{exts: []string{"plpgsql"}}).db().script
+	agent := func() string {
+		code, _ := g.v.Mint("admin", "shop", sport, "prod")
+		w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`","mode":"agent"}`, "", nil)
+		var r struct{ Token string }
+		json.Unmarshal(w.Body.Bytes(), &r)
+		return r.Token
+	}
+	b, _ := json.Marshal(map[string]any{"id": "q1", "sql": "SELECT 1"})
+	t1, t2 := agent(), agent()
+	for i := 0; i < AgentPerMinute; i++ {
+		tok := t1
+		if i%2 == 1 {
+			tok = t2
+		}
+		if w := g.req("admin", "POST", "/api/query", string(b), tok, nil); w.Code != 200 {
+			t.Fatalf("%d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	t3 := agent()
+	if w := g.req("admin", "POST", "/api/query", string(b), t3, nil); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("a fresh session after 10: %d %s", w.Code, w.Body)
+	}
+	code, _ := g.v.Mint("admin", "shop", sport, "prod")
+	w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`","mode":"ro"}`, "", nil)
+	var r struct{ Token string }
+	json.Unmarshal(w.Body.Bytes(), &r)
+	if q, c := svcQuery(g, r.Token, "/api/query", "SELECT 1"); c != 200 || q.Error != nil {
+		t.Fatalf("the dashboard's session: %d", c)
+	}
+	g.advance(61 * time.Second)
+	if w := g.req("admin", "POST", "/api/query", string(b), t3, nil); w.Code != 200 {
+		t.Fatalf("after a minute: %d %s", w.Code, w.Body)
+	}
+}

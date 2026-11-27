@@ -55,6 +55,7 @@ type Service struct {
 	helpers []*Helper
 	lns     map[string]net.Listener // admin -> the socket of that admin
 	srvs    []*http.Server
+	rates   map[string]*rate // agent mode's limits per admin and app, across sessions and helpers
 }
 
 type svcCode struct {
@@ -449,6 +450,9 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 403, "scope", "an agent session reads its own app only")
 		return
 	}
+	if s.agent != nil && !v.agentRate(s, rest, w) {
+		return
+	}
 	if !v.hasDB(app) {
 		apiErr(w, 404, "no_app", "no app "+app+" with a database on this server")
 		return
@@ -465,6 +469,41 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 	defer v.release(h)
 	r.URL.Path, r.URL.RawPath = "/api/"+rest, ""
 	h.rp.ServeHTTP(w, r)
+}
+
+// AgentCatalogPerMinute: agent mode's schema and policy requests a minute (each runs the prelude)
+const AgentCatalogPerMinute = 30
+
+// agentRate: agent mode's queries (AgentPerMinute) and catalog requests (AgentCatalogPerMinute)
+// a minute, per admin and app, whatever the session or helper: a new session (a fresh mint) or a
+// helper's restart does not reset them, and two sessions share them. false: answered (429).
+func (v *Service) agentRate(s *svcSession, rest string, w http.ResponseWriter) bool {
+	kind, per := "", 0
+	switch rest {
+	case "query":
+		kind, per = "q", AgentPerMinute
+	case "tables", "table", "policy":
+		kind, per = "c", AgentCatalogPerMinute
+	default:
+		return true
+	}
+	key := s.admin + "/" + s.app + "/" + kind
+	v.mu.Lock()
+	if v.rates == nil {
+		v.rates = map[string]*rate{}
+	}
+	r := v.rates[key]
+	if r == nil {
+		r = &rate{}
+		v.rates[key] = r
+	}
+	v.mu.Unlock()
+	ok, after := r.take(v.cfg.Now(), per)
+	if !ok {
+		retryAfter(w, after)
+		apiErr(w, 429, "rate_limited", "agents run at most "+strconv.Itoa(per)+" of these a minute on this app")
+	}
+	return ok
 }
 
 // session: a code for a token, on the admin's socket the code was minted for and with its port
