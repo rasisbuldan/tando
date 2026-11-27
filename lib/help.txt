@@ -25,7 +25,7 @@ Run        status · logs [-f] · start · stop · restart · top
 Configure  env · jobs [run|log|pause] · db · backup [drill|offsite] · restore
 Observe    ls · health · errors · alerts · requests · audit
 Servers    host add|ls|setup|link|status|care|update|reboot|rename|rm · domain
-CI         ci setup|ls|revoke|rotate|github|hook · preview up|ls|rm
+CI         ci setup|ls|revoke|rotate|github|hook · preview up|ls|rm|password
 More       init · destroy · unlock · recipes · adopt · assets purge
 
 tando help <command>: details and an example.  Settings: tando help conf
@@ -490,9 +490,10 @@ the app itself) and prints the CI secrets once; github writes
 
 @@ preview
 flags: -a= -H= --branch= --ttl= --json --yes
-subs: up=0 ls=0 rm=0 default=ls
+subs: up=0 ls=0 rm=0 password=0 default=ls
 usage: tando preview up [--branch B] [--ttl 7d]
 usage: tando preview ls [--json] | tando preview rm [--branch B]
+usage: tando preview password [--branch B]
 A temporary copy of the app for a branch, at <app>-<branch> on its own link
 (from the branch name; a name that had to change gets a short checksum, so
 two branches never share one). It has the parent's settings, no
@@ -501,6 +502,8 @@ removed after preview_ttl (default 7d) by the server. up deploys this
 directory to it (again to update it); rm removes it now; ls lists them.
 Its env: only what preview_env = NAME, NAME in tando.conf lists (never
 DATABASE_URL); no release command unless preview_release = on.
+The link asks for a password (HTTP basic auth, user preview), shown once by
+up; password makes a new one. preview_auth = off in tando.conf lifts it.
 In CI: a key for previews only (tando ci setup --previews): docs/CI.md.
 Example: tando preview up --branch feature/login
 

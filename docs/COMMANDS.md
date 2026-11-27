@@ -741,8 +741,8 @@ previews, never deploy the app itself: the one for pull requests, docs/CI.md); `
 Example: `tando ci setup > ci-secrets.txt`
 
 ### preview
-`tando preview up [--branch B] [--ttl 7d]` · `tando preview ls [--json]` · `tando preview rm [--branch B]`.
-Flags: `-a -H --branch --ttl --json --yes`. Subcommands: up, ls (default), rm.
+`tando preview up [--branch B] [--ttl 7d]` · `tando preview ls [--json]` · `tando preview rm [--branch B]` · `tando preview password [--branch B]`.
+Flags: `-a -H --branch --ttl --json --yes`. Subcommands: up, ls (default), rm, password.
 A temporary copy of the app for a branch, at `<app>-<branch>` (24 characters at most, a checksum
 added when the branch name had to change) on its own link. `up` makes it on the server from the
 parent's settings, then deploys this directory to it (again to update it; it renews the expiry):
@@ -752,8 +752,11 @@ moment only the names its `preview_env` lists (minus `preview_skip`; never `DATA
 `DATABASE_URL_DIRECT` or a value naming the parent's database or directory). Removed by the server after `preview_ttl`
 (default 7d, hourly sweep) or by `rm`. The branch is `--branch`, else CI's (`GITHUB_HEAD_REF`,
 `GITHUB_REF_NAME`), else the checkout's. With a CI deploy key the same commands work for previews of
-the key's own app (docs/CI.md). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
-tando.conf: `preview_ttl = 3d`, `preview_env = API_BASE, FEATURE_FLAGS`, `preview_release = on`.
+the key's own app (docs/CI.md). The link of a preview asks for a password (HTTP basic auth, user
+`preview`, random per preview) unless the parent has `preview_auth = off`: `up` prints it once to an
+admin (never in a CI key's run), `password` replaces it with a new one and prints that (the server
+keeps only a bcrypt hash, so the old one cannot be shown again). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
+tando.conf: `preview_ttl = 3d`, `preview_env = API_BASE, FEATURE_FLAGS`, `preview_release = on`, `preview_auth = off`.
 Example: `tando preview up --branch feature/login`
 
 ## More

@@ -579,5 +579,33 @@ check "U18t a wake whose count cannot be taken (lock timeout) is refused, never 
 check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^ReloadPropagatedFrom=nftables.service" "$ROOT/server/tando-agent" && grep -q "^ExecReload=-\$AGENT fw-sync" "$ROOT/server/tando-agent"'
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
+
+# ---- U19 preview link protection (docs/PREVIEWS.md): the bcrypt hash that reaches app.conf and the
+# Caddyfile is checked by shape (53 characters after the cost), and the site's basic auth lines use
+# the directive spelling of the Caddy found (basicauth before 2.8, basic_auth from it), let the
+# probe header past, and fail closed with no valid hash
+h53=$(printf 'a%.0s' $(seq 1 53))
+vb() { "$BASH" -c 'eval "$1"; valid_bcrypt "$2"' _ "$(agent_fn valid_bcrypt)" "$1"; }
+nvb() { ! vb "$1"; }
+check "U19a a bcrypt hash of Caddy's shape is valid" vb "\$2a\$14\$$h53"
+check "U19b ... \$2b\$ too" vb "\$2b\$10\$$h53"
+check "U19c a hash with a character too many is refused" nvb "\$2a\$14\$${h53}x"
+check "U19d a hash one short is refused" nvb "\$2a\$14\$${h53:1}"
+check "U19e another algorithm is refused" nvb "\$1\$14\$$h53"
+check "U19f a space or a brace (a Caddyfile line of its own) is refused" nvb "\$2a\$14\$${h53:2} }"
+check "U19g an empty hash is refused" nvb ""
+pas() { # caddy minor, hash -> the lines of the site
+  "$BASH" -c 'eval "$1"; caddy_ge() { [ "$MINOR" -ge "$2" ]; }; MINOR=$2; A=x PREVIEW_USER=preview; declare -A C=([preview_auth_hash]="$3"); preview_auth_site deadbeef' _ \
+    "$(agent_fn valid_bcrypt preview_auth_site)" "$1" "$2"
+}
+check "U19h Caddy 2.6 gets basicauth, the probe secret matcher and the user" eval '[ "$(pas 6 "\$2a\$14\$$h53")" = "$(printf "\t@tandoauth {\n\t\tnot header X-Tando-Probe deadbeef\n\t}\n\tbasicauth @tandoauth {\n\t\tpreview \$2a\$14\$%s\n\t}" "$h53")" ]'
+check "U19i Caddy 2.8 and later get basic_auth" eval 'pas 8 "\$2a\$14\$$h53" | grep -q "basic_auth @tandoauth {"'
+check "U19j no valid hash: 401 for everyone but the probe, never open" eval 'pas 8 "" | grep -q "respond @tandoauth .* 401" && ! pas 8 "" | grep -q basic'
+# the client's parser: preview_auth is on or off
+pa() { printf 'preview_auth = %s\n' "$1" > "$T/pa.conf"; "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; conf_load "$2" && echo "$C_preview_auth"' _ "$ROOT" "$T/pa.conf" 2>&1; }
+check "U19k preview_auth = off is read" eq "$(pa off)" off
+check "U19l preview_auth = on is read" eq "$(pa on)" on
+check "U19m preview_auth = maybe is refused" eval 'pa maybe | grep -q "preview_auth is on or off"'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

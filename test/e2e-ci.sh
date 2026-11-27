@@ -953,6 +953,8 @@ check "11g the parent app is untouched (alpha still v9)" test "$(ver alpha)" = 9
 echo 11 > VERSION
 CI=true GITHUB_HEAD_REF=pr-7 as_key "$E/setup.alpha" "$R" preview up > "$E/pv.key" 2>&1; rc=$?
 check "11h a CI deploy key makes and deploys alpha-pr-7 (rc=$rc)" eval 'test $rc = 0 && test "$(ver alpha-pr-7)" = 11'
+check "11h2 the preview is password protected, and a CI key's run never printed the password (a CI log may be public)" \
+  eval '! grep -qi "password" "$E/pv.key" && srv "sudo grep -c \"^preview_auth_hash=\" /opt/tando/apps/alpha-pr-7/app.conf" | grep -qx 1'
 check "11i ... as a deploy user of its own with the same key (tando-d-alpha-pr-7, one key line)" \
   eval 'test "$(srv "getent passwd tando-d-alpha-pr-7 | cut -d: -f7; sudo grep -c ssh-ed25519 /opt/tando/ci/alpha-pr-7/.ssh/authorized_keys" | tr "\n" " ")" = "/opt/tando/bin/tando-gate 1 "'
 echo 12 > VERSION

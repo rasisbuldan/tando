@@ -41,7 +41,33 @@ server (sent with the parent's deploy), so a CI key gets the same rule.
 branch's migrations against whatever the env points at. `preview_release = on` keeps it (for a
 preview whose env points at its own staging database only).
 
-**Who may do what.** `tando preview up|ls|rm` is the admin's. A CI deploy key of the parent may
+**Link protection.** A preview is unreviewed code on a public link, so it asks for a password
+unless the parent sets `preview_auth = off` in tando.conf (default `on`; production apps never
+have it):
+
+- Caddy's HTTP basic auth on the whole site, user `preview`. The directive is `basic_auth` on Caddy
+  2.8 and later and `basicauth` before (servers run 2.6.2 as well): the agent writes the spelling
+  of the Caddy it finds (`caddy_ge 2 8`). Fingerprinted asset paths (skew protection) and error
+  pages are behind it too: a browser sends the credentials it has with every request of the page.
+- The password is random per preview (128 bits, 32 hex characters), not per app: one leaked link
+  and password exposes one branch, and `tando preview rm` ends it. The agent hashes it with
+  `caddy hash-password` (bcrypt; the plaintext goes in on stdin, never in a command line) and
+  keeps only the hash (`preview_auth_hash` in the preview's app.conf, checked against the bcrypt
+  shape before it is written to app.conf or the site file). `tando preview up` prints the plaintext
+  once to an admin; a CI key's run never gets it (a CI log may be public). `tando preview
+  password [--branch B]` makes a new password, replaces the hash and prints the new one: the old
+  one stops working at once. The plaintext is never logged (the audit line holds the verb and the
+  preview's name only).
+- tando's own health checks (the deploy's check through Caddy, the static-asset check) carry the
+  secret probe header they always carry, and the site lets exactly those requests past the
+  password. A visitor cannot send it: Caddy strips it before the app and root alone knows it.
+- `preview_auth` is the parent's choice, read from the parent's app.conf each time the preview's
+  site is written (every deploy of the preview, so `tando preview up` again applies a change); the
+  branch's own tando.conf cannot turn it off. A preview that has no valid hash (made by an older
+  tando, not deployed since) answers 401 to everyone until `tando preview up` or `tando preview
+  password` gives it one: it fails closed.
+
+**Who may do what.** `tando preview up|ls|rm|password` is the admin's (`password` is never a verb of a deploy key). A CI deploy key of the parent may
 `up` and `rm` previews named `<app>-<name>` of its own app only, and deploy to them. For pull
 requests use a key made for that, `tando ci setup --previews`: it may do the same, and read the
 app's status, but root mode refuses it every verb on the app itself (begin, receive, activate,
