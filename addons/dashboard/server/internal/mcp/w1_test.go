@@ -564,3 +564,76 @@ func TestOpCancel(t *testing.T) {
 	}
 	_ = context.Background
 }
+
+// tools/list with write grants: listed when active, not when the confirm line is missing, not
+// with --read-only
+func TestW1List(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	got := strings.Join(toolNames(e.s.listTools()), ",")
+	for _, w := range []string{"change_plan", "deploy", "rollback", "app_power", "operation_cancel"} {
+		if !strings.Contains(got, w) {
+			t.Fatalf("%s not listed: %s", w, got)
+		}
+	}
+	e.s.o.Narrow = Narrow{ReadOnly: true}
+	if got := toolNames(e.s.listTools()); contains(got, "deploy") || contains(got, "change_plan") {
+		t.Fatalf("--read-only: %s", got)
+	}
+	e2 := newEnv(t, "host.web-1 = status\napp.web-1/shop = logs, deploy\n")
+	if got := toolNames(e2.s.listTools()); contains(got, "deploy") {
+		t.Fatalf("an inactive grant: %s", got)
+	}
+	if env, _, _ := e2.call("change_plan", map[string]any{"host": "web-1", "app": "shop", "action": "deploy"}); errCode(env) != ecNotEnabled ||
+		!strings.Contains(fmt.Sprint(env["error"]), "app.web-1/shop.confirm") {
+		t.Fatalf("%v", env)
+	}
+}
+
+// a server of another version: writes answer version_skew
+func TestW1ServerSkew(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
+	prev := e.f.dyn
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		b, ok := prev(argv)
+		if ok {
+			b = bytes.Replace(b, []byte(`"server_version":"0.2.2"`), []byte(`"server_version":"0.2.1"`), 1)
+		}
+		return b, ok
+	}
+	env, _, _ := e.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
+	if errCode(env) != ecVersionSkew {
+		t.Fatalf("%v", env)
+	}
+}
+
+// a new process answers an id of an earlier one with operation_lost, from history; stdin's end
+// ends a child in a cancellable phase
+func TestOpLostAndExit(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	e.script("echo phase=prepare >&3; echo phase=build >&3; sleep 30")
+	id := e.deployOnce()
+	for i := 0; i < 50; i++ {
+		env, _, _ := e.call("operation_status", map[string]any{"operation_id": id, "wait_s": 1})
+		if env["data"].(map[string]any)["phase"] == "build" {
+			break
+		}
+	}
+	start := time.Now()
+	e.s.shutdownOps()
+	if time.Since(start) > 20*time.Second || !e.s.findOp(id).isDone() {
+		t.Fatal("the child in build was not ended at exit")
+	}
+	// a fresh server (the same policy dir): the id is known from its log's first line
+	s2 := New(Options{Version: "0.2.2", Tando: e.stub, Runner: e.f, PolicyDir: e.dir, Now: func() time.Time { return testNow }, Stamp: func() string { return "1" }})
+	e.hist = append([]map[string]any{{"at": testNow.Unix() + 5, "app": "shop", "release": "20261124-050000", "kind": "deploy", "result": "verified", "release_s": nil}}, e.hist...)
+	old := e.s
+	e.s = s2
+	env, _, _ := e.call("operation_status", map[string]any{"operation_id": id})
+	e.s = old
+	if errCode(env) != ecOperationLost || !strings.Contains(fmt.Sprint(env["error"]), "20261124-050000 verified") {
+		t.Fatalf("%v", env)
+	}
+}

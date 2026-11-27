@@ -520,12 +520,20 @@ func (c *Conf) Granted(nw Narrow, h, a, g string) (bool, string) {
 		return false, "host." + h + " = status"
 	}
 	if g == "write" { // any write grant
+		why := ""
 		for _, w := range []string{gDeploy, gRollback, gPower} {
-			if ok, _ := c.Granted(nw, h, a, w); ok {
+			ok, line := c.Granted(nw, h, a, w)
+			if ok {
 				return true, ""
 			}
+			if ac := c.Apps[appKey(h, a)]; why == "" && ac != nil && ac.Grants[w] {
+				why = line // (the grant is written: what it lacks)
+			}
 		}
-		return false, "app." + h + "/" + a + " = deploy (or rollback, power) with its confirm line"
+		if why == "" {
+			why = "app." + h + "/" + a + " = deploy (or rollback, power) with its confirm line"
+		}
+		return false, why
 	}
 	if nw.ReadOnly && isWrite(g) {
 		return false, "(tando mcp runs with --read-only)"
