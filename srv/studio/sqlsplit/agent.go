@@ -129,6 +129,10 @@ func AgentScope(stmt string) (name, why string, at int) {
 				return false
 			}
 		}
+		if padTypes[strings.ToLower(w)] && isCall(stmt, i) && padTooBig(stmt, i) {
+			name, at, why = w, i, "a char(n) or bit(n) type of more than 10,000 (a cast pads every value to it; refused for agents)"
+			return false
+		}
 		if strings.EqualFold(w, "generate_series") && seriesTooBig(stmt, i) {
 			name, at, why = w, i, "a series of more than 1,000,000 rows (refused for agents)"
 			return false
@@ -251,8 +255,10 @@ func formatWide(f string) bool {
 	return false
 }
 
-// literalStr: an argument that is a string literal, as written or as a plan prints it
-// ('x', 'x'::text, E'x', (('x'))::text); its value (” as ')
+// literalStr: an argument that is a plain string literal, as written or as a plan prints it
+// ('x', 'x'::text, (('x'))::text); its value. An E'...' string is not one (re-review 2: E'\x25'
+// spells a % this check would not see; the plan prints constants plainly, with
+// standard_conforming_strings on, but not a LIMIT's count).
 func literalStr(a string) (string, bool) {
 	a = strings.TrimSpace(a)
 	for {
@@ -266,13 +272,24 @@ func literalStr(a string) (string, bool) {
 		}
 		break
 	}
-	if len(a) > 0 && (a[0] == 'E' || a[0] == 'e') {
-		a = a[1:]
-	}
 	if len(a) < 2 || a[0] != '\'' || skipQuote(a, 1, '\'', false) != len(a) {
 		return "", false
 	}
 	return strings.ReplaceAll(a[1:len(a)-1], "''", "'"), true
+}
+
+// padTypes: types whose typmod pads a value to its length ('x'::char(10485760) is 10 MB, folded
+// by the planner during the check's own EXPLAIN); varchar(n) only cuts
+var padTypes = map[string]bool{"char": true, "character": true, "bpchar": true, "nchar": true, "bit": true}
+
+// padTooBig: the type at i has a length over 10,000, or one that is not a number
+func padTooBig(s string, i int) bool {
+	a := callArgs(s, strings.IndexByte(s[i:], '(')+i)
+	if len(a) != 1 {
+		return len(a) > 1
+	}
+	n, ok := literalNum(a[0])
+	return !ok || n > 10000
 }
 
 // callArgs: the top-level arguments of the call whose '(' is at i (quotes and nested

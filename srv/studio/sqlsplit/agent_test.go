@@ -175,3 +175,25 @@ func TestAgentGrowth(t *testing.T) {
 		}
 	}
 }
+
+// Re-review 2 NITs: an E'' format is not a plain literal; char(n) and bit(n) over 10,000 pad
+func TestAgentEscapesAndPadding(t *testing.T) {
+	for _, q := range []string{
+		`SELECT 1 LIMIT length(format(E'\x251000000000s', 'x'))`,
+		`SELECT format(E'%s', 'x')`,
+		"SELECT 'x'::char(10485760)",
+		"SELECT CAST('x' AS character(20000))",
+		"SELECT 'x'::bpchar(99999)",
+		"SELECT B'1'::bit(10485760)",
+	} {
+		if name, _, _ := AgentScope(q); name == "" {
+			t.Errorf("allowed %q", q)
+		}
+	}
+	for _, q := range []string{"SELECT 'x'::char(10)", "SELECT code::character(3) FROM t", "SELECT 'x'::varchar(10485760)",
+		"SELECT char_length(name) FROM t", "SELECT format('%s', 'x')"} {
+		if name, why, _ := AgentScope(q); name != "" {
+			t.Errorf("refused %q: %s", q, why)
+		}
+	}
+}
