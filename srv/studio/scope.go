@@ -70,6 +70,7 @@ func planScope(plan []byte) (name, why string, err error) { return (&planRules{}
 type planRules struct {
 	agent bool
 	deny  map[string]bool
+	funcs map[string]bool // the app's own functions (agent.go appFunctions): any name of one refused
 }
 
 func (p *planRules) scope(plan []byte) (name, why string, err error) {
@@ -143,6 +144,9 @@ func (p *planRules) walkRels(n map[string]any, depth int) (string, string, error
 		if why := sqlsplit.AgentCall(fn); p.agent && why != "" {
 			return sch + "." + fn, why, nil
 		}
+		if p.funcs[sqlsplit.Ident63(strings.ToLower(fn))] {
+			return sch + "." + fn, funcWhy, nil
+		}
 	}
 	if v, ok := n["Plans"]; ok {
 		kids, ok := v.([]any)
@@ -201,6 +205,9 @@ func (p *planRules) exprScope(v any, depth int) (string, string) {
 		}
 		if name, why, _ := scope(x); name != "" {
 			return name, why
+		}
+		if name, _ := appFunc(p.funcs, x); name != "" {
+			return name, funcWhy
 		}
 	case []any:
 		for _, e := range x {

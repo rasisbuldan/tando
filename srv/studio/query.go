@@ -134,6 +134,10 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 				fail, failStmt = scopeErr(scopeMsg(name, denyWhy), st.CP+utf8.RuneCountInString(st.Text[:at])+1), i
 				break
 			}
+			if name, at := appFunc(x.funcs, st.Text); name != "" { // (a LIMIT's count is not in the plan)
+				fail, failStmt = scopeErr(scopeMsg(name, funcWhy), st.CP+utf8.RuneCountInString(st.Text[:at])+1), i
+				break
+			}
 			// the scope guard's plan half, in this transaction (after the batch's own SETs)
 			perr, err := x.planCheck(st.Text)
 			if err != nil {

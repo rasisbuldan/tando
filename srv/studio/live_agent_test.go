@@ -123,10 +123,10 @@ func TestLiveAgent(t *testing.T) {
 			t.Errorf("%q: %d %q, want %q: %s", q, st, got, w, body)
 		}
 	}
-	// documented gaps (SPEC 7.3: the app's own non-SQL functions): they run
-	for _, q := range []string{"SELECT nap_pl(0.01)", "SELECT * FROM read_keys()"} {
-		if _, got, body := run(s, q); got != "" {
-			t.Logf("gap now closed? %q: %s", q, body)
+	// review S3: the app's own functions (plpgsql, a set-returning SQL one the planner keeps) are refused
+	for _, q := range []string{"SELECT nap_pl(0.01)", "SELECT * FROM read_keys()", "SELECT 1 LIMIT length(read_keys()::text)"} {
+		if _, got, body := run(s, q); got != "scope" {
+			t.Errorf("app function %q: %s", q, body)
 		}
 	}
 	// a timeout

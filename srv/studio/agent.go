@@ -18,12 +18,17 @@ package studio
 //     their rewrite rules), recursively, on every request (a partition made mid-session is
 //     covered). A plan that names any of these relations is refused; a statement that names a
 //     denied view (or a view on one) is refused by name, as a view's plan names only its base
-//     tables. Not covered (documented): the app's own non-SQL functions that read a denied
-//     table, and tables copied from one. It narrows what a well-meaning agent reads; it is not
-//     a boundary.
-//  3. in the plan: Foreign Scan, LockRows and ModifyTable nodes, and the names of
-//     sqlsplit.AgentName (pg_sleep*, pg_advisory*, SQL-text functions) in every expression;
-//     in the text: the same names, and only SELECT / WITH / VALUES / TABLE / EXPLAIN.
+//     tables. Not covered (documented): tables copied from a denied one, a denied relation's
+//     column names (a cast to its row type, an error's hint). It narrows what a well-meaning
+//     agent reads; it is not a boundary.
+//  3. the app's own functions (any language; appFunctions): a call of one is refused, in the
+//     text and the plan, as what runs inside it is seen by neither.
+//  4. in the plan: Foreign Scan, Custom Scan, LockRows and ModifyTable nodes, and the names of
+//     sqlsplit.AgentName / AgentCall (pg_sleep*, pg_advisory*, SQL-text functions, value
+//     amplifiers) in every expression; in the text: the same names, and only a SELECT / WITH /
+//     VALUES / TABLE or an EXPLAIN of one, no INTO. Not covered: operators, casts and types the
+//     app defined (a plan shows an operator by its symbol), and a value built by aggregation
+//     (string_agg over a large series): the host's strict overcommit is the control for memory.
 //
 // Tighter caps: one statement of at most 16 KB, 50 rows by default and 200 at most, 16,000
 // bytes a cell (4,000 characters), 1 MB a response, 20 notices, 10 queries a minute, no table
@@ -144,6 +149,15 @@ SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_cat
 FROM d JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.oid
   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
 ORDER BY 1, 2 LIMIT 10001`
+	// funcSQL: the app's own functions, procedures and aggregates (every schema but the system
+	// ones; not an extension's member: an allowed extension's functions are allowed with it, and
+	// one an app detached from its extension is the app's again), by lowercased name
+	funcSQL = `SELECT DISTINCT pg_catalog.lower(p.proname::pg_catalog.text) FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+WHERE n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'pg_catalog' AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'information_schema'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+    AND d.objid OPERATOR(pg_catalog.=) p.oid AND d.deptype OPERATOR(pg_catalog.=) 'e'::pg_catalog.char)
+ORDER BY 1 LIMIT 20001`
 )
 
 // extState: the database's extensions, and the first one agent mode does not allow ("" none)
@@ -244,6 +258,9 @@ func (x *txn) agentPrelude() error {
 			return err
 		}
 		ds, derr = x.expandDeny()
+		if derr == nil {
+			derr = x.appFunctions()
+		}
 		return nil
 	})
 	if err != nil {
@@ -254,7 +271,7 @@ func (x *txn) agentPrelude() error {
 			", which agents may not use while it is installed: a person checks who installed it and what it can do, then adds it to db_extensions in mcp.conf"}
 	}
 	if derr != nil {
-		return &agentRefusal{code: "scope", msg: "the studio could not expand db_deny, so an agent's query is not run (" + cut(derr.Error(), 200) + ")"}
+		return &agentRefusal{code: "scope", msg: "the studio could not read db_deny or the app's functions, so an agent's query is not run (" + cut(derr.Error(), 200) + ")"}
 	}
 	x.deny = map[string]bool{}
 	x.denyViews = map[string]string{}
@@ -268,12 +285,54 @@ func (x *txn) agentPrelude() error {
 	return nil
 }
 
+// appFunctions: the app's own functions into x.funcs (review S3). Agent mode refuses a call of
+// any of them, in the text and in the plan: what a function does inside (a plpgsql body, an SQL
+// function the planner does not inline: VOLATILE set-returning, SECURITY DEFINER, with SET, ...)
+// is invisible to both halves. A function the planner inlines would show its body in the plan,
+// but the text check cannot tell which: all are refused.
+func (x *txn) appFunctions() error {
+	rows, err := x.query(1, funcSQL)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 20000 {
+		return errors.New("the app has more than 20,000 functions")
+	}
+	x.funcs = make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r[0] == nil {
+			return errors.New("unexpected catalog answer")
+		}
+		x.funcs[sqlsplit.Ident63(str(r[0]))] = true
+	}
+	return nil
+}
+
+// appFunc: the first of the app's functions stmt names (any identifier of that name: a call,
+// or attribute notation t.f, which calls f(t)) and its byte offset; "" when none
+func appFunc(funcs map[string]bool, stmt string) (string, int) {
+	if len(funcs) == 0 {
+		return "", 0
+	}
+	name, at := "", 0
+	sqlsplit.NameAt(stmt, func(w string, i int) bool {
+		if funcs[w] {
+			name, at = w, i
+			return false
+		}
+		return true
+	})
+	return name, at
+}
+
+const funcWhy = "a function of the app's own (what it runs inside cannot be checked; refused for agents)"
+
 // rules: the plan walker's rules for this transaction
 func (x *txn) rules() *planRules {
 	if x.s.cfg.Agent == nil {
 		return &planRules{}
 	}
-	return &planRules{agent: true, deny: x.deny}
+	return &planRules{agent: true, deny: x.deny, funcs: x.funcs}
 }
 
 // deniedView: the first denied view (or view on a denied relation) stmt names, and its byte

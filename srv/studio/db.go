@@ -91,6 +91,7 @@ type txn struct {
 	// by lowercased name
 	deny      map[string]bool
 	denyViews map[string]string
+	funcs     map[string]bool // the app's own functions, lowercased (agent.go appFunctions)
 }
 
 // ro runs fn inside the studio's read-only transaction on the one connection:

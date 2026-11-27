@@ -79,8 +79,9 @@ type agentFake struct {
 	extErr  bool
 	deny    [][3]string // schema, name, kind
 	denyErr bool
-	plan    string // the EXPLAIN answer (default: a Result)
-	block   bool   // the user's statement runs until cancelled
+	plan    string   // the EXPLAIN answer (default: a Result)
+	funcs   []string // the app\'s own functions
+	block   bool     // the user's statement runs until cancelled
 }
 
 func (a *agentFake) db() *fakeDB {
@@ -88,6 +89,12 @@ func (a *agentFake) db() *fakeDB {
 		switch {
 		case sql == pinSQL:
 			return step{cols: []string{"p", "s"}, rows: [][]*string{{sp(`"$user", public`), sp("pg_catalog, pg_temp")}}}
+		case sql == funcSQL:
+			st := step{cols: []string{"proname"}, res: pgwire.Result{Tag: "SELECT"}}
+			for _, fn := range a.funcs {
+				st.rows = append(st.rows, []*string{sp(fn)})
+			}
+			return st
 		case sql == unpinSQL:
 			return step{cols: []string{"s"}, rows: [][]*string{{sp(`"$user", public`)}}}
 		case sql == extSQL:
@@ -175,7 +182,7 @@ func TestAgentSequence(t *testing.T) {
 	if code != 200 || r.Error != nil {
 		t.Fatalf("%d %s", code, body)
 	}
-	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + pinSQL, "exec " + extSQL, "exec " + denySQL, "exec " + unpinSQL,
+	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + pinSQL, "exec " + extSQL, "exec " + denySQL, "exec " + funcSQL, "exec " + unpinSQL,
 		"exec SELECT 1", "simple ROLLBACK", "simple DISCARD ALL"}
 	if got := f.Calls(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -324,7 +331,7 @@ func TestAgentCapsAndCodes(t *testing.T) {
 		}
 	}
 	for _, c := range f.Calls() {
-		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL && c != "exec "+pinSQL && c != "exec "+unpinSQL {
+		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL && c != "exec "+pinSQL && c != "exec "+unpinSQL && c != "exec "+funcSQL {
 			t.Errorf("a refused statement reached the server: %s", c)
 		}
 	}
@@ -483,5 +490,31 @@ func TestGuardSQLQualified(t *testing.T) {
 	}
 	if got := pgArray([]string{"public.sessions", "null"}); got != `{"public.sessions","null"}` {
 		t.Errorf("pgArray: %s", got)
+	}
+}
+
+// Review S3: a call of the app's own function is refused, in the text (a call, attribute
+// notation, a LIMIT the plan does not print) and in the plan (a view's, a Function Scan)
+func TestAgentAppFunctions(t *testing.T) {
+	for _, c := range []struct{ sql, plan string }{
+		{"SELECT * FROM recent_tokens()", ""},
+		{`SELECT * FROM public."Recent_Tokens"()`, ""},
+		{"SELECT i.recent_tokens FROM items i", ""},
+		{"SELECT 1 LIMIT naps()::int", ""},
+		{"SELECT * FROM v_with_fn", plan(`{"Node Type": "Seq Scan", "Relation Name": "items", "Schema": "public", "Alias": "items", "Output": ["naps()"]}`)},
+		{"SELECT * FROM v_srf", plan(`{"Node Type": "Function Scan", "Function Name": "recent_tokens", "Schema": "public", "Alias": "r", "Output": ["r.r"]}`)},
+	} {
+		a := &agentFake{exts: []string{"plpgsql"}, funcs: []string{"recent_tokens", "naps"}, plan: c.plan}
+		f := a.db()
+		s := newAgent(t, f, &Policy{}, 30*time.Second)
+		code, r, body := agentQuery(t, s, map[string]any{"sql": c.sql})
+		if code != 200 || r.Error == nil || r.Error.Code != "scope" || userRan(f, c.sql) {
+			t.Errorf("%q: %d %s", c.sql, code, body)
+		}
+	}
+	a := &agentFake{exts: []string{"plpgsql"}, funcs: []string{"recent_tokens"}}
+	s := newAgent(t, a.db(), &Policy{}, 30*time.Second)
+	if code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT lower(name), count(*) FROM items GROUP BY 1"}); code != 200 || r.Error != nil {
+		t.Errorf("built-ins: %d %s", code, body)
 	}
 }

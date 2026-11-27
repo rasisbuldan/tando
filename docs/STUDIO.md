@@ -77,9 +77,11 @@ materialised views built on them, and a plan or statement naming one is refused 
 plan with Foreign Scan, LockRows or ModifyTable is refused; `pg_sleep*` and `pg_advisory*`
 are refused. Caps: one statement of 16 KB, 50 rows by default and 200 at most, 4,000-character
 cells, 10 queries a minute, no table browsing, its own app only. `GET /api/policy` lists the
-extensions (allowed or not) and the expanded `db_deny`. Not covered: the app's own plpgsql and
-other non-SQL functions (they run whatever they do inside), tables copied from a denied one.
-`db_deny` narrows what a well-meaning agent reads; it is not a boundary. srv/studio/agent.go.
+extensions (allowed or not) and the expanded `db_deny`. A call of any function the app defined (outside the system schemas and the allowed
+extensions) is refused, in the text and in the plan: what runs inside it cannot be checked. Not
+covered: operators, casts and types the app defined, tables copied from a denied one, a denied
+table's column names (a cast to its row type). `db_deny` narrows what a well-meaning agent
+reads; it is not a boundary. srv/studio/agent.go.
 
 ## Compatibility
 
