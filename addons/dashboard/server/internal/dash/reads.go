@@ -45,6 +45,8 @@ type flight struct {
 	res    entry
 	refs   int
 	cancel context.CancelFunc
+	ctx    context.Context // the run's own context: done means the flight is dying (do not join it)
+	keep   bool            // a detached waiter joined: the run goes on into the cache when waiters leave
 }
 
 // cache: bounded map with single flight. A run is shared by every request that wants the same
@@ -66,15 +68,25 @@ func newCache(max int, keepErr bool) *cache {
 // get: a fresh entry (cached=true), or the result of a run shared with other waiters
 func (c *cache) get(ctx, base context.Context, key string, ttl, timeout time.Duration, now func() time.Time,
 	fetch func(context.Context) (json.RawMessage, error)) (e entry, cached bool, err error) {
+	return c.getD(false, ctx, base, key, ttl, timeout, now, fetch)
+}
+
+// getD: get; detach: the run is not cancelled when its waiters leave (it ends within timeout and
+// lands in the cache, so the next request finds it)
+func (c *cache) getD(detach bool, ctx, base context.Context, key string, ttl, timeout time.Duration, now func() time.Time,
+	fetch func(context.Context) (json.RawMessage, error)) (e entry, cached bool, err error) {
 	c.mu.Lock()
 	if e := c.m[key]; e != nil && now().Sub(e.at) < ttl {
 		c.mu.Unlock()
 		return *e, true, e.err
 	}
 	f := c.fl[key]
+	if f != nil && f.ctx.Err() != nil { // a flight being cancelled: its result is "cancelled"; start our own
+		f = nil
+	}
 	if f == nil {
 		rctx, cancel := context.WithTimeout(base, timeout)
-		f = &flight{done: make(chan struct{}), cancel: cancel}
+		f = &flight{done: make(chan struct{}), cancel: cancel, ctx: rctx}
 		c.fl[key] = f
 		c.runs++
 		go func() {
@@ -82,17 +94,24 @@ func (c *cache) get(ctx, base context.Context, key string, ttl, timeout time.Dur
 			d, err := safeFetch(rctx, c.logw, fetch)
 			res := entry{data: d, err: err, at: now()}
 			c.mu.Lock()
+			// a run killed because its waiters left is no result (its CLIError says "cancelled",
+			// which does not unwrap to context.Canceled: ask the run's own context)
 			if err == nil || c.keepErr && !errors.Is(err, context.Canceled) {
 				c.m[key] = &res
 				c.evictLocked()
 			}
-			delete(c.fl, key)
+			if c.fl[key] == f {
+				delete(c.fl, key)
+			}
 			f.res = res
 			close(f.done)
 			c.mu.Unlock()
 		}()
 	}
 	f.refs++
+	if detach {
+		f.keep = true
+	}
 	c.mu.Unlock()
 	select {
 	case <-f.done:
@@ -100,7 +119,7 @@ func (c *cache) get(ctx, base context.Context, key string, ttl, timeout time.Dur
 	case <-ctx.Done():
 		c.mu.Lock()
 		f.refs--
-		if f.refs == 0 {
+		if f.refs == 0 && !f.keep {
 			f.cancel()
 		}
 		c.mu.Unlock()
@@ -170,13 +189,13 @@ type snapOut struct {
 // fetchSnap: the snapshot of (host, app, range): the server's live line when it has one (live.go;
 // an app's own snapshot under it, cached), else the cached snapshot. visible: a page on screen
 // (visible=1: the web app always says; a follow starts only then).
-func (s *Server) fetchSnap(ctx context.Context, host, app, rng string, visible bool) (entry, bool, error) {
+func (s *Server) fetchSnap(ctx context.Context, host, app, rng string, visible, detach bool) (entry, bool, error) {
 	key := host + "\x00" + app + "\x00" + rng
 	live, at, ok := s.liveFrame(host, visible)
 	if ok && app == "" && rng == "" {
 		return entry{data: live, at: at}, true, nil
 	}
-	e, cached, err := s.snaps.get(ctx, s.base, key, s.cfg.CacheTTL, s.cfg.ReadTimeout, s.cfg.Now, s.jsonRun(host, argvSnapshot(host, app, rng)))
+	e, cached, err := s.snaps.getD(detach, ctx, s.base, key, s.cfg.CacheTTL, s.cfg.ReadTimeout, s.cfg.Now, s.jsonRun(host, argvSnapshot(host, app, rng)))
 	if err == nil && ok {
 		e.data, e.at = liveOver(e.data, live, app), at
 	}
@@ -201,7 +220,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 404, "no_host", "no host named "+host+" (tando host ls)")
 		return
 	}
-	e, cached, err := s.fetchSnap(r.Context(), host, app, rng, r.URL.Query().Get("visible") == "1")
+	e, cached, err := s.fetchSnap(r.Context(), host, app, rng, r.URL.Query().Get("visible") == "1", false)
 	poll := s.pollHint(r)
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -234,9 +253,17 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e, cached, err := s.fetchSnap(r.Context(), h, "", "", r.URL.Query().Get("visible") == "1")
+			// each host has its own budget, below the CLI's per-host watchdog and the page's
+			// timeout; a host over it is "slow" and its run goes on into the cache
+			hctx, hcancel := context.WithTimeout(r.Context(), s.cfg.OverviewHostTimeout)
+			defer hcancel()
+			e, cached, err := s.fetchSnap(hctx, h, "", "", r.URL.Query().Get("visible") == "1", true)
 			if err != nil {
-				out[i] = hostOut{Host: h, Error: cliErr(err)}
+				ae := cliErr(err)
+				if hctx.Err() != nil && r.Context().Err() == nil && !errors.Is(err, errBadOutput) && ae.Code == "timeout" {
+					ae = &apiError{Status: 504, Code: "slow", Msg: "this server is slow to answer; showing the last result when there is one"}
+				}
+				out[i] = hostOut{Host: h, Error: ae}
 				return
 			}
 			out[i] = hostOut{Host: h, OK: true, FetchedAt: e.at.UTC().Format(time.RFC3339), Cached: cached, Data: e.data}

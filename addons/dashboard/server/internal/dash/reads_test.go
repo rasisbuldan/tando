@@ -280,3 +280,44 @@ func TestCacheBounded(t *testing.T) {
 		t.Fatalf("%d entries", n)
 	}
 }
+
+// G1: a host slower than the overview budget is "slow" and the others answer; its run is not
+// killed with the request, so the next request finds its result in the cache
+func TestOverviewSlowHostKeepsRunning(t *testing.T) {
+	var runs atomic.Int32
+	r := FuncRunner(func(ctx context.Context, q Req) (Result, error) {
+		if q.Host == "b" {
+			runs.Add(1)
+			select {
+			case <-time.After(600 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			}
+		}
+		return Result{Stdout: []byte(`{"host":"` + q.Host + `"}`)}, nil
+	})
+	e := newEnv(t, r, func(c *Config) { c.OverviewHostTimeout = 200 * time.Millisecond })
+	for _, h := range []string{"c"} {
+		os.Remove(filepath.Join(e.dir, "hosts", h))
+	}
+	e.login()
+	_, m := e.get("/api/overview")
+	got := map[string]map[string]any{}
+	for _, h := range m["hosts"].([]any) {
+		hm := h.(map[string]any)
+		got[hm["host"].(string)] = hm
+	}
+	if got["a"] == nil || got["a"]["ok"] != true || got["b"] == nil || errCode(got["b"]) != "slow" {
+		t.Fatalf("overview: %v", got)
+	}
+	time.Sleep(700 * time.Millisecond)
+	_, m = e.get("/api/overview")
+	for _, h := range m["hosts"].([]any) {
+		if hm := h.(map[string]any); hm["host"] == "b" && (hm["ok"] != true || hm["cached"] != true) {
+			t.Fatalf("b after its run finished: %v", hm)
+		}
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("b ran %d times", runs.Load())
+	}
+}
