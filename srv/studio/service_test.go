@@ -60,7 +60,7 @@ func (g *svcRig) spawn(h *Helper) error {
 	g.mu.Unlock()
 	s, err := New(context.Background(), Config{App: h.App, Host: h.Host, Admin: h.Admin, Role: Role(h.App),
 		Database: Role(h.App), Password: "pw-" + h.App, Port: h.Port, Idle: time.Hour, StmtLimit: 30 * time.Second,
-		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }})
+		Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }, Agent: h.Agent})
 	if err != nil {
 		return err
 	}
@@ -476,5 +476,53 @@ func TestServiceRevokeDuringSpawn(t *testing.T) {
 	case <-h.Done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the helper of a revoked session keeps running")
+	}
+}
+
+// Agent mode is chosen at the front's POST /api/session: its helpers run with the policy, it
+// reads its own app only; a session without it is the dashboard's, and a bad policy is refused.
+func TestServiceAgentSession(t *testing.T) {
+	g := newSvc(t, map[string]bool{"shop": true, "other": true})
+	g.dbs["shop"].script = (&agentFake{exts: []string{"dblink"}}).db().script
+	sess := func(body string) (int, string) {
+		code, _ := g.v.Mint("admin", "shop", sport, "prod")
+		w := g.req("admin", "POST", "/api/session", strings.Replace(body, "CODE", code, 1), "", nil)
+		var r struct{ Token, Mode string }
+		json.Unmarshal(w.Body.Bytes(), &r)
+		if w.Code == 200 && r.Mode != "agent" && strings.Contains(body, "agent") {
+			t.Fatalf("no mode in %s", w.Body)
+		}
+		return w.Code, r.Token
+	}
+	for _, b := range []string{`{"code":"CODE","mode":"rw"}`, `{"code":"CODE","db_deny":["public.sessions"]}`,
+		`{"code":"CODE","mode":"agent","db_extensions":["Bad Name"]}`, `{"code":"CODE","mode":"agent","db_deny":["a;b"]}`,
+		`{"code":"CODE","mode":"agent","extra":1}`} {
+		if c, _ := sess(b); c != 400 {
+			t.Errorf("%s: %d", b, c)
+		}
+	}
+	c, tok := sess(`{"code":"CODE","mode":"agent","db_deny":["public.sessions"]}`)
+	if c != 200 {
+		t.Fatal(c)
+	}
+	// dblink is installed in shop: the agent's query is refused before anything runs
+	b, _ := json.Marshal(map[string]any{"id": "q1", "sql": "SELECT 1"})
+	w := g.req("admin", "POST", "/api/query", string(b), tok, nil)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), `"extension_not_allowed"`) || !strings.Contains(w.Body.String(), `"dblink"`) {
+		t.Fatalf("agent query: %d %s", w.Code, w.Body)
+	}
+	if w := g.req("admin", "POST", "/api/a/other/query", string(b), tok, nil); w.Code != 403 {
+		t.Fatalf("another app: %d %s", w.Code, w.Body)
+	}
+	if w := g.req("admin", "GET", "/api/policy", "", tok, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"allowed":false`) {
+		t.Fatalf("policy: %d %s", w.Code, w.Body)
+	}
+	// the dashboard's session on the same app: unchanged (no extension gate)
+	_, dtok := sess(`{"code":"CODE"}`)
+	if q, c := svcQuery(g, dtok, "/api/query", "SELECT 1"); c != 200 || q.Error != nil {
+		t.Fatalf("dashboard query: %d %+v", c, q.Error)
+	}
+	if q, c := svcQuery(g, dtok, "/api/a/other/query", "SELECT 1"); c != 200 || q.Error != nil {
+		t.Fatalf("dashboard other app: %d %+v", c, q.Error)
 	}
 }
