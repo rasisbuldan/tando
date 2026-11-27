@@ -70,6 +70,27 @@ func TestAudit(t *testing.T) {
 	if _, from := h.l.Origin(); from != "192.168.215.1" {
 		t.Fatal("without sudo:", from)
 	}
+	// mcp: the same, and nothing else free-form
+	h.write("proc/100/environ", "SSH_CONNECTION=192.168.215.1 50000 10.0.0.2 22\x00TANDO_FROM=mcp\x00")
+	env = map[string]string{"SUDO_USER": "vmadmin"}
+	if who, from := h.l.Origin(); who != "vmadmin" || from != "mcp" {
+		t.Fatal("mcp:", who, from)
+	}
+	for _, v := range []string{"mcp2", "MCP", "", "x y", "unknown"} {
+		h.write("proc/100/environ", "SSH_CONNECTION=192.168.215.1 50000 10.0.0.2 22\x00TANDO_FROM="+v+"\x00")
+		if _, from := h.l.Origin(); from != "192.168.215.1" {
+			t.Fatal("TANDO_FROM="+v+":", from)
+		}
+	}
+	h.write("proc/100/environ", "SSH_CONNECTION=192.168.215.1 50000 10.0.0.2 22\x00TANDO_FROM=mcp\x00")
+	env = map[string]string{}
+	if _, from := h.l.Origin(); from != "192.168.215.1" {
+		t.Fatal("mcp without sudo:", from)
+	}
+	h.l.PPID, env = 1, map[string]string{"TANDO_AUDIT_WHO": "alice", "TANDO_AUDIT_FROM": "mcp"}
+	if who, from := h.l.Origin(); who != "alice" || from != "mcp" {
+		t.Fatal("activation mcp:", who, from)
+	}
 	h.l.PPID, env = 1, map[string]string{"TANDO_AUDIT_WHO": "alice", "TANDO_AUDIT_FROM": "dashboard"}
 	if who, from := h.l.Origin(); who != "alice" || from != "dashboard" {
 		t.Fatal("activation:", who, from)

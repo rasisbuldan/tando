@@ -1255,8 +1255,8 @@ watch_fetch() {
 follow_loop() {
   local render=$1 app=${2:-} fifo=$TMPD/live.fifo pid l pre frames=0 last s="sudo -n"
   [ -z "$app" ] || valid_app "$app" || die "bad app name"
-  # (from the dashboard: its audit lines say so, as agent_raw does)
-  [ "${TANDO_FROM:-}" = dashboard ] && [ -z "${DEPLOY_KEY:-}" ] && s="TANDO_FROM=dashboard sudo -n"
+  # (from the dashboard or tando mcp: its audit lines say so, as agent_raw does)
+  s="$(audit_from)sudo -n"
   rm -f "$fifo"
   if ! mkfifo -m 600 "$fifo" 2> /dev/null; then
     [ -n "${FOLLOW_RAW:-}" ] && exit 3
