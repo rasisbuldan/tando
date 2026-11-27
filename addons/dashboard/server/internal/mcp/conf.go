@@ -466,8 +466,20 @@ func ParseNarrow(hosts, apps string, ro bool) (Narrow, error) {
 }
 
 // HostOK: host has status in the file and passes --hosts
+// (with --apps: only the hosts of the apps it names, review S7)
 func (c *Conf) HostOK(nw Narrow, h string) bool {
-	return c != nil && c.Hosts[h] && (nw.Hosts == nil || nw.Hosts[h])
+	if c == nil || !c.Hosts[h] || nw.Hosts != nil && !nw.Hosts[h] {
+		return false
+	}
+	if nw.Apps != nil {
+		for k := range nw.Apps {
+			if strings.HasPrefix(k, h+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // AppOK: the app may be addressed at all (its host is in scope, and --apps names it when given)

@@ -289,3 +289,21 @@ func TestReviewS5S6Version(t *testing.T) {
 		t.Fatalf("stamps %q %q %q", s1, s2, s3)
 	}
 }
+
+// S7: --apps narrows the host-level tools: other servers are out of scope, fleet_status lists
+// only the named apps
+func TestReviewS7Apps(t *testing.T) {
+	e := newEnv(t, "host.web-1 = status\nhost.web-2 = status\napp.web-1/shop = logs\n")
+	nw, _ := ParseNarrow("", "web-1/shop", false)
+	e.s.o.Narrow = nw
+	if env, _, _ := e.call("doctor", map[string]any{"host": "web-2"}); errCode(env) != ecUnknownHost {
+		t.Fatalf("doctor web-2: %v", env)
+	}
+	env, raw, _ := e.call("fleet_status", map[string]any{"host": "web-1"})
+	if errCode(env) != "" || strings.Contains(string(raw), `"api"`) || !strings.Contains(string(raw), `"shop"`) {
+		t.Fatalf("%s", raw)
+	}
+	if got := e.s.listTools(); len(got) == 0 {
+		t.Fatal("no tools")
+	}
+}

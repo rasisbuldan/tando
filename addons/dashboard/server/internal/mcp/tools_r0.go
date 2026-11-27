@@ -330,8 +330,8 @@ func runFleet(c *Call) *Out {
 		}
 		for _, ap := range j.Get("apps").Arr() {
 			name := mkApp(ap.Get("app").Str(), &c.drops)
-			if name == "" {
-				continue
+			if name == "" || !c.conf.AppOK(c.s.o.Narrow, h, string(name)) {
+				continue // (--apps narrows the list too)
 			}
 			fh.AppsTotal++
 			fa := fleetApp{App: name, State: stateWord(ap.Get("state").Str(), &c.drops),
