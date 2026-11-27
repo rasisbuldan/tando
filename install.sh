@@ -26,6 +26,12 @@
 # replaces the dashboard add-on (~/.local/lib/tando-dash) when it is installed and differs.
 # uninstall.sh removes exactly what .manifest lists. Settings in ~/.config/tando are never touched.
 set -u
+# Everything is in main(), called on the last line: piped into bash (curl ... | bash), a script cut
+# off mid-download is a parse error that runs nothing, instead of running its first half (which
+# could move the old install aside and stop). The programs it starts get /dev/null as stdin, so none
+# of them can read the rest of the script from the pipe.
+main() {
+exec < /dev/null
 REPO=${TANDO_REPO:-rasisbuldan/tando}
 # where release assets are: <base>/v<version>/tando-<version>.tar.gz (tests point it at a file:// tree)
 BASE=${TANDO_RELEASE_URL:-https://github.com/$REPO/releases/download}
@@ -311,3 +317,5 @@ esac
 if [ "$comps" = 1 ] && [ -f "$dest/completions/_tando" ]; then
   say "zsh completion: add  fpath=($prefix/share/zsh/site-functions \$fpath)  before compinit"
 fi
+}
+main "$@"
