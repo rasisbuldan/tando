@@ -601,9 +601,11 @@ rs() { # rows... -> the client's schema warning for `rollback` (current = the fi
 }
 # shellcheck disable=SC2034  # (read in the check's eval)
 rel='rel\tc\tverified\t1\t1\nrel\tb\tverified\t0\t0\nrel\ta\tverified\t0\t0\n'
-check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d ran a release command"*"tando backup restore bk-d -a a"* ]]'
-check "U41c ... but not when the target is newer than the dropped one (it sits after b: target b is not older)" eval '[[ $(rs "${rel}migx\td\tbk-d\ta\n") != *"is newer than the code"* ]]'
-check "U41d ... and not without a migx row" eval '[[ $(rs "$rel") != *"is newer than the code"* ]]'
+check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d (a deploy that failed"*"tando backup restore bk-d -a a"* ]]'
+warns() { [[ $(rs "$1") == *"is newer than the code"* ]]; }
+check "U41c a dropped release made on the target itself (after = b, target b) warns; made on an older one (after = a) does not" eval 'warns "${rel}migx\td\tbk-d\tb\n" && ! warns "${rel}migx\td\tbk-d\ta\n"'
+check "U41d without a migx row there is no warning; a mig row of the current release is one" eval '! warns "$rel" && warns "${rel}mig\tc\tyes\tbk-c\n"'
+check "U41e the warning says a dropped release is no longer listed" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"a deploy that failed, so it is no longer listed"* && $(rs "${rel}mig\tc\tyes\tbk-c\n") != *"no longer listed"* ]]'
 
 # ---- B4 the pre-deploy backup failure offers --force / release_backup = off only with a release command (prerel is 0 or 1: test its value, not its emptiness)
 check "U42 run-activation's backup failure hint is conditional on prerel being 1" eval '
