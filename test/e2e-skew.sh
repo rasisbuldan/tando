@@ -315,5 +315,17 @@ check "K33 with /opt/tando/apps a symlink (rc=$rc/$rc2): v10's hashed file still
   eval '[ $rc = 0 ] && [ $rc2 = 0 ] && [ "$(code sv /assets/index-R10abcdef.js)" = 200 ] && ! grep -q "could not all be shared" "$E/svl11.log"'
 "$SSH" 'sudo rm /opt/tando/apps && sudo mv /opt/tando/apps.real /opt/tando/apps'
 
+# the same when the disk fills inside assets_link, after it replaced the same-name files (the spec
+# write fails: fault point assets.spec) and then the link cannot move either (link.mv, chained as next)
+live=$(body sv / | sed -n 's/.*<h1>sv \([0-9]*\)<.*/\1/p')
+"$SSH" 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server
+        printf "point=link.mv\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/next > /dev/null
+        printf "point=assets.spec\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/fault > /dev/null'
+sv_release 12; deploy sv "$SV" svfail2; rc=$?
+fired=$("$SSH" 'sudo cat /run/tando-test/fired 2> /dev/null' | sed -n 's/^point=//p')
+"$SSH" 'sudo rm -rf /run/tando-test /etc/tando-test-server'
+check "K35 a deploy whose assets_link fails after replacing files (rc=$rc, last fault fired: $fired) leaves the live release v$live's same-name file in the shared assets" \
+  eval '[ $rc != 0 ] && [ "$fired" = link.mv ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
+
 for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done

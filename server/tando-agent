@@ -2056,12 +2056,15 @@ static_ok() { # base curl-options...
 # SW_MOVED tells whether the link had moved (then the caller must go back: the new release may be
 # what runs); "" (no release left) stops the app.
 switch_to() {
-  SW_MOVED=0
+  SW_MOVED=0 SW_ASSETS=""
   if [[ -z $1 ]]; then
     systemctl stop "tando-$A"; rm -f "$D/current" "$D/live"; st current ""
     workers_follow
     return
   fi
+  # (SW_ASSETS: the attempt, not its success: assets_link can fail after it replaced same-name files
+  # (disk or inodes full at the spec write), and fail() must then put the live release's back)
+  SW_ASSETS=$1
   # (not all shared: its .spec goes, so Caddy mounts no prefix for it and the app answers them all,
   # never an older release's file at a path this one has)
   assets_link "$1" || { rm -f "$D/assetlog/$1.spec"
@@ -2349,7 +2352,7 @@ assets_link() {
   # every listed file is there: only then does Caddy serve the prefix
   local miss; miss=$(cd "$D/assets" && while IFS= read -r f; do [[ -f $f ]] || echo "$f"; done < "$L/$id" | head -1)
   [[ -z $miss ]] || { echo "tando-agent: asset $miss of release $id could not be linked" >&2; return 1; }
-  [[ -f $L/$id.spec ]] || { printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
+  [[ -f $L/$id.spec ]] || { fp assets.spec && printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
   ASSETS_DONE=$id
   return 0
 }
@@ -5309,7 +5312,7 @@ cmd_run_activation() {
     conf_copy LC C
     # (a failed switch_to linked this release's changed files into the shared assets before the link
     # moved: the live release's own files are put back, as revert does)
-    if [[ ${ASSETS_DONE:-} == "$id" && -n $prev && $prev != "$id" ]]; then
+    if [[ ${SW_ASSETS:-} == "$id" && -n $prev && $prev != "$id" ]]; then
       ASSETS_DONE=""; assets_link "$prev" || rm -f "$D/assetlog/$prev.spec"
     fi
     { fp fail.start_back && start_back "$prev" && { ((!CONF_PUT)) || conf_put; }; } ||
