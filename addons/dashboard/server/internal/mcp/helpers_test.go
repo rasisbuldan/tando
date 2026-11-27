@@ -45,7 +45,9 @@ type fakeCLI struct {
 	out   map[string][]byte
 	errs  map[string]string // argv -> stderr of a failing run
 	calls []string
+	argvs [][]string
 	ver   string
+	dyn   func(argv []string) ([]byte, bool) // answers before the table
 }
 
 func newFake(t testing.TB) *fakeCLI {
@@ -78,10 +80,16 @@ func (f *fakeCLI) Run(ctx context.Context, r tcli.Req) (tcli.Result, error) {
 	k := strings.Join(r.Argv, " ")
 	f.mu.Lock()
 	f.calls = append(f.calls, k)
+	f.argvs = append(f.argvs, append([]string(nil), r.Argv...))
 	out, ok := f.out[k]
 	e, bad := f.errs[k]
 	ver := f.ver
 	f.mu.Unlock()
+	if f.dyn != nil {
+		if b, ok := f.dyn(r.Argv); ok {
+			return tcli.Result{Stdout: b}, nil
+		}
+	}
 	if k == "--version" {
 		return tcli.Result{Stdout: []byte(ver)}, nil
 	}

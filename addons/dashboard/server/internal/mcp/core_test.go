@@ -64,10 +64,10 @@ func TestShapeFuzz(t *testing.T) {
 			known[f] = true
 		}
 	}
-	for _, c := range e.f.calls {
-		for _, tok := range strings.Fields(c) {
+	for _, argv := range e.f.argvs {
+		for _, tok := range argv {
 			if strings.HasPrefix(tok, "-") && !known[tok] {
-				t.Errorf("token %q in %q", tok, c)
+				t.Errorf("token %q in %q", tok, argv)
 			}
 		}
 	}
@@ -190,19 +190,19 @@ func TestBudgets(t *testing.T) {
 
 func TestSanitize(t *testing.T) {
 	for in, want := range map[string]string{
-		"plain\ttab\nline":            "plain\ttab\nline",
-		"\x1b[31mred\x1b[0m":          "red",
-		"\x1b]8;;http://x\x07link":    "link",
-		"a\x9b31mb":                   "ab",
-		"a\u009b31mb":                 "ab",
-		"bell\x07 nul\x00 del\x7f":    "bell nul del",
-		"c1\u0085x":                   "c1x",
-		"bidi\u202eevil\u202c":        "bidievil",
-		"iso\u2066x\u2069":            "isox",
-		"zero\u200bwidth\ufeff":       "zerowidth",
-		"bad\xffutf8":                 "bad\ufffdutf8",
-		"日本語 ok":                      "日本語 ok",
-		"\x1b(Bcharset":               "charset",
+		"plain\ttab\nline":         "plain\ttab\nline",
+		"\x1b[31mred\x1b[0m":       "red",
+		"\x1b]8;;http://x\x07link": "link",
+		"a\x9b31mb":                "ab",
+		"a\u009b31mb":              "ab",
+		"bell\x07 nul\x00 del\x7f": "bell nul del",
+		"c1\u0085x":                "c1x",
+		"bidi\u202eevil\u202c":     "bidievil",
+		"iso\u2066x\u2069":         "isox",
+		"zero\u200bwidth\ufeff":    "zerowidth",
+		"bad\xffutf8":              "bad\ufffdutf8",
+		"日本語 ok":                   "日本語 ok",
+		"\x1b(Bcharset":            "charset",
 	} {
 		if got := sanitize(in); got != want {
 			t.Errorf("sanitize(%q) = %q, want %q", in, got, want)
@@ -288,8 +288,15 @@ func startRPC(t *testing.T, conf string) *rpcClient {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	e.s.o.In, e.s.o.Out = inR, outW
-	go func() { _ = e.s.Serve(); outW.Close() }()
-	return &rpcClient{t: t, in: inW, out: bufio.NewReader(outR), s: e.s}
+	done := make(chan struct{})
+	go func() { _ = e.s.Serve(); outW.Close(); close(done) }()
+	c := &rpcClient{t: t, in: inW, out: bufio.NewReader(outR), s: e.s}
+	t.Cleanup(func() { // the server ends (and stops writing its audit log) before the temp dir goes
+		inW.Close()
+		go func() { _, _ = io.Copy(io.Discard, outR) }()
+		<-done
+	})
+	return c
 }
 
 func (c *rpcClient) send(raw string) {
