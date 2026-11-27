@@ -1,10 +1,10 @@
 {
  "ok": true,
  "host": "web-1",
- "app": "shop-feature-login-50c9",
+ "app": "shop",
  "preview": true,
  "as_of": "2026-11-24T04:05:00Z",
- "summary": "shop-feature-login-50c9 on web-1 is running, release 20261117-101010.",
+ "summary": "shop's preview on web-1 is running, release 20261117-101010.",
  "data": {
   "state": "running",
   "state_reason": "running",

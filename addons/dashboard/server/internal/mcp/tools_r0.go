@@ -1149,7 +1149,7 @@ func runEnvNames(c *Call) *Out {
 }
 
 type jobItem struct {
-	Name              Name      `json:"name,omitempty"`
+	UntrustedName     Untrusted `json:"untrusted_name,omitempty" cut:"64"` // (a name from the app's tando.conf: class 3, review S11)
 	UntrustedSchedule Untrusted `json:"untrusted_schedule,omitempty" cut:"100"`
 	State             Enum      `json:"state,omitempty"`
 	LastRun           Stamp     `json:"last_run,omitempty"`
@@ -1183,7 +1183,7 @@ func runJobs(c *Call) *Out {
 	}
 	failed := 0
 	for _, x := range j.Get("jobs").Arr() {
-		it := jobItem{Name: mkName(x.Get("name").Str(), dr), UntrustedSchedule: Untrusted(x.Get("schedule").Str()),
+		it := jobItem{UntrustedName: Untrusted(x.Get("name").Str()), UntrustedSchedule: Untrusted(x.Get("schedule").Str()),
 			State: mkEnum(x.Get("state").Str(), dr, enumJobState...), LastRun: mkStamp(x.Get("last_run").I64()),
 			LastResult: mkEnum(x.Get("result").Str(), dr, enumJobResult...), NextRun: mkStamp(x.Get("next_run").I64())}
 		if it.LastResult == "failed" {
@@ -1260,7 +1260,7 @@ func runBackups(c *Call) *Out {
 }
 
 type previewItem struct {
-	App     App     `json:"app,omitempty"`
+	UntrustedApp Untrusted `json:"untrusted_app,omitempty" cut:"40"` // (made from a branch name: class 3, review S11)
 	State   Enum    `json:"state,omitempty"`
 	Release Release `json:"release,omitempty"`
 	Link    Link    `json:"link,omitempty"`
@@ -1293,7 +1293,7 @@ func runPreviews(c *Call) *Out {
 	dr := &c.drops
 	d := &previewsData{Previews: []previewItem{}}
 	for _, x := range j.Get("previews").Arr() {
-		it := previewItem{App: mkApp(x.Get("name").Str(), dr), Release: mkRelease(x.Get("release").Str(), dr),
+		it := previewItem{UntrustedApp: Untrusted(x.Get("name").Str()), Release: mkRelease(x.Get("release").Str(), dr),
 			Link: mkLink(x.Get("link").Str(), dr), Expires: mkStamp(x.Get("expires").I64())}
 		it.State = "not_deployed"
 		if it.Release != "" {

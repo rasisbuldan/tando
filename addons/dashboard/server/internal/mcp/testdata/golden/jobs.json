@@ -8,7 +8,7 @@
   "zone": "Etc/UTC",
   "jobs": [
    {
-    "name": "nightly",
+    "untrusted_name": "nightly",
     "untrusted_schedule": "daily",
     "state": "on",
     "last_run": "2026-11-20T08:48:48Z",
@@ -16,7 +16,7 @@
     "next_run": "2026-11-21T08:48:48Z"
    },
    {
-    "name": "sync",
+    "untrusted_name": "sync",
     "untrusted_schedule": "*/15 * * * *",
     "state": "paused",
     "last_run": "2026-11-21T07:38:48Z",

@@ -55,7 +55,7 @@ func (d *Drops) drop() {
 
 var (
 	reRelease  = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}(-[0-9]{1,2})?$`)
-	reName     = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,47}$`)
+	reName     = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`) // 32 at most (review S11)
 	reDomain   = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:[0-9]{1,5})?$`)
 	reVersion  = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(\+[0-9A-Za-z.-]{1,40})?$`)
 	reZone     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]{0,31}(/[A-Za-z0-9_+-]{1,31}){0,2}$`)

@@ -472,6 +472,20 @@ func (c *Call) exec() *Envelope {
 		out = c.tool.Run(c)
 	}
 	env.Host, env.App, env.Preview = Host(c.host), App(c.app), c.preview
+	if c.preview { // the preview's name is made from a branch: never in class-1 text (review S11)
+		env.App = App(c.parent)
+		out.Summary = Const(strings.ReplaceAll(string(out.Summary), c.app, c.parent+"'s preview"))
+		var hs []Const
+		for _, h := range out.Hints {
+			if !strings.Contains(string(h), c.app) {
+				hs = append(hs, h)
+			}
+		}
+		out.Hints = hs
+		if out.Err != nil {
+			out.Err.Message = Const(strings.ReplaceAll(string(out.Err.Message), c.app, c.parent+"'s preview"))
+		}
+	}
 	if out.Err != nil {
 		env.OK = false
 		env.Error = out.Err
