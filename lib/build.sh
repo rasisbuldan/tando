@@ -893,7 +893,7 @@ native_fetch() {
   if [ -z "$got" ]; then
     rm -f "$tgz" "$tgz.sha512"
     d=$TMPD/pack.$RANDOM; rm -rf "$d"; mkdir -p "$d"
-    npm pack --ignore-scripts --silent --pack-destination "$d" -- "$name@$ver" > /dev/null 2> "$TMPD/npm" ||
+    npm pack --ignore-scripts --silent --pack-destination "$d" -- "$name@$ver" > /dev/null 2> "$TMPD/npm" 9>&- ||
       sfail "npm pack $name@$ver failed: $(strip < "$TMPD/npm" | grep . | tail -1)"
     set -- "$d"/*.tgz
     [ $# = 1 ] && [ -f "$1" ] || sfail "npm pack $name@$ver did not write one tarball"

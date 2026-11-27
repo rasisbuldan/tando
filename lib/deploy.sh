@@ -232,7 +232,9 @@ pg_open() { # N command
   if [ "$1" != 9 ]; then exec 9>&"$1"; eval "exec $1>&-"; fi
   PG_ON=1 PG_CMD=$2
   local c p
-  for c in ssh rsync git node; do
+  # (node, npm and the package managers: npm reads the project's .npmrc; pnpm, yarn and bun run
+  # its scripts; tando calls npm pack and, through $NODE_INSTALL, the installs)
+  for c in ssh rsync git node npm npx pnpm yarn bun corepack; do
     p=$(type -P "$c") || continue
     # lint: allow RL03 a local program's path, quoted with %q
     eval "$c() { $(printf '%q' "$p") \"\$@\" 9>&-; }"

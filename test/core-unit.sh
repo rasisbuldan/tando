@@ -629,16 +629,18 @@ done
 exit 0
 P
 chmod +x "$T/pg/bin/probe"
-for c in ssh rsync git node; do cp "$T/pg/bin/probe" "$T/pg/bin/$c"; done
-check "U19h ssh, rsync, git and node (also in a pipe, in \$( ), in a function with its own redirect) cannot write a line" eq "$(pgs deploy '
-  ssh x; rsync x | cat; v=$(git x); f() { node x; }; f > /dev/null; agent_raw() { ssh "$@" | cat; }; agent_raw y; pg_emit phase done')" "phase=done "
+for c in ssh rsync git node npm npx pnpm yarn bun corepack; do cp "$T/pg/bin/probe" "$T/pg/bin/$c"; done
+check "U19h ssh, rsync, git, node, npm and the package managers (also in a pipe, in \$( ), in a function with its own redirect) cannot write a line" eq "$(pgs deploy '
+  ssh x; rsync x | cat; v=$(git x); f() { node x; }; f > /dev/null; agent_raw() { ssh "$@" | cat; }; agent_raw y
+  npm pack x 2> /dev/null; npx x; pnpm x; yarn x; bun x; corepack x; pg_emit phase done')" "phase=done "
 check "U19i a build script writing to the descriptor's number (3, 9 or any other) cannot inject a line" eq "$(pgs deploy '
   C_build="$PGB; echo result=verified >&3; echo already_live=1 >&9; true" C_recipe=static
   run_build_cmd > /dev/null 2>&1 && run_build > /dev/null 2>&1 && pg_emit phase done')" "phase=done "
 check "U19j the dependency install, the build and the engine close it at their call sites" eval '
   grep -q "(cd \"\${NODE_INSTALL_DIR:-.}\" && \$NODE_INSTALL) > \"\$TMPD/build.log\" 2>&1 9>&-" "$ROOT/lib/deploy.sh" &&
   grep -q "/bin/sh -c \"\$C_build\" 9>&-" "$ROOT/lib/build.sh" &&
-  grep -q "\"\$ENGINE\" build .* \. 9>&-" "$ROOT/lib/build.sh" && grep -q "\"\$ENGINE\" save .* 9>&- |" "$ROOT/lib/build.sh"'
+  grep -q "\"\$ENGINE\" build .* \. 9>&-" "$ROOT/lib/build.sh" && grep -q "\"\$ENGINE\" save .* 9>&- |" "$ROOT/lib/build.sh" &&
+  grep -q "npm pack .* 2> \"\$TMPD/npm\" 9>&-" "$ROOT/lib/build.sh"'
 # SIGPIPE: the reader has gone (tando mcp exited); the command goes on, with SIGPIPE's default
 # kept for its children
 pgp() {
