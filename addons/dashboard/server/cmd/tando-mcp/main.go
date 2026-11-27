@@ -1,0 +1,116 @@
+// tando-mcp: the MCP server of tando (add-on: tando addon install mcp). An MCP client runs it as
+// `tando mcp` ({"command": "tando", "args": ["mcp"]}); stdio JSON-RPC, tools only, every tool a
+// tando CLI command from a fixed argv shape table, under the grants of ~/.config/tando/mcp.conf.
+//
+//	tando-mcp [--tando PATH] [--hosts a,b] [--apps host/app,...] [--read-only]   serve on stdio
+//	tando-mcp check | init [--force] | grant <host>[/<app>] <grant>[,...] | audit [-n N]
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"tando-dash/internal/mcp"
+	"tando-dash/internal/tcli"
+)
+
+var version = "dev" // -ldflags "-X main.version=..." (the tando client's version)
+
+func main() { os.Exit(run()) }
+
+func run() int {
+	fs := flag.NewFlagSet("tando-mcp", flag.ContinueOnError)
+	tandoFlag := fs.String("tando", "", "the tando CLI to run (default: as the menu bar finds it)")
+	hosts := fs.String("hosts", "", "only these servers (they only narrow mcp.conf)")
+	apps := fs.String("apps", "", "only these host/app pairs")
+	ro := fs.Bool("read-only", false, "no write tool")
+	showVer := fs.Bool("version", false, "print the version")
+	args := os.Args[1:]
+	sub := ""
+	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
+		sub, args = args[0], args[1:]
+	}
+	force := fs.Bool("force", false, "init: write mcp.conf again")
+	n := fs.Int("n", 20, "audit: lines")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *showVer {
+		fmt.Println("tando-mcp " + version)
+		return 0
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tando-mcp: no home directory")
+		return 1
+	}
+	// the policy is always under the user's default config directory; TANDO_CONFIG_DIR selects
+	// hosts and keys only (spec section 4)
+	policy := filepath.Join(home, ".config", "tando")
+	cfg := os.Getenv("TANDO_CONFIG_DIR")
+	if cfg == "" {
+		cfg = policy
+	}
+	tando := tcli.FindTando(*tandoFlag, cfg)
+	if tando != "" {
+		if a, err := filepath.Abs(tando); err == nil {
+			tando = a
+		}
+	}
+	runner := &tcli.ExecRunner{Path: func() string { return tando }, MaxOut: 16 << 20,
+		Lim: tcli.NewLimiter(12, 3, 48), Allow: mcp.AllowArgv,
+		Environ: func() []string { return mcp.ChildEnv(os.Environ(), "TANDO_COLOR=never") }}
+	adm := &mcp.Admin{PolicyDir: policy, CfgDir: cfg, Run: runner, Out: os.Stdout, In: os.Stdin}
+	switch sub {
+	case "":
+	case "check":
+		return adm.Check()
+	case "init":
+		return adm.Init(*force)
+	case "audit":
+		if *n < 1 || *n > 10000 {
+			fmt.Fprintln(os.Stderr, "tando-mcp audit: -n is 1 to 10000")
+			return 2
+		}
+		return adm.AuditTail(*n)
+	case "grant":
+		rest := fs.Args()
+		if len(rest) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: tando mcp grant <host> status | <host>/<app> <grant>[,<grant>...]")
+			return 2
+		}
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tando mcp grant: needs a terminal (a person grants, not a program)")
+			return 1
+		}
+		defer tty.Close()
+		adm.In, adm.Out = tty, tty
+		return adm.Grant(rest[0], rest[1])
+	default:
+		fmt.Fprintln(os.Stderr, "tando-mcp: unknown subcommand "+strconv.Quote(sub)+" (check, init, grant, audit; none: serve)")
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "tando-mcp: unexpected argument "+fs.Arg(0))
+		return 2
+	}
+	nw, err := mcp.ParseNarrow(*hosts, *apps, *ro)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tando-mcp: "+err.Error())
+		return 2
+	}
+	if tando == "" {
+		fmt.Fprintln(os.Stderr, "tando-mcp: tando not found (every call answers version_skew)")
+	}
+	s := mcp.New(mcp.Options{Version: version, Tando: tando, Runner: runner, PolicyDir: policy, Narrow: nw,
+		In: os.Stdin, Out: os.Stdout, Log: os.Stderr})
+	if err := s.Serve(); err != nil {
+		fmt.Fprintln(os.Stderr, "tando-mcp: "+err.Error())
+		return 1
+	}
+	return 0
+}

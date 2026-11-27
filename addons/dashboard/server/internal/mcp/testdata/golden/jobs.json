@@ -1,0 +1,31 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1 has 2 jobs; 1 failed on their last run.",
+ "data": {
+  "zone": "Etc/UTC",
+  "jobs": [
+   {
+    "name": "nightly",
+    "untrusted_schedule": "daily",
+    "state": "on",
+    "last_run": "2026-11-20T08:48:48Z",
+    "last_result": "success",
+    "next_run": "2026-11-21T08:48:48Z"
+   },
+   {
+    "name": "sync",
+    "untrusted_schedule": "*/15 * * * *",
+    "state": "paused",
+    "last_run": "2026-11-21T07:38:48Z",
+    "last_result": "failed"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando jobs ls"
+}

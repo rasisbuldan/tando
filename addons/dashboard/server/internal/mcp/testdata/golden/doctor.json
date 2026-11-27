@@ -1,0 +1,26 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "doctor on web-1: 1 failed, 1 warnings.",
+ "data": {
+  "failed": 1,
+  "warnings": 1,
+  "checks": [
+   {
+    "untrusted_name": "disk",
+    "state": "warn",
+    "untrusted_detail": "81% used on /: tando host status web-1 lists what to clean"
+   },
+   {
+    "untrusted_name": "caddy",
+    "state": "fail",
+    "untrusted_detail": "not running: sudo systemctl start caddy"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando doctor"
+}

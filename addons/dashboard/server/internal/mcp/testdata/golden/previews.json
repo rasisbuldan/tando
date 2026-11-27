@@ -1,0 +1,28 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1 has 2 previews.",
+ "data": {
+  "previews": [
+   {
+    "app": "shop-feature-login-50c9",
+    "state": "deployed",
+    "release": "20261117-111111",
+    "link": "https://shop-feature-login-50c9.example.com/",
+    "expires": "2026-11-28T21:06:40Z"
+   },
+   {
+    "app": "shop-fix-b-1a2b",
+    "state": "not_deployed",
+    "link": "https://shop-fix-b-1a2b.example.com/",
+    "expires": "2026-11-28T21:06:40Z"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": false,
+ "source": "tando preview ls"
+}

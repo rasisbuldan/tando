@@ -1,0 +1,54 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "1 alerts firing and 1 pending on web-1.",
+ "data": {
+  "firing": [
+   {
+    "app": "api",
+    "check": "down",
+    "state": "firing",
+    "since": "2026-11-21T07:33:49Z",
+    "untrusted_detail": "exited"
+   }
+  ],
+  "pending": [
+   {
+    "app": "host",
+    "check": "disk",
+    "state": "pending",
+    "since": "2026-11-21T07:46:49Z",
+    "untrusted_detail": "85% used"
+   }
+  ],
+  "notifiers_failing": [],
+  "recent": [
+   {
+    "at": "2026-11-21T07:33:49Z",
+    "event": "fire",
+    "app": "api",
+    "check": "down",
+    "untrusted_detail": "exited"
+   },
+   {
+    "at": "2026-11-21T06:25:29Z",
+    "event": "resolve",
+    "app": "shop",
+    "check": "http",
+    "untrusted_detail": "back to normal"
+   },
+   {
+    "at": "2026-11-21T06:08:49Z",
+    "event": "fire",
+    "app": "shop",
+    "check": "http",
+    "untrusted_detail": "5xx at 12%"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando alerts"
+}
