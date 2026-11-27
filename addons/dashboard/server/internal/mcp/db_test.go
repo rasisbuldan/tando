@@ -226,3 +226,24 @@ func TestDBSchema(t *testing.T) {
 		t.Fatal(errs)
 	}
 }
+
+// grant db and check print the studio's policy: the extensions, hardened, db_deny as expanded
+func TestDBPolicyAdmin(t *testing.T) {
+	e, fs := newDBEnv(t, dbConf)
+	fs.reply = func(path string, _ map[string]any) (int, string, map[string]string) {
+		return 200, `{"extensions":[{"name":"plpgsql","allowed":true},{"name":"dblink","allowed":false}],"hardened":false,` +
+			`"deny":[{"schema":"public","name":"sessions","kind":"table"},{"schema":"public","name":"sessions_2026","kind":"partition"}]}`, nil
+	}
+	var out strings.Builder
+	adm := &Admin{PolicyDir: e.dir, Run: e.f, Out: &out, Tando: e.s.o.Tando}
+	adm.Check()
+	s := out.String()
+	for _, want := range []string{"extensions agents may use: plpgsql", "dblink", "not hardened", "public.sessions_2026 (partition)"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("check lacks %q:\n%s", want, s)
+		}
+	}
+	if fs.sessions[0]["mode"] != "agent" || !contains(fs.paths, "/api/policy") {
+		t.Fatalf("%v %v", fs.sessions, fs.paths)
+	}
+}

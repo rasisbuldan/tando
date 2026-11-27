@@ -74,7 +74,7 @@ func run() int {
 	runner := &tcli.ExecRunner{Path: func() string { return tando }, MaxOut: 16 << 20,
 		Lim: tcli.NewLimiter(12, 3, 48), Allow: mcp.AllowArgv,
 		Environ: func() []string { return mcp.ChildEnv(os.Environ(), "TANDO_COLOR=never") }}
-	adm := &mcp.Admin{PolicyDir: policy, CfgDir: cfg, Run: runner, Out: os.Stdout, In: os.Stdin}
+	adm := &mcp.Admin{PolicyDir: policy, CfgDir: cfg, Run: runner, Out: os.Stdout, In: os.Stdin, Tando: tando}
 	switch sub {
 	case "":
 	case "check":

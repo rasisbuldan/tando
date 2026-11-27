@@ -31,6 +31,62 @@ type Admin struct {
 	Out       io.Writer
 	In        io.Reader // the terminal (grant)
 	Now       func() time.Time
+	Tando     string // the CLI (the studio forward of grant db and check)
+}
+
+// dbPolicy: GET /api/policy of the app's studio in agent mode (the extensions and whether agents
+// may use them, whether the host is hardened, db_deny as expanded now); "" with the reason
+// when it cannot be read
+func (a *Admin) dbPolicy(h, app string, ac *AppConf) (J, string) {
+	if a.Tando == "" {
+		return J{}, "no tando CLI"
+	}
+	s := New(Options{Version: "admin", Tando: a.Tando, Runner: a.Run, PolicyDir: a.PolicyDir})
+	defer s.closeForwards()
+	if ac == nil {
+		ac = &AppConf{Host: h, App: app}
+	}
+	c := &Call{ctx: context.Background(), s: s, tool: s.byName["db_schema"], host: h, app: app, rd: &Redactor{},
+		conf: &Conf{Hosts: map[string]bool{h: true}, Apps: map[string]*AppConf{appKey(h, app): ac}, DBMinute: 10}}
+	j, e := c.studio("GET", "/api/policy", nil)
+	if e != nil {
+		return J{}, string(e.Message)
+	}
+	return j, ""
+}
+
+// printPolicy: the extensions (allowed or not), hardened, db_deny as expanded
+func (a *Admin) printPolicy(j J, indent string) {
+	var ok, no []string
+	for _, x := range j.Get("extensions").Arr() {
+		n := sanitizeLine(x.Get("name").Str(), 64)
+		if x.Get("allowed").Bool() {
+			ok = append(ok, n)
+		} else {
+			no = append(no, n)
+		}
+	}
+	fmt.Fprintf(a.Out, "%sextensions agents may use: %s\n", indent, orNone(ok))
+	if len(no) > 0 {
+		fmt.Fprintf(a.Out, "%sextensions that switch the database tools off: %s (check who installed them and what they can do; app.<host>/<app>.db_extensions = <name> allows one)\n", indent, strings.Join(no, ", "))
+	}
+	if !j.Get("hardened").Bool() {
+		fmt.Fprintf(a.Out, "%sthe host is not hardened for agent queries: tando host setup <host> (or pg_overcommit=on)\n", indent)
+	}
+	var deny []string
+	for _, d := range j.Get("deny").Arr() {
+		deny = append(deny, sanitizeLine(d.Get("schema").Str()+"."+d.Get("name").Str()+" ("+d.Get("kind").Str()+")", 140))
+	}
+	if len(deny) > 0 {
+		fmt.Fprintf(a.Out, "%sdb_deny as expanded now: %s\n", indent, strings.Join(deny, ", "))
+	}
+}
+
+func orNone(l []string) string {
+	if len(l) == 0 {
+		return "none"
+	}
+	return strings.Join(l, ", ")
 }
 
 func (a *Admin) confPath() string { return filepath.Join(a.PolicyDir, "mcp.conf") }
@@ -76,7 +132,14 @@ func (a *Admin) Check() int {
 		if ac.Grants[gDB] {
 			fmt.Fprintln(a.Out, "       "+k+": "+DBSentence)
 			if len(ac.DBDeny) > 0 {
-				fmt.Fprintln(a.Out, "       db_deny: "+strings.Join(ac.DBDeny, ", ")+" (expanded to partitions and children when a session starts)")
+				fmt.Fprintln(a.Out, "       db_deny: "+strings.Join(ac.DBDeny, ", "))
+			}
+			if a.Tando != "" {
+				if j, why := a.dbPolicy(ac.Host, ac.App, ac); why == "" {
+					a.printPolicy(j, "       ")
+				} else {
+					fmt.Fprintln(a.Out, "       (the studio's policy could not be read now: "+why+")")
+				}
 			}
 		}
 	}
@@ -285,6 +348,15 @@ func (a *Admin) Grant(target, grants string) int {
 	}
 	if contains(gs, gDB) {
 		fmt.Fprintln(a.Out, DBSentence)
+		var cur *AppConf
+		if cc, _ := ParseConf([]byte(old)); cc != nil {
+			cur = cc.Apps[appKey(h, app)]
+		}
+		if j, why := a.dbPolicy(h, app, cur); why == "" {
+			a.printPolicy(j, "  ")
+		} else {
+			fmt.Fprintln(a.Out, "  (the database's extensions could not be read now: "+why+")")
+		}
 		if ask("type the app's name ("+app+") to grant db", "") != app {
 			fmt.Fprintln(a.Out, "not granted")
 			return 1
