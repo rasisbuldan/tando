@@ -64,6 +64,23 @@ could start a helper as any app's user, which the admin who reaches it (a sudoer
   before (child of the postmaster, the app's role and database, the studio's application_name)
   before it moves it.
 
+## Agent mode (tando mcp)
+
+A session opened with `{"code": ..., "mode": "agent", "db_extensions": [...], "db_deny": [...]}` at
+`POST /api/session` is an agent's (the MCP's `db_query` and `db_schema`, values from `mcp.conf`).
+Its helpers run with `--mode agent`; the dashboard's sessions never do. On top of everything
+above, in the same read-only transaction and before anything else of the request runs: every
+installed extension must be on a compiled allow-list (no network, file or dynamic-SQL function)
+or in `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension`
+refuses too); `db_deny` is expanded to partitions, inheritance children and the views and
+materialised views built on them, and a plan or statement naming one is refused (`scope`); a
+plan with Foreign Scan, LockRows or ModifyTable is refused; `pg_sleep*` and `pg_advisory*`
+are refused. Caps: one statement of 16 KB, 50 rows by default and 200 at most, 4,000-character
+cells, 10 queries a minute, no table browsing, its own app only. `GET /api/policy` lists the
+extensions (allowed or not) and the expanded `db_deny`. Not covered: the app's own plpgsql and
+other non-SQL functions (they run whatever they do inside), tables copied from a denied one.
+`db_deny` narrows what a well-meaning agent reads; it is not a boundary. srv/studio/agent.go.
+
 ## Compatibility
 
 - An old client calling the old `db-studio` verb: "update tando on this computer".

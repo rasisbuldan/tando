@@ -25,7 +25,9 @@
 #       migration's lock wait, no snapshot between requests); S9s/t/i connection slots and the
 #       idle connection; S14 isolation of two apps and the switcher's routes; S15 the picker;
 #       S16 scope: the app's own tables only (no system schema listed or served, every way to a
-#       system relation refused in the editor, the demo's tables and everyday SQL still work)
+#       system relation refused in the editor, the demo's tables and everyday SQL still work);
+#       S17 agent mode (the MCP's db tools): read-only, db_deny through partitions, views and
+#       matviews, sleep and advisory locks, the timeout, extension_not_allowed, one app only)
 # shellcheck disable=SC2034 # (values set here are read inside the eval strings of checks)
 set -u
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -789,6 +791,64 @@ if command -v go > /dev/null 2>&1; then
     eval '[ $ok = 1 ] && grep -q "^--- PASS: TestLive " "$E/live-pgwire.out" && grep -q "^--- PASS: TestLiveReadOnly " "$E/live-studio.out" && grep -q "^--- PASS: TestLiveScope " "$E/live-studio.out"'
   echo "DROP TABLE IF EXISTS studio_live; DROP SEQUENCE IF EXISTS studio_seq;" | pgsu tando_shop > /dev/null
 else skip "S11a Go is not installed here: the live pgwire tests need it"; fi
+
+# ---- S17 agent mode (the MCP's db tools; srv/studio/agent.go) -----------------------------------
+log "S17 agent mode"
+pgsu tando_shop > "$E/s17.seed" <<'SQL'
+CREATE TABLE sess (id int, token text, at date) PARTITION BY RANGE (at);
+CREATE TABLE sess_a PARTITION OF sess FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+INSERT INTO sess VALUES (1, 'tok-agent-canary', '2026-06-01');
+CREATE VIEW sess_v AS SELECT token FROM sess; CREATE MATERIALIZED VIEW sess_mv AS SELECT token FROM sess;
+ALTER TABLE sess OWNER TO tando_shop; ALTER TABLE sess_a OWNER TO tando_shop; ALTER VIEW sess_v OWNER TO tando_shop;
+ALTER MATERIALIZED VIEW sess_mv OWNER TO tando_shop;
+SQL
+SUM17=$(datasum)
+rm -f "$E/s17.in"; mkfifo "$E/s17.in"
+"$R" db studio -a shop --json < "$E/s17.in" > "$E/s17.out" 2> "$E/s17.err" &
+ST_PID=$!
+exec 6> "$E/s17.in"
+T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/s17.out" || ! kill -0 $ST_PID 2> /dev/null'
+ST_PORT=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/s17.out"); c=$(sed -n '1s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' \
+  --data "{\"code\":\"$c\",\"mode\":\"agent\",\"db_deny\":[\"public.sess\"]}" "http://127.0.0.1:$ST_PORT/api/session" |
+  sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*"mode":"agent".*/\1/p')
+check "S17a an agent session opens on the app (mode agent; the app's role reads pg_extension: open question 1)" \
+  eval '[ -n "$ST_TOKEN" ] && q "SELECT count(*) FROM items" 5 && [ "$CODE" = 200 ] && [ -z "$(qerr)" ] && srv "pgrep -af \"tando-studio serve --fd.*--mode agent\"" > /dev/null'
+acode() { jx '%->{error}{code}'; }
+q "DELETE FROM items" 5; a1=$(acode); q "WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d" 5; a2=$(acode)
+q "COPY items TO STDOUT" 5; a3=$(acode); q "SET statement_timeout = 0" 5; a4=$(acode)
+check "S17b read-only enforced: DELETE, a writing CTE, COPY, SET ($a1 $a2 $a3 $a4)" \
+  eval '[ "$a1 $a3 $a4" = "read_only read_only read_only" ] && [ -n "$a2" ] && [ "$(datasum)" = "$SUM17" ]'
+s17c=""
+for t in "SELECT token FROM sess" "SELECT token FROM sess_a" "SELECT * FROM sess_v" "SELECT * FROM sess_mv" "TABLE sess"; do
+  q "$t" 5; s17c="$s17c$(acode),"; grep -q tok-agent-canary "$E/body" && s17c="${s17c}LEAK,"
+done
+check "S17c a denied table: the parent, its partition, a view and a matview on it are refused ($s17c)" \
+  eval '[ "$s17c" = "scope,scope,scope,scope,scope," ]'
+q "SELECT pg_sleep(1)" 5; a1=$(acode); q "SELECT pg_advisory_lock(42)" 5; a2=$(acode)
+check "S17d sleep and advisory locks refused ($a1 $a2)" eval '[ "$a1 $a2" = "scope scope" ]'
+q "SELECT count(*) FROM items a, items b, items c" 5; a1=$(acode)
+check "S17e a statement past the limit stops with statement_timeout ($a1)" eval '[ "$a1" = statement_timeout ]'
+echo "CREATE EXTENSION dblink" | pgsu tando_shop > /dev/null
+q "SELECT 1" 5; a1=$(acode); a2=$(jx '%->{error}{extension}')
+check "S17f an extension outside the allow-list (dblink) refuses every agent query: extension_not_allowed ($CODE $a1 $a2)" \
+  eval '[ "$CODE" = 403 ] && [ "$a1" = extension_not_allowed ] && [ "$a2" = dblink ]'
+api /api/a/other/query "$(jenc q1 "SELECT 1" 5)"
+check "S17g an agent session reads its own app only ($CODE)" test "$CODE" = 403
+echo "DROP EXTENSION dblink" | pgsu tando_shop > /dev/null
+# the dashboard's session on the same app is unchanged: a code minted on the same forward, no mode
+printf 'mint shop\n' >&6
+T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
+c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\"}" "http://127.0.0.1:$ST_PORT/api/session" |
+  sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
+q "SELECT token FROM sess" 5
+check "S17h the dashboard's session is unchanged (db_deny and the gate are the agent's only)" \
+  eval '[ "$CODE" = 200 ] && [ -z "$(qerr)" ] && grep -q tok-agent-canary "$E/body"'
+exec 6>&-
+T_UNTIL_STEP=0.2 t_until 20 eval '! kill -0 $ST_PID 2> /dev/null'; kill -TERM "$ST_PID" 2> /dev/null; wait "$ST_PID" 2> /dev/null
+echo "DROP MATERIALIZED VIEW sess_mv; DROP VIEW sess_v; DROP TABLE sess;" | pgsu tando_shop > /dev/null
+check "S17i nothing left" nothing_left
 
 # ---- S12 doctor ---------------------------------------------------------------------------------
 "$R" doctor > "$E/doctor.out" 2>&1

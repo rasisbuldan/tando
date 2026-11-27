@@ -112,6 +112,32 @@ check "dn11 connection limit enforced: sessions over the role's limit are refuse
 check "dn24 the project's role owns schema public and a migration creates a table in it" \
   eval '[ "$(bsql "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = '"'"'public'"'"'" tando_notes)" = tando_notes ] &&
         apsql "$direct" "CREATE TABLE public.mig_check (i int); DROP TABLE public.mig_check" | grep -qx "DROP TABLE"'
+# the studio's agent mode (the MCP's db tools) with the database on the data node: the app's role
+# reads pg_extension there (SPEC open question 1), read-only, a denied table, an extension
+# outside the allow-list, the studio's clock
+bsql "CREATE TABLE agent_deny (v text); INSERT INTO agent_deny VALUES ('dn-agent-canary'); ALTER TABLE agent_deny OWNER TO tando_notes" tando_notes > /dev/null
+srv "echo timeout=4 | sudo tee /opt/tando/studio.test > /dev/null"   # (the helper's clock: 4 s)
+rm -f "$E/ag.in"; mkfifo "$E/ag.in"
+"$R" db studio -a notes --json < "$E/ag.in" > "$E/ag.out" 2> "$E/ag.err" &
+agpid=$!
+exec 7> "$E/ag.in"
+T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/ag.out" || ! kill -0 $agpid 2> /dev/null'
+agport=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/ag.out"); agc=$(sed -n '1s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/ag.out")
+agtok=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$agc\",\"mode\":\"agent\",\"db_deny\":[\"public.agent_deny\"]}" \
+  "http://127.0.0.1:$agport/api/session" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
+# lint: allow RL07 the studio session's bearer token of this test, not a credential of a server
+agq() { curl -s -m 30 -H "Authorization: Bearer $agtok" -H 'Content-Type: application/json' \
+  --data-binary "$(perl -MJSON::PP -e 'print encode_json({id => "q", sql => $ARGV[0]})' "$1")" "http://127.0.0.1:$agport/api/query" |
+  perl -MJSON::PP -e 'local $/; my $j = eval { decode_json(<STDIN>) } || {}; print $j->{error} ? $j->{error}{code} : "ok"'; }
+ag1=$(agq "SELECT 1")
+ag2=$(agq "DELETE FROM agent_deny") ag3=$(agq "SELECT * FROM agent_deny") ag4=$(agq "SELECT count(*) FROM generate_series(1, 1e10)")
+bsql "CREATE EXTENSION IF NOT EXISTS dblink" tando_notes > /dev/null
+ag5=$(agq "SELECT 1")
+bsql "DROP EXTENSION IF EXISTS dblink; DROP TABLE agent_deny" tando_notes > /dev/null
+srv "sudo rm -f /opt/tando/studio.test"
+exec 7>&-; T_UNTIL_STEP=0.2 t_until 20 eval '! kill -0 $agpid 2> /dev/null'; kill -TERM "$agpid" 2> /dev/null; wait "$agpid" 2> /dev/null
+check "dn27 studio agent mode on the data node: query, read-only, denied table, timeout, extension_not_allowed ($ag1 $ag2 $ag3 $ag4 $ag5)" \
+  eval '[ -n "$agtok" ] && [ "$ag1 $ag2 $ag3 $ag4 $ag5" = "ok read_only scope statement_timeout extension_not_allowed" ]'
 # 5432 holds at most what the node's projects may (here 5 + db_pool 1 + 5 = 11); pgbouncer more
 holdconn() { srv "sudo bash -c 'for i in \$(seq $2); do (exec 3<>/dev/tcp/$BIP/$1 && sleep 3) 2> /dev/null || echo refused & done; wait'" 2>&1 | grep -c refused; }
 r5432=$(holdconn 5432 30) r6432=$(holdconn 6432 30)
