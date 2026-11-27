@@ -177,8 +177,12 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 // its first use (or after a minute): browser history, open's argv and the client's output may
 // keep it.
 func (s *Studio) session(w http.ResponseWriter, r *http.Request) {
-	var q struct{ Code string }
+	var q struct{ Code, Mode string } // (the page sends mode ro; the front's helper code nothing)
 	if !decode(w, r, &q) {
+		return
+	}
+	if q.Mode != "" && q.Mode != "ro" {
+		apiErr(w, 400, "bad_request", "this studio has no agent mode (the server's always-on studio has: tando host setup)")
 		return
 	}
 	fresh := s.cfg.Now().Sub(s.codeAt) <= CodeTTL

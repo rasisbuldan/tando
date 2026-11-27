@@ -418,8 +418,12 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		bw := bufio.NewWriter(w)
 		j := (&jw{w: bw}).obj().k("app").s(s.app).k("host").s(s.host).k("apps").arr()
-		for _, a := range v.Apps() {
-			j.s(a)
+		if s.agent != nil { // (an agent session reads its own app only: the others are not its business)
+			j.s(s.app)
+		} else {
+			for _, a := range v.Apps() {
+				j.s(a)
+			}
 		}
 		j.aend().end()
 		bw.Flush()
@@ -510,7 +514,7 @@ func (v *Service) agentRate(s *svcSession, rest string, w http.ResponseWriter) b
 func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http.Request) {
 	var q struct {
 		Code       string
-		Mode       string   // "" or "ro": the dashboard's studio; "agent": agent.go
+		Mode       string   // "ro": the dashboard's studio; "agent": agent.go (required: the server never guesses)
 		Extensions []string `json:"db_extensions"`
 		Deny       []string `json:"db_deny"`
 	}
@@ -519,7 +523,7 @@ func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http
 	}
 	var agent *Policy
 	switch q.Mode {
-	case "", "ro":
+	case "ro":
 		if q.Extensions != nil || q.Deny != nil {
 			apiErr(w, 400, "bad_request", "db_extensions and db_deny are for mode agent")
 			return
@@ -531,7 +535,7 @@ func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http
 			return
 		}
 	default:
-		apiErr(w, 400, "bad_request", "mode is ro or agent")
+		apiErr(w, 400, "bad_request", `mode is "ro" (the page) or "agent" (tando mcp)`)
 		return
 	}
 	now := v.cfg.Now()
@@ -554,10 +558,7 @@ func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	bw := bufio.NewWriter(w)
-	j := (&jw{w: bw}).obj().k("token").s(s.token).k("app").s(s.app)
-	if agent != nil {
-		j.k("mode").s("agent")
-	}
+	j := (&jw{w: bw}).obj().k("token").s(s.token).k("app").s(s.app).k("mode").s(q.Mode)
 	j.end()
 	bw.Flush()
 }

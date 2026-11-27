@@ -118,7 +118,7 @@ func (g *svcRig) open(admin, app string) string {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	w := g.req(admin, "POST", "/api/session", `{"code":"`+code+`"}`, "", nil)
+	w := g.req(admin, "POST", "/api/session", `{"code":"`+code+`","mode":"ro"}`, "", nil)
 	var r struct{ Token, App string }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &r) != nil || r.Token == "" || r.App != app {
 		g.t.Fatalf("session: %d %s", w.Code, w.Body)
@@ -141,20 +141,20 @@ func svcQuery(g *svcRig, tok, path, sql string) (qresp, int) {
 func TestServiceCodeAndToken(t *testing.T) {
 	g := newSvc(t, map[string]bool{"shop": true, "web": false})
 	code, _ := g.v.Mint("admin", "shop", sport, "prod")
-	if w := g.req("other", "POST", "/api/session", `{"code":"`+code+`"}`, "", nil); w.Code != 401 {
+	if w := g.req("other", "POST", "/api/session", `{"code":"`+code+`","mode":"ro"}`, "", nil); w.Code != 401 {
 		t.Fatalf("another admin's socket: %d", w.Code)
 	}
 	code, _ = g.v.Mint("admin", "shop", sport, "prod")
-	if w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`"}`, "", map[string]string{"Host": "127.0.0.1:47201"}); w.Code != 401 {
+	if w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`","mode":"ro"}`, "", map[string]string{"Host": "127.0.0.1:47201"}); w.Code != 401 {
 		t.Fatalf("another port: %d", w.Code)
 	}
 	code, _ = g.v.Mint("admin", "shop", sport, "prod")
 	g.advance(CodeTTL + time.Second)
-	if w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`"}`, "", nil); w.Code != 401 {
+	if w := g.req("admin", "POST", "/api/session", `{"code":"`+code+`","mode":"ro"}`, "", nil); w.Code != 401 {
 		t.Fatalf("expired: %d", w.Code)
 	}
 	code, _ = g.v.Mint("admin", "shop", sport, "prod")
-	body := `{"code":"` + code + `"}`
+	body := `{"code":"` + code + `","mode":"ro"}`
 	if w := g.req("admin", "POST", "/api/session", body, "", nil); w.Code != 200 {
 		t.Fatalf("first use: %d %s", w.Code, w.Body)
 	}
@@ -518,7 +518,10 @@ func TestServiceAgentSession(t *testing.T) {
 		t.Fatalf("policy: %d %s", w.Code, w.Body)
 	}
 	// the dashboard's session on the same app: unchanged (no extension gate)
-	_, dtok := sess(`{"code":"CODE"}`)
+	if c, _ := sess(`{"code":"CODE"}`); c != 400 {
+		t.Errorf("no mode: %d (the server never guesses)", c)
+	}
+	_, dtok := sess(`{"code":"CODE","mode":"ro"}`)
 	if q, c := svcQuery(g, dtok, "/api/query", "SELECT 1"); c != 200 || q.Error != nil {
 		t.Fatalf("dashboard query: %d %+v", c, q.Error)
 	}

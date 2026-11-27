@@ -53,7 +53,7 @@ st_start() {
   url=$(grep '^http://127.0.0.1:' "$o" | head -1)
   [ -n "$url" ] || { cat "$o" >&2; return 1; }
   ST_PORT=${url#http://127.0.0.1:}; ST_PORT=${ST_PORT%%/*}; ST_CODE=${url#*#c=}; ST_APP=${ST_CODE#*&app=}; ST_CODE=${ST_CODE%%&*}
-  ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\"}" \
+  ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" \
     "http://127.0.0.1:$ST_PORT/api/session" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
   [ -n "$ST_TOKEN" ]
 }
@@ -176,7 +176,7 @@ st() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@"; }
 U=http://127.0.0.1:$ST_PORT
 check "S2a no token: 401" test "$(st "$U/api/info")" = 401
 check "S2b a wrong token: 401" test "$(st -H 'Authorization: Bearer nope' "$U/api/info")" = 401
-check "S2c the code again (used): 401" test "$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\"}" "$U/api/session")" = 401
+check "S2c the code again (used): 401" test "$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" "$U/api/session")" = 401
 check "S2d Host evil.example: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: evil.example:$ST_PORT" "$U/api/info")" = 403
 check "S2e Host of another port: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: 127.0.0.1:1" "$U/api/info")" = 403
 check "S2f Host localhost. (trailing dot): 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: localhost.:$ST_PORT" "$U/api/info")" = 403
@@ -840,7 +840,7 @@ echo "DROP EXTENSION dblink" | pgsu tando_shop > /dev/null
 printf 'mint shop\n' >&6
 T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
 c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
-ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\"}" "http://127.0.0.1:$ST_PORT/api/session" |
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"ro\"}" "http://127.0.0.1:$ST_PORT/api/session" |
   sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
 q "SELECT token FROM sess" 5
 check "S17h the dashboard's session is unchanged (db_deny and the gate are the agent's only)" \

@@ -518,3 +518,16 @@ func TestAgentAppFunctions(t *testing.T) {
 		t.Errorf("built-ins: %d %s", code, body)
 	}
 }
+
+// Review S5: the per-app studio (the front's helper, an older server's studio) takes the page's
+// mode ro and nothing else: an agent is never served without agent mode
+func TestHelperSessionMode(t *testing.T) {
+	f := newFake(nil)
+	s, _ := newStudio(t, f)
+	if w := do(s, call{path: "/api/session", body: `{"code":"` + s.code + `","mode":"agent"}`, noAuth: true}); w.Code != 400 {
+		t.Fatalf("agent: %d", w.Code)
+	}
+	if w := do(s, call{path: "/api/session", body: `{"code":"` + s.code + `","mode":"ro"}`, noAuth: true}); w.Code != 200 {
+		t.Fatalf("ro: %d %s", w.Code, w.Body)
+	}
+}
