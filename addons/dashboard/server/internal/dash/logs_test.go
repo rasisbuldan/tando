@@ -423,11 +423,9 @@ func TestLogsHostCap(t *testing.T) {
 				return
 			default:
 			}
-			e.lim.mu.Lock()
-			if n := int64(e.lim.per["a"]); n > maxSeen.Load() {
+			if n := int64(e.lim.PerHost("a")); n > maxSeen.Load() {
 				maxSeen.Store(n)
 			}
-			e.lim.mu.Unlock()
 			time.Sleep(time.Millisecond)
 		}
 	}()

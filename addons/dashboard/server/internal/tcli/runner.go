@@ -1,4 +1,8 @@
-package dash
+// Package tcli: what the tando add-ons share to run the tando CLI (split out of internal/dash, which
+// re-exports it): the runner (exact argv, never a shell, process groups, timeouts, output caps, a
+// bounded number of children per host), tando's name rules and FindTando. Each program brings its
+// own argv shape table (ExecRunner.Allow).
+package tcli
 
 import (
 	"bufio"
@@ -66,12 +70,35 @@ type ExecRunner struct {
 	Env    []string // added to the environment
 	MaxOut int      // stdout bytes kept; more kills the child
 	Lim    *Limiter
+	// Allow: the argv check of the program that runs the CLI (its own shape table); nil refuses
+	// every argv
+	Allow func(argv []string) error
+	// Environ: the environment Env is added to; nil: this process's own (os.Environ). tando-mcp
+	// passes a constructed one (docs: the MCP spec, section 3 "Children")
+	Environ func() []string
 }
 
-const stderrKeep = 4096
+// ErrNoAllow: an ExecRunner without an Allow function runs nothing
+var ErrNoAllow = errors.New("no argv allowlist: refused")
+
+func (x *ExecRunner) allowed(argv []string) error {
+	if x.Allow == nil {
+		return ErrNoAllow
+	}
+	return x.Allow(argv)
+}
+
+func (x *ExecRunner) environ() []string {
+	if x.Environ == nil {
+		return os.Environ()
+	}
+	return append([]string(nil), x.Environ()...)
+}
+
+const StderrKeep = 4096
 
 func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
-	if _, err := Allowed(r.Argv); err != nil {
+	if err := x.allowed(r.Argv); err != nil {
 		return Result{}, err
 	}
 	path := x.Path()
@@ -88,7 +115,7 @@ func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, path, r.Argv...)
-	cmd.Env = append(append(os.Environ(), x.Env...), r.Env...)
+	cmd.Env = append(append(x.environ(), x.Env...), r.Env...)
 	if r.Dir != "" {
 		cmd.Dir = r.Dir
 		cmd.Env = append(cmd.Env, "PWD="+r.Dir) // (bash's $PWD: the deploy's origin is user@machine:$PWD)
@@ -99,8 +126,8 @@ func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
 	if r.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(r.Stdin)
 	}
-	out := &capWriter{max: x.MaxOut, over: cancel}
-	errw := &capWriter{max: stderrKeep}
+	out := &CapWriter{Max: x.MaxOut, Over: cancel}
+	errw := &CapWriter{Max: StderrKeep}
 	if r.Out != nil {
 		cmd.Stdout, cmd.Stderr = r.Out, r.Out
 	} else {
@@ -114,7 +141,7 @@ func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
 		r.OnStart(res.Pid)
 	}
 	err := cmd.Wait()
-	res.Stdout, res.Stderr = out.b.Bytes(), firstLines(errw.b.String(), 5)
+	res.Stdout, res.Stderr = out.b.Bytes(), FirstLines(errw.b.String(), 5)
 	if cmd.ProcessState != nil {
 		res.Exit = cmd.ProcessState.ExitCode()
 	}
@@ -126,7 +153,7 @@ func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
 	case ctx.Err() != nil:
 		return res, &CLIError{Code: "cancelled", Exit: res.Exit, Msg: "cancelled"}
 	case err != nil:
-		msg := firstLine(res.Stderr)
+		msg := FirstLine(res.Stderr)
 		if msg == "" {
 			msg = fmt.Sprintf("tando %s ended with status %d", r.Argv[0], res.Exit)
 		}
@@ -135,22 +162,22 @@ func (x *ExecRunner) Run(ctx context.Context, r Req) (Result, error) {
 	return res, nil
 }
 
-type capWriter struct {
+type CapWriter struct {
 	b        bytes.Buffer
-	max      int
+	Max      int
 	overflow bool
-	over     func()
+	Over     func()
 }
 
-func (c *capWriter) Write(p []byte) (int, error) {
-	if c.max > 0 && c.b.Len()+len(p) > c.max {
-		room := c.max - c.b.Len()
+func (c *CapWriter) Write(p []byte) (int, error) {
+	if c.Max > 0 && c.b.Len()+len(p) > c.Max {
+		room := c.Max - c.b.Len()
 		if room > 0 {
 			c.b.Write(p[:room])
 		}
-		if c.over != nil && !c.overflow {
+		if c.Over != nil && !c.overflow {
 			c.overflow = true
-			c.over()
+			c.Over()
 		}
 		return len(p), nil
 	}
@@ -158,9 +185,18 @@ func (c *capWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var _ io.Writer = (*capWriter)(nil)
+var _ io.Writer = (*CapWriter)(nil)
 
-func firstLines(s string, n int) string {
+// String: what was kept
+func (c *CapWriter) String() string { return c.b.String() }
+
+// Bytes: what was kept
+func (c *CapWriter) Bytes() []byte { return c.b.Bytes() }
+
+// Overflow: more than Max was written
+func (c *CapWriter) Overflow() bool { return c.overflow }
+
+func FirstLines(s string, n int) string {
 	ls := strings.SplitN(strings.TrimSpace(s), "\n", n+1)
 	if len(ls) > n {
 		ls = ls[:n]
@@ -168,7 +204,7 @@ func firstLines(s string, n int) string {
 	return strings.Join(ls, "\n")
 }
 
-func firstLine(s string) string {
+func FirstLine(s string) string {
 	l, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	l = strings.TrimPrefix(l, "tando: ")
 	if len(l) > 300 {
@@ -240,6 +276,13 @@ func (l *Limiter) release(host string) {
 	l.mu.Unlock()
 }
 
+// PerHost: children of host now (tests)
+func (l *Limiter) PerHost(host string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.per[host]
+}
+
 // Running: children now (tests)
 func (l *Limiter) Running() int {
 	l.mu.Lock()
@@ -264,7 +307,7 @@ const MaxLine = 64 << 10
 // ends. Ends when the child exits (its process group is then killed too: an ssh it left behind
 // would keep the pipe open) or when ctx ends (the group is killed).
 func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Result, error) {
-	if _, err := Allowed(r.Argv); err != nil {
+	if err := x.allowed(r.Argv); err != nil {
 		return Result{}, err
 	}
 	path := x.Path()
@@ -297,7 +340,7 @@ func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Resu
 		return Result{}, &CLIError{Code: "start", Msg: "could not run tando: " + err.Error()}
 	}
 	cmd := exec.Command(path, r.Argv...)
-	cmd.Env = append(os.Environ(), x.Env...)
+	cmd.Env = append(x.environ(), x.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = outW, errW // files: Wait has no copying of its own to wait for
 	err = cmd.Start()
@@ -314,8 +357,8 @@ func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Resu
 		r.OnStart(pid)
 	}
 	outDone, errDone := make(chan struct{}), make(chan struct{})
-	errw := &capWriter{max: stderrKeep}
-	go func() { defer close(outDone); readLines(outR, line) }()
+	errw := &CapWriter{Max: StderrKeep}
+	go func() { defer close(outDone); ReadLines(outR, line) }()
 	go func() { defer close(errDone); _, _ = io.Copy(errw, errR) }()
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
@@ -340,7 +383,7 @@ func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Resu
 		}
 		c.f.Close()
 	}
-	res.Stderr = firstLines(errw.b.String(), 5)
+	res.Stderr = FirstLines(errw.b.String(), 5)
 	if cmd.ProcessState != nil {
 		res.Exit = cmd.ProcessState.ExitCode()
 	}
@@ -348,7 +391,7 @@ func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Resu
 	case ctx.Err() != nil:
 		return res, &CLIError{Code: "cancelled", Exit: res.Exit, Msg: "cancelled"}
 	case werr != nil:
-		msg := firstLine(res.Stderr)
+		msg := FirstLine(res.Stderr)
 		if msg == "" {
 			msg = fmt.Sprintf("tando %s ended with status %d", r.Argv[0], res.Exit)
 		}
@@ -358,7 +401,7 @@ func (x *ExecRunner) Stream(ctx context.Context, r Req, line func([]byte)) (Resu
 }
 
 // readLines: r's lines to line, without the newline; a line longer than MaxLine is cut there
-func readLines(r io.Reader, line func([]byte)) {
+func ReadLines(r io.Reader, line func([]byte)) {
 	br := bufio.NewReaderSize(r, MaxLine)
 	long := false
 	for {
