@@ -135,7 +135,7 @@ func (a *Admin) Init(force bool) int {
 	for _, h := range hosts {
 		fmt.Fprintf(&b, "\nhost.%s = status\n", h)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		res, err := a.Run.Run(ctx, tcli.Req{Argv: []string{"snapshot", "--json", "-H", h}, Host: h})
+		res, err := a.Run.Run(ctx, tcli.Req{Argv: []string{"snapshot", "--json", "-H", h}, Host: h, Dir: "/"})
 		cancel()
 		if err != nil {
 			fmt.Fprintf(a.Out, "%s: not reachable now; its apps are not listed (tando mcp grant %s/<app> logs later)\n", h, h)
@@ -351,7 +351,7 @@ func (a *Admin) save(p, text string) int {
 func (a *Admin) proposeOrigin(h, app string) (string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := a.Run.Run(ctx, tcli.Req{Argv: []string{"snapshot", "--json", "-H", h, "--app", app}, Host: h})
+	res, err := a.Run.Run(ctx, tcli.Req{Argv: []string{"snapshot", "--json", "-H", h, "--app", app}, Host: h, Dir: "/"})
 	if err != nil {
 		return "", ""
 	}

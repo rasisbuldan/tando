@@ -103,7 +103,7 @@ func (c *Call) runChild(argv []string, timeout time.Duration) (tcli.Result, erro
 	c.addSource(argv)
 	ctx, cancel := context.WithTimeout(c.ctx, timeout)
 	defer cancel()
-	return c.s.run.Run(ctx, tcli.Req{Argv: argv, Host: c.host})
+	return c.s.run.Run(ctx, tcli.Req{Argv: argv, Host: c.host, Dir: "/"}) // (spec 3: children run in /)
 }
 
 // mapErr: a child's end as its stdout, or the error code of 5.1

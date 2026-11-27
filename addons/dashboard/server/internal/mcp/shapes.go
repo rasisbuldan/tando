@@ -238,10 +238,20 @@ func envKeep(k string) bool {
 func ChildEnv(parent []string, set ...string) []string {
 	out := make([]string, 0, 16)
 	for _, kv := range parent {
-		k, _, ok := strings.Cut(kv, "=")
-		if ok && envKeep(k) {
-			out = append(out, kv)
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || !envKeep(k) {
+			continue
 		}
+		if k == "PATH" { // only absolute entries: a relative one (., bin, node_modules/.bin) is the directory a client started in (review S10)
+			var keep []string
+			for _, d := range strings.Split(v, ":") {
+				if strings.HasPrefix(d, "/") {
+					keep = append(keep, d)
+				}
+			}
+			kv = "PATH=" + strings.Join(keep, ":")
+		}
+		out = append(out, kv)
 	}
 	return append(out, set...)
 }

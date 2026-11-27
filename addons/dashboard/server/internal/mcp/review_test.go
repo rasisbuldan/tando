@@ -354,3 +354,21 @@ func TestReviewS9Grant(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+// S10: children run in /, with only absolute PATH entries
+func TestReviewS10Dir(t *testing.T) {
+	got := strings.Join(ChildEnv([]string{"PATH=.:bin:/usr/bin::node_modules/.bin:/bin"}), " ")
+	if got != "PATH=/usr/bin:/bin" {
+		t.Fatalf("%s", got)
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "tando")
+	_ = os.WriteFile(stub, []byte("#!/bin/sh\necho \"tando 0.2.2\"; pwd >&2; pwd > "+dir+"/pwd\n"), 0o755)
+	s := New(Options{Version: "0.2.2", Tando: stub, PolicyDir: dir})
+	_ = os.WriteFile(filepath.Join(dir, "mcp.conf"), []byte(confOne), 0o600)
+	c := &Call{ctx: context.Background(), s: s, tool: s.byName["alerts"], host: "web-1"}
+	_, _ = c.runChild([]string{"--version"}, 5*time.Second)
+	if b, _ := os.ReadFile(filepath.Join(dir, "pwd")); strings.TrimSpace(string(b)) != "/" {
+		t.Fatalf("the child ran in %q", b)
+	}
+}
