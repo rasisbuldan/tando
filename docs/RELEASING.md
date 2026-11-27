@@ -84,18 +84,39 @@ Put the printed line in `lib/release-keys` and between the quotes of `RELEASE_KE
 hardware key: `TANDO_SIGN_KEY` may name the `.pub` file of a key held by ssh-agent). The first
 release made after that is the first signed one; older ones install only with `--sha256 HEX`.
 
-**Rotating it.** Make the new key as above. Add its line, and give the old line an end date so
-releases it signed stay installable until then, but nothing newer signed with it is accepted:
+**Rotating it.** An SSH signature carries no date, and `ssh-keygen -Y verify` checks a key's
+`valid-before` against *today*: until that day the old key verifies anything it signs, old or new;
+from that day on it verifies nothing, its old releases included. So `valid-before` means only "stop
+trusting this key on this date". To rotate:
+
+1. Make the new key as above and add its line next to the old one (both are trusted for now).
+2. Re-sign every release that should stay installable with the new key, and upload the new `.sig`
+   files over the old ones (`ssh-keygen -Y sign -f <new key> -n tando-release <archive>`; the
+   archives do not change).
+3. Remove the old line (or give it a `valid-before` a few days off, for clients still in flight),
+   and release. From then on only the new key verifies.
 
 ```
 tando-release namespaces="tando-release",valid-before="20271231" ssh-ed25519 AAAA...old
 tando-release namespaces="tando-release" ssh-ed25519 AAAA...new
 ```
 
-Sign the next release with the new key. Users get the new key with that release's install.sh (the
-one line reads it from `main`) and lib/release-keys. When the old key leaks, delete its line at
-once instead, and re-sign the releases that should stay installable with the new key (upload the
-new `.sig` files over the old ones).
+**When a key leaks**, delete its line at once (no grace date: the holder of the key can sign new
+archives that verify until it is gone), re-sign the releases to keep with the new key, and release.
+Installed clients keep the keys they shipped with: `tando addon install` checks with the installed
+`lib/release-keys`, so tell users to update the client first (the one line fetches the new keys).
+
+**Where the trust starts.** The one line runs install.sh, keys included, from `main`: whoever can push
+to `main` can change both. The cautious can pin a tag instead,
+`curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/v0.2.3/install.sh | bash`.
+
+**Checking by hand.** Any archive, or `SHA256SUMS` (then check the archives against it with
+`shasum -a 256 -c SHA256SUMS`):
+
+```
+grep '^tando-release ' lib/release-keys > keys
+ssh-keygen -Y verify -f keys -I tando-release -n tando-release -s SHA256SUMS.sig < SHA256SUMS
+```
 
 ## Installing
 
