@@ -3829,7 +3829,7 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
       pg_restart=yes) PG_RESTART_OK=1;;   # tando host setup --pg-restart (asked first): pg_tune may restart
       pg_max_connections=auto) unset 'H[pg_max_connections]';;
-      pg_overcommit=strict|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit)
+      pg_overcommit=on|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit: opt-in)
       data_pool_max=*|data_conn_per_node=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       data_temp_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}[MG]$ ]] || die "bad data_temp_max (like 8G)"; H[data_temp_max]=${kv#*=};;
       data_timeout_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}[smh]$ ]] || die "bad data_timeout_max (like 1h)"; H[data_timeout_max]=${kv#*=};;
@@ -7078,36 +7078,40 @@ pg_setup() {
   ( pgb_setup ) || echo "tando-agent: pgbouncer could not be set up; apps connect to PostgreSQL directly until host setup sets it up (tando doctor)" >&2
 }
 
-# pg_overcommit (a server with PostgreSQL: an app node with postgres=yes, a data node): strict
-# memory overcommit, as PostgreSQL's docs advise ("Linux Memory Overcommit"). A backend's huge
-# allocation (an agent's or anyone's query) then fails with "out of memory" in that backend,
-# instead of the OOM killer killing one, after which the postmaster ends every connection and
-# runs crash recovery. vm.overcommit_ratio = 100: the limit is swap + all of RAM, so what the
-# apps' memory caps allow in RAM still fits; a process that reserves much more than it uses
-# (and fork of a large one) is what can now fail. Not set when what is committed now is over
-# 80% of that limit: the apps would start failing allocations; the warning says what to add.
-# host setup pg_overcommit=off leaves (or puts back) the kernel's default. The studio's agent
-# mode (tando mcp) needs it: srv/studio/agent.go hardened.
+# pg_overcommit (a server with PostgreSQL: an app node with postgres=yes, a data node), opt-in:
+# host setup pg_overcommit=on sets strict memory overcommit, as PostgreSQL's docs advise ("Linux
+# Memory Overcommit"). A backend's huge allocation then fails with "out of memory" in that
+# backend, instead of the OOM killer killing one, after which the postmaster ends every
+# connection and runs crash recovery. vm.overcommit_ratio = 100: the limit is swap + all of RAM.
+# It is host-wide: a process that reserves much more than it uses (Node, Go, the JVM), or the
+# fork of a large one, can now fail with ENOMEM; not measured against tando's apps, hence not a
+# default. Not set when what is committed now is over 80% of that limit, nor in a container (the
+# kernel is the host's). pg_overcommit=off removes the file; unset, nothing is touched (a file an
+# earlier setup wrote stays). The studio's agent mode needs this or its own per-backend
+# MemoryHigh (studio_lower): srv/studio/agent.go hardened.
 PG_OVERCOMMIT_CONF=/etc/sysctl.d/60-tando-postgres.conf
 pg_overcommit() {
   local f=$PG_OVERCOMMIT_CONF ram swap cas lim cur
   cur=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
-  if [[ ${H[pg_overcommit]:-strict} == off ]]; then
-    [[ -f $f ]] || return 0
-    rm -f "$f"; sysctl -q -w vm.overcommit_memory=0 vm.overcommit_ratio=50 > /dev/null 2>&1
-    echo "tando-agent: strict memory overcommit removed (pg_overcommit=off); the studio's agent mode is off here" >&2
-    return 0
-  fi
+  case ${H[pg_overcommit]:-} in
+    off)
+      [[ -f $f ]] || return 0
+      rm -f "$f"; sysctl -q -w vm.overcommit_memory=0 vm.overcommit_ratio=50 > /dev/null 2>&1
+      echo "tando-agent: strict memory overcommit removed (pg_overcommit=off)" >&2
+      return 0;;
+    on) ;;
+    *) return 0;;
+  esac
   read -r ram swap cas < <(awk '/^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } /^Committed_AS:/ { c = $2 } END { print m, s, c }' /proc/meminfo)
   [[ $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ && $cas =~ ^[0-9]+$ ]] || { echo "tando-agent: could not read /proc/meminfo: strict memory overcommit not set" >&2; return 0; }
   lim=$((ram + swap))
   if [[ $cur != 2 ]] && ((cas * 10 > lim * 8)); then
-    echo "tando-agent: strict memory overcommit not set: $((cas / 1024)) MB are committed, over 80% of the $((lim / 1024)) MB it would allow (RAM + swap); add swap (host setup swap=yes) or memory, then host setup again. The studio's agent mode stays off here" >&2
+    echo "tando-agent: strict memory overcommit not set: $((cas / 1024)) MB are committed, over 80% of the $((lim / 1024)) MB it would allow (RAM + swap); add swap (host setup swap=yes) or memory, then host setup again" >&2
     return 0
   fi
   # in a container the kernel is the host's (and every other container's): never set there
   if systemd-detect-virt -c -q 2> /dev/null; then
-    [[ $cur == 2 ]] || echo "tando-agent: in a container: strict memory overcommit is the host's to set (vm.overcommit_memory=2); the studio's agent mode stays off until it is" >&2
+    [[ $cur == 2 ]] || echo "tando-agent: in a container: strict memory overcommit is the host's to set (vm.overcommit_memory=2): not set" >&2
     return 0
   fi
   # (the ratio first: with mode 2 and the default ratio of 50, half of RAM would be the limit)
@@ -7115,7 +7119,7 @@ pg_overcommit() {
     "vm.overcommit_ratio = 100" "vm.overcommit_memory = 2" > "$f.tmp" && chmod 644 "$f.tmp" && mv -f "$f.tmp" "$f" ||
     { rm -f "$f.tmp"; echo "tando-agent: could not write $f" >&2; return 0; }
   sysctl -q -p "$f" > /dev/null 2>&1 ||
-    echo "tando-agent: could not apply $f: the studio's agent mode stays off here" >&2
+    echo "tando-agent: could not apply $f" >&2
   return 0
 }
 
