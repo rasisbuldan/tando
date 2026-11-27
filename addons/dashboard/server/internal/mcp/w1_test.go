@@ -637,3 +637,35 @@ func TestOpLostAndExit(t *testing.T) {
 		t.Fatalf("%v", env)
 	}
 }
+
+// review B2: a cross-app write that a person denied, or that was cancelled, does not count as
+// written: the next plan of that app escalates again
+func TestReviewP3B2Denied(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	_ = writeConf(filepath.Join(e.dir, "mcp.conf"), strings.Join([]string{"host.web-1 = status",
+		"app.web-1/shop = logs, deploy, rollback, power", "app.web-1/shop.confirm = client",
+		"app.web-1/shop.folder = " + e.repo, "app.web-1/shop.branch = main",
+		"app.web-1/api = power", "app.web-1/api.confirm = client", ""}, "\n"))
+	e.f.out["snapshot --json -H web-1 --app api"], _ = e.snapshot([]string{"snapshot", "--json", "-H", "web-1", "--app", "shop"})
+	power := func(app string) (map[string]any, string) {
+		d := e.plan(map[string]any{"host": "web-1", "app": app, "action": "restart"})
+		env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": app, "action": "restart", "confirm_token": d["confirm_token"]})
+		id, _ := env["data"].(map[string]any)["operation_id"].(string)
+		return d, id
+	}
+	if d, id := power("shop"); d["confirm"] != "client" {
+		t.Fatalf("%v", d)
+	} else {
+		e.waitOp(id)
+	}
+	d, id := power("api")
+	if d["confirm"] != "approve" {
+		t.Fatalf("api escalates: %v", d)
+	}
+	if env, _, _ := e.call("operation_cancel", map[string]any{"operation_id": id}); env["data"].(map[string]any)["cancelled"] != true {
+		t.Fatalf("cancel: %v", env)
+	}
+	if d, _ := power("api"); d["confirm"] != "approve" || !strings.Contains(escs(d), escCrossApp) {
+		t.Fatalf("after the cancelled one, api escalates again: %v", d)
+	}
+}

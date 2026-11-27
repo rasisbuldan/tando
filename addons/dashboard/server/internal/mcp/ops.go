@@ -268,7 +268,6 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 	if err := AllowArgv(o.argv); err != nil {
 		return fail(newErr(ecInternal, "tando-mcp built a write outside its shape table (a bug)", "a person runs `tando mcp audit -n 5`", false))
 	}
-	s.markWritten(c.host, c.app)
 	if action == "restart" || action == "stop" || action == "start" {
 		s.limits.take("power:"+c.host+"/"+c.app, 4, time.Hour)
 	}
@@ -507,6 +506,9 @@ func (s *Server) startOp(o *op) {
 		return
 	}
 	pw.Close()
+	// written only now that its child runs (review B2): a write refused, denied, cancelled or timed
+	// out before it started does not count for the cross-app rule
+	s.markWritten(o.host, o.app)
 	o.mu.Lock()
 	o.pgid = cmd.Process.Pid
 	o.setPhase(first, s.o.Now())
