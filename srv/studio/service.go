@@ -80,6 +80,7 @@ type Helper struct {
 	ready                  chan struct{}
 	err                    error
 	busy                   int
+	starting, dropped      bool // under Service.mu: Spawn is running (Stop is not set yet); dropped meanwhile
 	last                   time.Time
 	rp                     *httputil.ReverseProxy
 }
@@ -232,6 +233,10 @@ func (v *Service) dropHelper(h *Helper) {
 			break
 		}
 	}
+	if h.starting {
+		h.dropped = true // Spawn is still setting Stop: helper() stops it when Spawn returns
+		return
+	}
 	if h.Stop != nil {
 		go h.Stop()
 	}
@@ -284,10 +289,17 @@ func (v *Service) helper(s *svcSession, app string) (*Helper, error) {
 		}
 		v.dropHelper(lru)
 	}
-	h := &Helper{App: app, Host: s.host, Admin: s.admin, Sess: s.id, Port: s.port, ready: make(chan struct{}), busy: 1, last: v.cfg.Now()}
+	h := &Helper{App: app, Host: s.host, Admin: s.admin, Sess: s.id, Port: s.port, ready: make(chan struct{}), busy: 1, last: v.cfg.Now(), starting: true}
 	v.helpers = append(v.helpers, h)
 	v.mu.Unlock()
 	h.err = v.cfg.Spawn(h)
+	v.mu.Lock()
+	h.starting = false
+	if h.err == nil && h.dropped { // the session ended while the helper started
+		go h.Stop()
+		h.err = errors.New("the studio session ended")
+	}
+	v.mu.Unlock()
 	if h.err == nil {
 		h.rp = v.proxy(h)
 		go func() {

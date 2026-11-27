@@ -257,3 +257,43 @@ func TestRollBudget(t *testing.T) {
 		t.Fatalf("bytes read per roll: %v", reads)
 	}
 }
+
+// a rolled .gz still being written (stream cut inside a line) is read only up to its last whole
+// line; the next roll continues there and no request is skipped
+func TestIndexPartialGzipLosesNoRequest(t *testing.T) {
+	h := newHost(t)
+	h.app("req")
+	dir := h.path("log/tando/req")
+	os.MkdirAll(dir, 0o755)
+	var all strings.Builder
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&all, `{"level":"info","ts":%d.5,"logger":"x","msg":"handled request","request":{"method":"GET","uri":"/p"},"duration":0.1,"status":500}`+"\n", h.now-5000+int64(i))
+	}
+	full := all.String()
+	cut := len(full) - 40 // inside the last line
+	var z bytes.Buffer
+	w := gzip.NewWriter(&z)
+	w.Write([]byte(full[:cut]))
+	w.Flush() // data decodes, no trailer: ErrUnexpectedEOF
+	gzp := filepath.Join(dir, "access-001.log.gz")
+	os.WriteFile(gzp, z.Bytes(), 0o644)
+	run := func() string {
+		var b bytes.Buffer
+		o := out.New(&b)
+		if err := h.l.ReqSummary(ctx(), "req", "86400", o); err != nil {
+			t.Fatal(err)
+		}
+		o.Flush()
+		return b.String()
+	}
+	run()
+	var z2 bytes.Buffer
+	w = gzip.NewWriter(&z2)
+	w.Write([]byte(full))
+	w.Close()
+	os.WriteFile(gzp, z2.Bytes(), 0o644)
+	got := run()
+	if !strings.Contains(got, "3000") {
+		t.Errorf("want all 3000 requests:\n%s", got)
+	}
+}
