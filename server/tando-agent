@@ -5416,7 +5416,7 @@ cmd_run_activation() {
     if ((prerel)) && [[ -n ${TANDO_FORCE_BACKUP:-} ]]; then
       echo "tando-agent: the pre-release backup failed; going on (--force): $(tail -c 300 "$D/backup.err" | tr '\n' ' ')" >&2
     else
-      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')${prerel:+ (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)}"
+      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')$( ((prerel)) && echo " (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)")"
     fi
   fi
   # the release command (migrations): after the pre-flight passed and the backup was taken, before

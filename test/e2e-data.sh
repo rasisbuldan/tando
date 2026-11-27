@@ -744,6 +744,11 @@ check "M9 the pre-release backup fails (pg_dump stand-in): the deploy is refused
 "$R" deploy --force > "$E/m10.out" 2>&1; rc=$?; cat "$E/m10.out" >&2
 rel9=$(newest)
 check "M10 deploy --force goes on without the backup (rc=$rc): v9 serves, migrated = $(relinfo "$rel9" migrated) (unknown: the schema could not be read either)"   eval '[ $rc = 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ "$(relinfo "$rel9" migrated)" = None ]'
+# without a release command the backup is the plain pre-deploy one: --force and release_backup = off
+# do not apply to it, so the failure must not offer them
+(cd "$W/hpg" && "$R" deploy > "$E/m10a.out" 2>&1); rc=$?; cat "$E/m10a.out" >&2
+check "M10a the pre-deploy backup of an app with no release command fails (rc=$rc): refused, and the message does not offer --force or release_backup = off" \
+  eval '[ $rc != 0 ] && flat "$E/m10a.out" | grep -q "pre-deploy backup failed" && ! flat "$E/m10a.out" | grep -q "up --force" && ! flat "$E/m10a.out" | grep -q "release_backup = off"'
 srv 'sudo rm -f /usr/local/bin/pg_dump'
 # a deploy whose release command changed the schema and that then fails its health check is dropped
 # (rolled back to v9), but the schema stays changed: a rollback past it must still warn

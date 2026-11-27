@@ -604,5 +604,9 @@ check "U41b the client warns for a dropped migrating release and names its backu
 check "U41c ... but not when the target is newer than the dropped one (it sits after b: target b is not older)" eval '[[ $(rs "${rel}migx\td\tbk-d\ta\n") != *"is newer than the code"* ]]'
 check "U41d ... and not without a migx row" eval '[[ $(rs "$rel") != *"is newer than the code"* ]]'
 
+# ---- B4 the pre-deploy backup failure offers --force / release_backup = off only with a release command (prerel is 0 or 1: test its value, not its emptiness)
+check "U42 run-activation's backup failure hint is conditional on prerel being 1" eval '
+  ! grep -q "prerel:+ (tando up --force" "$ROOT/server/tando-agent" && grep -q "((prerel)) && echo \" (tando up --force goes on" "$ROOT/server/tando-agent"'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
