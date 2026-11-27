@@ -5,6 +5,9 @@
 #   {"list": true}                          tools/list (prints the sorted tool names too)
 #   {"tool": "fleet_status", "args": {...}}  tools/call (prints the structuredContent as "env")
 #   {"raw": "<a JSON-RPC line>"}             sent as is; the next message is printed
+# An argument value "@<k>.<path>" is taken from call k's structuredContent (dots between keys:
+# "@2.data.confirm_token"); "until": "<path>" repeats a call (up to 60 times) until that path of
+# its structuredContent is set.
 # Usage: mcp-client.py <calls.jsonl> <command> [args...]. Exit 0 when the server answered every call.
 import json
 import subprocess
@@ -30,6 +33,25 @@ def main():
             raise SystemExit("mcp-client: the server closed its output")
         return json.loads(line)
 
+    envs = {}
+
+    def get(env, path):
+        for k in path.split("."):
+            if not isinstance(env, dict) or k not in env:
+                return None
+            env = env[k]
+        return env
+
+    def resolve(v):
+        if isinstance(v, str) and v.startswith("@") and "." in v:
+            n, path = v[1:].split(".", 1)
+            return get(envs.get(int(n)), path)
+        if isinstance(v, dict):
+            return {k: resolve(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [resolve(x) for x in v]
+        return v
+
     init = rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                               "clientInfo": {"name": "e2e-mcp", "version": "1"}})
     print(json.dumps({"n": 0, "result": init.get("result"), "error": init.get("error")}))
@@ -40,9 +62,13 @@ def main():
             names = sorted(t["name"] for t in r.get("result", {}).get("tools", []))
             print(json.dumps({"n": k, "names": names, "result": r.get("result")}))
         elif "tool" in c:
-            r = rpc("tools/call", {"name": c["tool"], "arguments": c.get("args", {})})
-            res = r.get("result") or {}
-            env = res.get("structuredContent")
+            for _ in range(60 if c.get("until") else 1):
+                r = rpc("tools/call", {"name": c["tool"], "arguments": resolve(c.get("args", {}))})
+                res = r.get("result") or {}
+                env = res.get("structuredContent")
+                if not c.get("until") or get(env, c["until"]) is not None or (env or {}).get("error"):
+                    break
+            envs[k] = env
             text = (res.get("content") or [{}])[0].get("text")
             same = text is not None and json.loads(text) == env
             print(json.dumps({"n": k, "tool": c["tool"], "env": env, "isError": res.get("isError"),

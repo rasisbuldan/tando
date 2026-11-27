@@ -18,6 +18,9 @@
 #   M5  the audit log: the grant digest at start, a line per call; `tando mcp audit`
 #   M6  R1: logflood within the budgets, the cursor's next page (older lines, none repeated), a
 #       cursor with another filter, logs_search's counts, a secret the app logged is masked
+#   M8  writes: a routine deploy to verified, a reused token, a failing build (the compiler line),
+#       a rollback, a stop that waits for `tando mcp approve`, from=mcp in tando audit, cancel
+#       during the build (SKIP on a CLI without --progress-fd)
 #   M7  the four error kinds of errors_list (exception, http_5xx, deploy_failed, alert) and
 #       error_get on each; requests_errors (SKIP until the CLI has N4)
 #
@@ -255,6 +258,70 @@ if "$R" requests errors shop --json -H test --since 1h > /dev/null 2>&1; then
   check "M7.req requests_errors lists the 500s of /boom ($st)" eval 'printf "%s" "$st" | grep -q 500'
 else
   skip "M7.req requests_errors: this CLI has no requests errors --json yet (N4)"
+fi
+
+# ---- M8 writes (phase 3): needs the CLI's --progress-fd (N6) and TANDO_FROM=mcp on the server ----
+if ! "$R" help deploy 2> /dev/null | grep -q -- --progress-fd; then
+  skip "M8 writes: this CLI has no --progress-fd yet (N6, feat/mcp-progress)"
+else
+log "M8 writes"
+# the deploy folder: a git repository of its own, a build that fails when flag.txt says so
+WD=$W/wshop
+rm -rf "${WD:?}"; cp -R "$ROOT/examples/hello" "$WD"
+printf 'app = wshop\nrecipe = node\nstart = node server.js\nhealth = /health\nbuild = sh build.sh\n' > "$WD/tando.conf"
+printf '#!/bin/sh\ngrep -q fail flag.txt && { echo "error TS2322: bad type" >&2; exit 1; }\ngrep -q slow flag.txt && sleep 60\nexit 0\n' > "$WD/build.sh"
+echo ok > "$WD/flag.txt"
+( cd "$WD" && git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m first ) || fail "M8 git"
+(cd "$WD" && "$R" up > "$E/up.wshop.out" 2>&1) || cat "$E/up.wshop.out" >&2
+gcommit() { (cd "$WD" && echo "$1" > flag.txt && git -c user.name=t -c user.email=t@example.com commit -qam "$2"); }
+cp "$E/init.conf" "$P"
+printf 'app.test/wshop = logs, deploy, rollback, power\napp.test/wshop.confirm = client\napp.test/wshop.folder = %s\napp.test/wshop.branch = main\n' "$WD" >> "$P"
+gcommit ok2 "a routine change"
+calls '{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "deploy"}}' \
+  '{"tool": "deploy", "args": {"host": "test", "app": "wshop", "commit": "@1.data.to.commit", "confirm_token": "@1.data.confirm_token"}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 30}, "until": "data.result"}' \
+  '{"tool": "deploy", "args": {"host": "test", "app": "wshop", "commit": "@1.data.to.commit", "confirm_token": "@1.data.confirm_token"}}'
+mcp "$E/calls"
+check "M8.1 a routine deploy: confirm client, then verified ($(jq_ 3 'r["env"]["data"].get("result")'))" \
+  eval 'test "$(jq_ 1 "r[\"env\"][\"data\"][\"confirm\"]")" = client && test "$(jq_ 3 "r[\"env\"][\"data\"][\"result\"]")" = verified'
+check "M8.2 the same token again: confirm_invalid (used)" t_eq "$(jq_ 4 'r["env"]["error"]["reason"]')" used
+gcommit fail "a broken build"
+mcp "$E/calls"
+d3=$(jq_ 3 'r["env"]["data"].get("untrusted_detail","")')
+check "M8.3 a failing build: build_failed with the compiler's line" eval 'test "$(jq_ 3 "r[\"env\"][\"data\"][\"result\"]")" = build_failed && printf "%s" "$d3" | grep -q TS2322'
+gcommit ok3 "fixed"
+calls '{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "rollback"}}' \
+  '{"tool": "rollback", "args": {"host": "test", "app": "wshop", "release": "@1.data.to.release", "confirm_token": "@1.data.confirm_token"}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 30}, "until": "data.result"}' \
+  '{"tool": "rollback", "args": {"host": "test", "app": "wshop", "release": "@1.data.to.release", "confirm_token": "@1.data.confirm_token"}}'
+mcp "$E/calls"
+check "M8.4 a rollback to the previous verified release: verified; its token again: used" \
+  eval 'test "$(jq_ 3 "r[\"env\"][\"data\"][\"result\"]")" = verified && test "$(jq_ 4 "r[\"env\"][\"error\"][\"reason\"]")" = used'
+# a stop waits for `tando mcp approve` (typed at a terminal, here a pty)
+calls '{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "stop"}}' \
+  '{"tool": "app_power", "args": {"host": "test", "app": "wshop", "action": "stop", "confirm_token": "@1.data.confirm_token"}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 50}, "until": "data.result"}'
+( sleep 8; printf 'wshop\n' | HOME=$MH "$ROOT/test/pty-run.sh" "$E/approve.out" "$R" mcp approve > /dev/null 2>&1 ) &
+apid=$!
+mcp "$E/calls"
+wait "$apid" 2> /dev/null
+ph2=$(jq_ 2 'r["env"]["data"]["phase"]')
+check "M8.5 a stop waits for tando mcp approve ($ph2), then runs" \
+  eval 'test "$(jq_ 2 "r[\"env\"][\"data\"][\"phase\"]")" = awaiting_approval && test "$(jq_ 3 "r[\"env\"][\"data\"][\"result\"]")" = ok && grep -q "subject\|stop wshop" "$E/approve.out"'
+"$R" start -a wshop > /dev/null 2>&1
+"$R" audit wshop -n 20 -H test > "$E/audit.wshop" 2>&1
+check "M8.6 tando audit shows the writes from mcp" eval 'grep -q "mcp" "$E/audit.wshop"'
+# cancel during the build: nothing deployed, no lease left
+gcommit slow "a slow build"
+calls '{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "deploy"}}' \
+  '{"tool": "deploy", "args": {"host": "test", "app": "wshop", "commit": "@1.data.to.commit", "confirm_token": "@1.data.confirm_token"}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 10}}' \
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 10}}' \
+  '{"tool": "operation_cancel", "args": {"operation_id": "@2.data.operation_id"}}' '{"tool": "app_status", "args": {"host": "test", "app": "wshop"}}'
+mcp "$E/calls"
+check "M8.7 cancel during the build: cancelled, nothing deployed, no lease left" \
+  eval 'test "$(jq_ 5 "r[\"env\"][\"data\"].get(\"cancelled\")")" = True && test "$(jq_ 5 "r[\"env\"][\"data\"].get(\"lease_left\", False)")" = False'
+gcommit ok4 "fast again"
 fi
 
 # ---- M5 the audit log --------------------------------------------------------------------------
