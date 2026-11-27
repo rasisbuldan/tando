@@ -2352,7 +2352,7 @@ assets_link() {
   # every listed file is there: only then does Caddy serve the prefix
   local miss; miss=$(cd "$D/assets" && while IFS= read -r f; do [[ -f $f ]] || echo "$f"; done < "$L/$id" | head -1)
   [[ -z $miss ]] || { echo "tando-agent: asset $miss of release $id could not be linked" >&2; return 1; }
-  [[ -f $L/$id.spec ]] || { fp assets.spec && printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
+  [[ -f $L/$id.spec ]] || { fp imp.assets3 && printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
   ASSETS_DONE=$id
   return 0
 }
