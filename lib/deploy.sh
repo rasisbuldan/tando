@@ -168,6 +168,7 @@ agent_wait() {
   trap 'echo >&2; exit 130' INT
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
+  [ $rc = 255 ] && PG_RUN=""   # (ssh's own failure: the call never ran)
   [ $rc = 0 ] || { pg_why "${ERRF:-$TMPD/err}"; bail 1; }
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
@@ -224,7 +225,7 @@ aw_running() {
 # from the caller instead of a pipe makes the /proc reopen fail: tando mcp's side.)
 # bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
 # { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
-PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL=""
+PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL="" PG_ACT=""
 pg_open() { # N command
   case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
   ( : >&"$1" ) 2> /dev/null || usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
@@ -326,12 +327,13 @@ pg_act() {
 }
 # pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed (only
 # where PG_FAIL=build was set: the --ref checkout, the dependency install, the build), or a stop
-# before anything reached the server (refused=not_started); after release=: unknown
+# before anything reached the server (refused=not_started); after release= or once activate was
+# sent: unknown. A power call whose ssh never connected (status 255) is not_started, else failed
 pg_end() {
   [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
-  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
+  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL$PG_ACT" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
   elif [ "$1" = 0 ]; then pg_result ok
-  elif [ -n "$PG_REL" ]; then pg_result unknown
+  elif [ -n "$PG_REL$PG_ACT" ]; then pg_result unknown
   elif [ -n "$PG_RUN" ]; then pg_result failed
   else
     case $1:$PG_LAST in
@@ -874,6 +876,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   { printf '%s\n%s\n' "$TOKEN" "${K_conf:-}"; [ -z "${PROV:-}" ] || printf 'prov=%s\n' "$PROV"; [ -z "${FORCE:-}" ] || echo force=1; } > "$TMPD/token"
   # (an activate that failed before it wrote the release id leaves the lease: given back, so the
   # next deploy need not wait for it; one with the id keeps it, end leaves that alone)
+  PG_ACT=1   # (from here the activation may be running on the server: a failure is unknown)
   if ! agent_raw sudo activate "$APP" "$build_total" "$UPLOAD_SECS" < "$TMPD/token" > "$TMPD/act"; then
     lease_giveback "$TMPD/token"; bail 1
   fi

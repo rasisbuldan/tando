@@ -666,6 +666,11 @@ check "U19m4 deploy --ref of a ref that does not exist: the checkout failed, bui
 check "U19n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_phase stage' 1)" "phase=stage refused=not_started result=not_started "
 check "U19o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
 check "U19p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "
+check "U19p2 pg_end: activate sent, no release id back (a dropped link): unknown, never not_started" eq "$(pge deploy 'pg_phase upload; PG_ACT=1' 1)" "phase=upload result=unknown "
+check "U19q2 agent_wait: a power call whose ssh never connected (255) is not_started" eq "$(pgs stop '
+  agent_raw() { return 255; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running refused=not_started result=not_started "
+check "U19q3 agent_wait: one the server ran and failed is failed" eq "$(pgs stop '
+  agent_raw() { return 1; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=failed "
 check "U19q pg_end: a power call that began and failed" eq "$(pge stop 'PG_RUN=1; pg_phase running' 1)" "phase=running result=failed "
 check "U19r pg_end: nothing after a result" eq "$(pge deploy 'pg_result live' 1)" "result=live "
 check "U19s pg_why: the agent's refusals as codes" eq "$(pgs deploy '
