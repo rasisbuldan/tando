@@ -4,6 +4,7 @@
 #   scripts/release.sh                 version from VERSION; writes dist/tando-<v>.tar.gz(.sha256)
 #   scripts/release.sh --check         build twice in two directories and compare the bytes
 #   scripts/release.sh --out DIR       write elsewhere
+#   scripts/release.sh --unsigned      build without TANDO_SIGN_KEY (tests, packages; never publish it)
 #
 # Same input, same bytes: the archive is written by perl's Archive::Tar from a sorted file list,
 # with every entry's mtime set to SOURCE_DATE_EPOCH (default: the newest commit time, else 0),
@@ -19,21 +20,27 @@
 #
 # Signing: with TANDO_SIGN_KEY=<path to the release key> the archive and SHA256SUMS get a .sig
 # next to them (ssh-keygen -Y sign), which install.sh checks with the public key it carries. Without
-# it the build is unsigned and says so: never publish that (docs/RELEASING.md).
+# it the build stops, unless --unsigned asks for an unsigned one (docs/RELEASING.md).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-out=$ROOT/dist check=0
+out=$ROOT/dist check=0 unsigned=0
 while [ $# -gt 0 ]; do
   case $1 in
     --out) out=${2:?--out needs a directory}; shift;;
     --check) check=1;;
+    --unsigned) unsigned=1;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
     *) echo "release: unknown argument $1" >&2; exit 2;;
   esac
   shift
 done
 
+# a release is signed: no key is an error before anything is built (--check publishes nothing)
+if [ -z "${TANDO_SIGN_KEY:-}" ] && [ "$unsigned" = 0 ] && [ "$check" = 0 ]; then
+  echo "release: TANDO_SIGN_KEY is not set: a release must be signed (docs/RELEASING.md); --unsigned builds one for tests" >&2
+  exit 2
+fi
 V=$(tr -d ' \n' < VERSION 2> /dev/null)
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release: VERSION must be X.Y.Z (got '$V')" >&2; exit 2;; esac
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
@@ -136,4 +143,4 @@ echo "release: $(files "$ROOT/dist/server" | wc -l | tr -d ' ') files, SOURCE_DA
 echo "  ${out#"$ROOT"/}/tando-$V.tar.gz  $(wc -c < "$out/tando-$V.tar.gz" | tr -d ' ') bytes"
 echo "  $(cat "$out/tando-$V.tar.gz.sha256")"
 if [ -n "${TANDO_SIGN_KEY:-}" ]; then echo "  signed: tando-$V.tar.gz.sig, SHA256SUMS.sig"
-else echo "  UNSIGNED (TANDO_SIGN_KEY not set): do not publish this; install.sh refuses a release without a signature"; fi
+else echo "  UNSIGNED (--unsigned): do not publish this; install.sh refuses a release without a signature"; fi

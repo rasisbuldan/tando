@@ -35,7 +35,13 @@ mkdir -p "$H" "$STUB" "$A"
 export HOME=$H
 
 # ---- the archive -------------------------------------------------------------------------------
-"$ROOT/scripts/release-dashboard.sh" --skip-web --only "$PLAT" --out "$A" > "$E/rel.out" 2>&1; rc=$?
+# a release must be signed: without TANDO_SIGN_KEY and --unsigned it stops before building (review S6)
+env -u TANDO_SIGN_KEY "$ROOT/scripts/release-dashboard.sh" --skip-web --only "$PLAT" --out "$E/nokey" > "$E/nokey.out" 2>&1; rc=$?
+check "a0u release-dashboard.sh without TANDO_SIGN_KEY or --unsigned fails and builds nothing (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "must be signed" "$E/nokey.out" && [ ! -e "$E/nokey" ]'
+env -u TANDO_SIGN_KEY "$ROOT/scripts/release.sh" --out "$E/nokey2" > "$E/nokey2.out" 2>&1; rc=$?
+check "a0v release.sh likewise (rc=$rc)" eval '[ $rc != 0 ] && grep -q "must be signed" "$E/nokey2.out" && [ ! -e "$E/nokey2" ]'
+"$ROOT/scripts/release-dashboard.sh" --unsigned --skip-web --only "$PLAT" --out "$A" > "$E/rel.out" 2>&1; rc=$?
 [ "$rc" = 0 ] || cat "$E/rel.out" >&2
 check "a0 release-dashboard.sh builds $ASSET and its .sha256 (rc=$rc, $(wc -c < "$A/$ASSET" 2> /dev/null | tr -d ' ') bytes)" \
   eval 'test "$rc" = 0 && test -s "$A/$ASSET" && test -s "$A/$ASSET.sha256" && grep -q "$ASSET\$" "$A/$ASSET.sha256"'
@@ -161,7 +167,7 @@ check "d4 an unsigned URL installs with the --sha256 given (rc=$rc)" eval 'test 
 
 # a checkout's own build (install.sh makes one when the add-on is stale): X.Y.Z+<sha>, from a path
 fresh
-"$ROOT/scripts/release-dashboard.sh" --skip-web --only "$PLAT" --version "$V+abc1234" --out "$E/co" > "$E/co.out" 2>&1
+"$ROOT/scripts/release-dashboard.sh" --unsigned --skip-web --only "$PLAT" --version "$V+abc1234" --out "$E/co" > "$E/co.out" 2>&1
 r addon install dashboard --from "$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz" --sha256 "$(cut -d' ' -f1 < "$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz.sha256")" > "$E/c1.out" 2>&1; rc=$?
 r addon status > "$E/c1s.out" 2>&1
 check "c1 a checkout's build $V+abc1234 installs from a path; status shows the binary's version and the other commit (rc=$rc)" \

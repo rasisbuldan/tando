@@ -18,15 +18,22 @@ export TANDO_SIGN_KEY=~/.ssh/tando-release     # the release key (see "Signing")
 scripts/release.sh                             # dist/tando-0.2.3.tar.gz, .sha256, .sig, SHA256SUMS(.sig)
 scripts/release-dashboard.sh                   # dist/tando-dash-0.2.3-<platform>.tar.gz, .sha256, .sig
 scripts/release.sh --check                     # optional: builds twice (Go from an empty cache), compares bytes
-git tag -a v0.2.3 -m 'tando 0.2.3' && git push origin v0.2.3
-gh release create v0.2.3 dist/tando-0.2.3.tar.gz* dist/SHA256SUMS* dist/tando-dash-0.2.3-* install.sh \
-  --notes-file <(sed -n '/^## 0.2.3/,/^## /p' CHANGELOG.md | sed '$d')
+v=0.2.3 files="dist/tando-$v.tar.gz dist/tando-$v.tar.gz.sig dist/tando-$v.tar.gz.sha256 dist/SHA256SUMS dist/SHA256SUMS.sig"
+for p in darwin-universal linux-amd64 linux-arm64; do
+  files="$files dist/tando-dash-$v-$p.tar.gz dist/tando-dash-$v-$p.tar.gz.sig dist/tando-dash-$v-$p.tar.gz.sha256"
+done
+ls $files > /dev/null &&                       # every file there, each .sig too, or stop here
+git tag -a v$v -m "tando $v" && git push origin v$v &&
+gh release create v$v $files install.sh --notes-file <(sed -n "/^## $v/,/^## /p" CHANGELOG.md | sed '$d')
 ```
 
-`scripts/release.sh` signs only with `TANDO_SIGN_KEY` set, and checks each signature against
-`lib/release-keys` right after making it: a key that is not listed there fails the release, since
-every user would refuse it. Without the variable it builds and prints `UNSIGNED`: never publish
-that, because install.sh refuses a download without a signature.
+The files are named one by one, each archive with its `.sig`: a missing signature stops the
+upload before the tag.
+
+`scripts/release.sh` and `scripts/release-dashboard.sh` stop at once without `TANDO_SIGN_KEY`
+(`--unsigned` builds an unsigned one, for tests and packages: never publish it). Each signature is
+checked against `lib/release-keys` right after it is made: a key that is not listed there fails the
+release, since every user would refuse it.
 
 The archive holds `tando-<v>/` with `bin/tando`, `lib/*.sh`, `server/*` (the shell programs),
 `server/linux-amd64/<name>` and `server/linux-arm64/<name>` (the Go server programs, see

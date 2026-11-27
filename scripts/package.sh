@@ -37,7 +37,9 @@ sha256() {
 archive() {
   if [ ! -f "$A" ]; then
     say "building dist/tando-$V.tar.gz (scripts/release.sh)" >&2
-    scripts/release.sh > /dev/null || die "scripts/release.sh failed"
+    # (signed when TANDO_SIGN_KEY is set; the packages carry no .sig)
+    us=--unsigned; [ -z "${TANDO_SIGN_KEY:-}" ] || us=""
+    scripts/release.sh ${us:+"$us"} > /dev/null || die "scripts/release.sh failed"
   fi
   local want got
   want=$(cut -d' ' -f1 < "$A.sha256" 2> /dev/null) || die "missing $A.sha256"

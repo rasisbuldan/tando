@@ -6,6 +6,7 @@
 #   scripts/release-dashboard.sh --only P[,P]     only these: darwin-universal, linux-amd64, linux-arm64
 #   scripts/release-dashboard.sh --skip-web       do not build the web app (the placeholder page is embedded; tests)
 #   scripts/release-dashboard.sh --check          build twice (second time with an empty Go cache), compare the bytes
+#   scripts/release-dashboard.sh --unsigned       build without TANDO_SIGN_KEY (tests, a checkout's own build)
 #   scripts/release-dashboard.sh --version V      call it V (X.Y.Z, or X.Y.Z+<sha>[-dirty] for a checkout's own
 #                                                 build: install.sh does that when the installed add-on is stale)
 #
@@ -24,13 +25,14 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-V="" out=$ROOT/dist check=0 only="darwin-universal linux-amd64 linux-arm64" web=1
+V="" out=$ROOT/dist check=0 unsigned=0 only="darwin-universal linux-amd64 linux-arm64" web=1
 while [ $# -gt 0 ]; do
   case $1 in
     --out) out=${2:?--out needs a directory}; shift;;
     --only) only=$(printf '%s' "${2:?--only needs a platform list}" | tr ',' ' '); shift;;
     --skip-web) web=0;;
     --check) check=1;;
+    --unsigned) unsigned=1;;
     --version) V=${2:?--version needs X.Y.Z}; shift;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
     *) echo "release-dashboard: unknown argument $1" >&2; exit 2;;
@@ -40,6 +42,10 @@ done
 for p in $only; do
   case $p in darwin-universal|linux-amd64|linux-arm64) ;; *) echo "release-dashboard: unknown platform $p" >&2; exit 2;; esac
 done
+if [ -z "${TANDO_SIGN_KEY:-}" ] && [ "$unsigned" = 0 ] && [ "$check" = 0 ]; then
+  echo "release-dashboard: TANDO_SIGN_KEY is not set: a release must be signed (docs/RELEASING.md); --unsigned builds one for tests" >&2
+  exit 2
+fi
 command -v go > /dev/null 2>&1 || { echo "release-dashboard: Go is needed" >&2; exit 2; }
 [ -n "$V" ] || V=$(tr -d ' \n' < addons/dashboard/VERSION 2> /dev/null)
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release-dashboard: the version must be X.Y.Z (got '$V')" >&2; exit 2;; esac

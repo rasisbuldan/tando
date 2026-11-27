@@ -101,7 +101,7 @@ check "I0 tando-install-recover is executable and parses" eval '[ -x server/tand
 # the release archive (about 30 s, reads only the checkout) is built while the first install and its
 # checks run; I2 waits for it
 rm -rf "${E:?}/dist"
-/bin/bash scripts/release.sh --out "$E/dist" > "$E/rel.out" 2>&1 &
+/bin/bash scripts/release.sh --unsigned --out "$E/dist" > "$E/rel.out" 2>&1 &
 relpid=$!
 
 P1=$E/p-checkout

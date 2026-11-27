@@ -328,7 +328,7 @@ dash_refresh() {
   run ./install.sh again, or remove it (tando addon uninstall dashboard)"
       return 0
     fi
-    "$src/scripts/release-dashboard.sh" --only "$plat" --version "$want" --out "$tmp/dash" > "$tmp/dash.out" 2>&1 &&
+    "$src/scripts/release-dashboard.sh" --unsigned --only "$plat" --version "$want" --out "$tmp/dash" > "$tmp/dash.out" 2>&1 &&
       f=$tmp/dash/tando-dash-$want-$plat.tar.gz && [ -f "$f" ] ||
       { sed 's/^/  /' "$tmp/dash.out" | tail -5 >&2; say "warning: could not build the dashboard add-on (scripts/release-dashboard.sh)"; return 0; }
     set -- --from "$f" --sha256 "$(cut -d' ' -f1 < "$f.sha256")"   # (built here, just now)
