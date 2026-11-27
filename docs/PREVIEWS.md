@@ -6,7 +6,10 @@ Design note and reference for two features of 0.3.0. Commands: docs/COMMANDS.md 
 ## Preview apps
 
 A preview is a temporary copy of an app for one branch: `<app>-<branch>`, on its own link
-(`<app>-<branch>.<apps_domain>`), made by `tando preview up` or by a pull request in CI.
+(`<app>-<branch>.<apps_domain>`), made by `tando preview up` or by a pull request in CI. `tando ci github --previews` writes the
+GitHub Actions workflow for that: a preview per pull request, one sticky comment with the link,
+removed when the pull request closes (docs/CI.md). `tando preview up --ref <commit>` deploys that
+commit from a clean checkout, so the release records its commit and the branch.
 
 **What it is.** An ordinary tando app (own user, port, unit, Caddy site, deploy history) that the
 server makes from its parent's settings:
