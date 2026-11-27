@@ -608,5 +608,9 @@ check "U41d ... and not without a migx row" eval '[[ $(rs "$rel") != *"is newer 
 check "U42 run-activation's backup failure hint is conditional on prerel being 1" eval '
   ! grep -q "prerel:+ (tando up --force" "$ROOT/server/tando-agent" && grep -q "((prerel)) && echo \" (tando up --force goes on" "$ROOT/server/tando-agent"'
 
+# ---- B6 the symlink checks compare with the resolved release directory (a symlinked /opt/tando/apps)
+b6pat='== "$(readlink -f "$rel")/'
+check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

@@ -306,5 +306,14 @@ pc() { printf 'check=1\nrecipe=next\nstart=node server.js\nhealth=/health\nmemor
 check "K32 path = /../x, /a/../.. and /./a are refused (they would put the shared files outside the app's directory); /shop is not" \
   eval 'pc /../x | grep -q "bad path" && pc /a/../.. | grep -q "bad path" && pc /./a | grep -q "bad path" && ! pc /shop | grep -q "bad path"'
 
+# /opt/tando/apps is a symlink (the data moved to a bigger volume): skew protection still works (the
+# trees are compared with the resolved release directory, not the literal one)
+"$SSH" 'sudo mv /opt/tando/apps /opt/tando/apps.real && sudo ln -s apps.real /opt/tando/apps'
+sv_release 10; deploy sv "$SV" svl10; rc=$?
+sv_release 11; deploy sv "$SV" svl11; rc2=$?
+check "K33 with /opt/tando/apps a symlink (rc=$rc/$rc2): v10's hashed file still answers after v11 went live, and the deploy did not say it could not share" \
+  eval '[ $rc = 0 ] && [ $rc2 = 0 ] && [ "$(code sv /assets/index-R10abcdef.js)" = 200 ] && ! grep -q "could not all be shared" "$E/svl11.log"'
+"$SSH" 'sudo rm /opt/tando/apps && sudo mv /opt/tando/apps.real /opt/tando/apps'
+
 for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done

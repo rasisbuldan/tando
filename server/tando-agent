@@ -2300,7 +2300,8 @@ assets_link() {
     [[ $(readlink -m "$root") == "$(readlink -m "$D/assets")"/* ]] || return 1
     # (a tree tando will not share fails the whole link: its prefix must not be mounted, or an
     # older release's files would answer paths the live release has)
-    [[ $(readlink -f "$src") == "$src" ]] || return 1
+    # (resolved against the resolved release: /opt/tando or its apps/ may itself be a symlink)
+    [[ $(readlink -f "$src") == "$(readlink -f "$rel")/$dir" ]] || return 1
     # at most ASSETS_MAX files per tree: root's work per deploy stays bounded
     (($(find "$src" -type f | head -n $((ASSETS_MAX + 1)) | wc -l) <= ASSETS_MAX)) ||
       { echo "tando-agent: $dir has over $ASSETS_MAX files: not shared (the app answers them)" >&2; return 1; }
@@ -6169,7 +6170,7 @@ make_writable() { # release dir
     [[ -L $rel/$d ]] && fail "writable directory $d is a symlink in the release"
     [[ -e $rel/$d && ! -d $rel/$d ]] && fail "writable path $d is not a directory"
     mkdir -p "$rel/$d"
-    [[ $(readlink -f "$rel/$d") == "$rel/$d" ]] || fail "writable directory $d goes through a symlink"
+    [[ $(readlink -f "$rel/$d") == "$(readlink -f "$rel")/$d" ]] || fail "writable directory $d goes through a symlink"
     chown -RhP "$AU:$AU" "$rel/$d"
     chmod -R u+w "$rel/$d"
   done
