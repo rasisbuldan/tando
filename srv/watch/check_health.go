@@ -19,11 +19,13 @@ func queueProbe(t *tick, a *appTick) {
 	if a.idle { // (idle_stop) asked on its port: a probe through Caddy would keep it from going idle
 		if port := a.conf["port"]; decimal.IsDigits(port) && a.unit["ActiveState"] == "active" {
 			a.probeURL = "http://127.0.0.1:" + port + a.conf["path"] + or(a.conf["health"], "/")
+			a.probeDirect = true
 		}
 		return
 	}
 	if cu := a.conf["check_url"]; cu != "" { // adopted app behind a hand-written Caddy site: its own address
 		a.probeURL = cu + a.conf["path"] + or(a.conf["health"], "/")
+		a.probeDirect = true
 		return
 	}
 	scheme := "https://"
@@ -55,7 +57,7 @@ func checkHealth(t *tick) {
 	var queued []*appTick
 	for _, a := range t.apps {
 		if a.probeURL != "" {
-			reqs = append(reqs, probeReq{a.probeURL})
+			reqs = append(reqs, probeReq{a.probeURL, a.probeDirect})
 			queued = append(queued, a)
 		}
 	}
