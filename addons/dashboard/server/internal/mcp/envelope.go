@@ -98,7 +98,7 @@ const defaultCut = 2000
 
 // cleanUntrusted: every Untrusted string in v (a pointer) is sanitised, masked and cut; returns
 // whether any is non-empty and how many masks were made
-func cleanUntrusted(v reflect.Value, rd *Redactor, maxCut int) (any bool, masked int) {
+func cleanUntrusted(v reflect.Value, rd *Redactor, maxCut int, done map[string]bool) (any bool, masked int) {
 	var walk func(v reflect.Value, cutAt int)
 	walk = func(v reflect.Value, cutAt int) {
 		switch v.Kind() {
@@ -133,7 +133,10 @@ func cleanUntrusted(v reflect.Value, rd *Redactor, maxCut int) (any bool, masked
 			if v.Type() != reflect.TypeOf(Untrusted("")) || v.Len() == 0 {
 				return
 			}
-			s, n := rd.clean(v.String())
+			s, n := v.String(), 0
+			if !done[s] { // (a log line was masked with its neighbours already: only cut)
+				s, n = rd.clean(s)
+			}
 			s, _ = cut(s, cutAt)
 			masked += n
 			any = true

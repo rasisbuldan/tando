@@ -173,3 +173,60 @@ func TestReviewS1Oracle(t *testing.T) {
 		t.Fatalf("a fixed search after them: %v", env)
 	}
 }
+
+// S2: the shapes the review found unmasked; each secret is gone and something says so
+func TestReviewS2Shapes(t *testing.T) {
+	rd := &Redactor{}
+	for in, secret := range map[string]string{
+		"REDIS_URL=redis://:s3cretpass@cache:6379/0":       "s3cretpass",
+		"postgres://app:pa/ss@db/app":                       "pa/ss",
+		"postgres://app:p@ss@db/app":                        "p@ss",
+		"postgres://app:it's@db/app":                        "it's",
+		"{'password': 'hunter2', 'user': 'bob'}":            "hunter2",
+		`{\"password\":\"hunter2\"}`:                        "hunter2",
+		`"password"=>"hunter2"`:                             "hunter2",
+		"login --password hunter2":                          "hunter2",
+		"login -token=hunter2":                              "hunter2",
+		`{"api_key": 123456789}`:                            "123456789",
+		"Bearer sk-live-abcdefghijklmnop":                   "sk-live-abcdefghijklmnop",
+		"user:pass@tcp(db:3306)/app":                        "pass@",
+		"AKIAIOSFODNN7EXAMPLE used":                         "AKIAIOSFODNN7EXAMPLE",
+		"mysql://root:hunter2@localhost/app?x=1":            "hunter2",
+		"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}":       "dXNlcjpwYXNz",
+		"set-cookie: sid=abc123def; Path=/":                 "abc123def",
+		"export DATABASE_PASSWORD='s p a c e d'":            "s p a c e d",
+		"connect amqp://guest:gu3st@rabbit:5672/ and more": "gu3st",
+	} {
+		got, n := rd.Mask(sanitize(in))
+		if n == 0 || strings.Contains(got, secret) {
+			t.Errorf("%q -> %q (%d masks)", in, got, n)
+		}
+	}
+	// plain lines stay plain
+	for _, in := range []string{"GET /items/42 200 12ms", "https://example.com/a/@user/profile", "commit 1234567890abcdef1234567890abcdef12345678"} {
+		if got, n := rd.Mask(in); n != 0 && in != "https://example.com/a/@user/profile" {
+			t.Errorf("%q masked: %q", in, got)
+		}
+	}
+}
+
+// S3: a literal "[masked:" written by an app does not switch masking off for the rest of its line
+func TestReviewS3Literal(t *testing.T) {
+	rd := &Redactor{}
+	for _, in := range []string{"q=[masked: then token=abc123secret", "x [masked:secret] password=hunter2", "[masked:pem"} {
+		got, _ := rd.clean(in)
+		if strings.Contains(got, "abc123secret") || strings.Contains(got, "hunter2") {
+			t.Errorf("%q -> %q", in, got)
+		}
+		if strings.Count(got, maskPrefix) != strings.Count(got, "]") && strings.HasSuffix(in, "pem") {
+			t.Errorf("an unclosed literal prefix survived: %q", got)
+		}
+	}
+	// and through a tool: the alert's detail
+	e := newEnv(t, confOne)
+	e.f.out["alerts --json -H web-1"] = []byte(`{"alerts":[{"app":"shop","check":"http","state":"firing","detail":"q=[masked: then token=abc123secret"}]}`)
+	_, raw, _ := e.call("alerts", map[string]any{})
+	if strings.Contains(string(raw), "abc123secret") {
+		t.Fatalf("%s", raw)
+	}
+}

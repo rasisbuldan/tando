@@ -434,6 +434,9 @@ func runLogsFetch(c *Call) *Out {
 	}
 	d := &logsData{Lines: fold(ls, q.chars, &c.drops)}
 	c.masked += countMasks(d.Lines)
+	for _, l := range d.Lines {
+		c.markDone(string(l.UntrustedText))
+	}
 	d.Shown = len(d.Lines)
 	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got <= q.n}
 	what := fmt.Sprintf("%d log lines of %s on %s", len(ls), c.app, c.host)
@@ -591,6 +594,9 @@ func runLogsSearch(c *Call) *Out {
 	}
 	d.Lines = fold(show, q.chars, &c.drops)
 	c.masked += countMasks(d.Lines)
+	for _, l := range d.Lines {
+		c.markDone(string(l.UntrustedText))
+	}
 	d.Shown = len(d.Lines)
 	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: len(ls) <= q.n}
 	sum := fmt.Sprintf("%d lines of %s on %s match", d.Matched, c.app, c.host)

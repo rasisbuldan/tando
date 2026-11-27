@@ -14,6 +14,20 @@ import (
 // controls except newline and tab, DEL, bidi overrides and isolates, zero-width characters; invalid
 // UTF-8 becomes U+FFFD.
 func sanitize(s string) string {
+	return neutral(strip(s))
+}
+
+// neutral: a literal "[masked:" in the input becomes "[masked\u2236" (a ratio sign): only the
+// masks this code makes have the real prefix, so text written by an app cannot switch the masking
+// of the rest of its line off (review S3)
+func neutral(s string) string {
+	if !strings.Contains(s, maskPrefix) {
+		return s
+	}
+	return strings.ReplaceAll(s, maskPrefix, "[masked\u2236")
+}
+
+func strip(s string) string {
 	clean := true
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -127,17 +141,61 @@ type maskRule struct {
 }
 
 var (
-	rePEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{1,40}-----[\s\S]*?(-----END [A-Z0-9 ]{1,40}-----|$)`)
-	// the base rules, in this order
+	rePEM    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{1,40}-----[\s\S]*?(-----END [A-Z0-9 ]{1,40}-----|$)`)
+	reScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]{0,31}://`)
+	// the base rules, in this order (after PEM blocks and URL credentials)
 	maskRules = []maskRule{
-		{"userinfo", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]{0,31}://([^/\s:@"'<>]{1,256}:[^/\s@"'<>]{1,256})@`), 1},
+		// a Go DSN: user:pass@tcp(host:port)/db
+		{"userinfo", regexp.MustCompile(`([A-Za-z0-9_.-]{1,64}:[^\s@/]{1,256})@(?:tcp|unix|udp)\(`), 1},
 		{"jwt", regexp.MustCompile(`eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}`), 0},
-		{"auth", regexp.MustCompile(`(?i)\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?([^\r\n"']+)`), 1},
-		{"cookie", regexp.MustCompile(`(?i)\b(?:set-)?cookie["']?\s*[:=]\s*["']?([^\r\n"']+)`), 1},
-		{"secret", regexp.MustCompile(`(?i)"[^"\n]{0,64}(?:key|secret|token|passw(?:or)?d|pwd)[^"\n]{0,64}"\s*:\s*"((?:[^"\\\n]|\\.)+)"`), 1},
-		{"secret", regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]{0,64}(?:key|secret|token|passw(?:or)?d|pwd)[A-Za-z0-9_.-]{0,64}\s*[=:]\s*("[^"\n]+"|'[^'\n]+'|[^\s,;&"'\[][^\s,;&"']*)`), 1},
+		{"auth", regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?([^\r\n"'\\]+)`), 1},
+		{"auth", regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{8,})`), 1},
+		{"cookie", regexp.MustCompile(`(?i)\b(?:set-)?cookie\\?["']?\s*[:=]\s*\\?["']?([^\r\n"'\\]+)`), 1},
+		{"aws", regexp.MustCompile(`\b(AKIA[0-9A-Z]{16})\b`), 1},
+		// a command line flag: --password x, -token=x
+		{"secret", regexp.MustCompile(`(?i)(?:^|\s)--?(?:password|passwd|pass|token|secret|api[-_]?key)(?:=|\s+)([^\s"']+)`), 1},
+		// key = value, key: value, "key": "value", 'key': 'value', "key"=>"value", {\"key\":\"value\"},
+		// numbers too
+		{"secret", regexp.MustCompile(`(?i)\\?["']?[A-Za-z0-9_.-]{0,64}(?:key|secret|token|passw(?:or)?d|pwd)[A-Za-z0-9_.-]{0,64}\\?["']?\s*(?:=>|[=:])\s*(\\?"(?:[^"\\\n]|\\[^"])*\\?"|'[^'\n]*'|[^\s,;&"'\[\]{}()]+)`), 1},
 	}
 )
+
+// maskUserinfo: scheme://user:pass@host with the user possibly empty (redis://:pass@) and the
+// password running to the LAST @ before the host (URL parsers split there): p@ss, pa/ss, it's
+func maskUserinfo(s string, n int) (string, int) {
+	idx := reScheme.FindAllStringIndex(s, -1)
+	if idx == nil {
+		return s, n
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range idx {
+		st := m[1]
+		if st < last {
+			continue
+		}
+		end := st
+		for end < len(s) && !strings.ContainsRune(" \t\r\n\"<>", rune(s[end])) {
+			end++
+		}
+		seg := s[st:end]
+		at := strings.LastIndexByte(seg, '@')
+		if at <= 0 {
+			continue
+		}
+		ui := seg[:at]
+		colon := strings.IndexByte(ui, ':')
+		if colon < 0 || strings.ContainsRune(ui[:colon], '/') || strings.HasPrefix(ui, maskPrefix) {
+			continue
+		}
+		b.WriteString(s[last:st])
+		b.WriteString(maskTok("userinfo"))
+		last = st + at
+		n++
+	}
+	b.WriteString(s[last:])
+	return b.String(), n
+}
 
 // Redactor: the base rules plus redact.extra of mcp.conf
 type Redactor struct {
@@ -150,6 +208,7 @@ func (rd *Redactor) Mask(s string) (string, int) {
 	if strings.Contains(s, "-----BEGIN ") {
 		s = rePEM.ReplaceAllStringFunc(s, func(string) string { n++; return maskTok("pem") })
 	}
+	s, n = maskUserinfo(s, n)
 	for _, r := range maskRules {
 		s, n = applyRule(s, r, n)
 	}

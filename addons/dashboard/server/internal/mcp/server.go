@@ -439,7 +439,16 @@ type Call struct {
 	rd       *Redactor
 	source   []string
 	argsV    any // the decoded arguments (a pointer to the tool's Args type)
-	masked   int // masks a tool made itself (the log tools mask before they fold)
+	masked   int             // masks a tool made itself (the log tools mask before they fold)
+	done     map[string]bool // class-3 strings a tool sanitised and masked itself
+}
+
+// markDone: s was sanitised and masked (with its neighbouring lines) by the tool
+func (c *Call) markDone(s string) {
+	if c.done == nil {
+		c.done = map[string]bool{}
+	}
+	c.done[s] = true
 }
 
 // Out: what a tool returns (the envelope is built from it)
@@ -488,12 +497,12 @@ func (c *Call) exec() *Envelope {
 	}
 	// class 3: sanitised, masked, cut; untrusted when any is there
 	if env.Data != nil {
-		u, n := cleanUntrusted(reflect.ValueOf(env.Data), c.rd, defaultCut)
+		u, n := cleanUntrusted(reflect.ValueOf(env.Data), c.rd, defaultCut, c.done)
 		env.Untrusted = env.Untrusted || u
 		env.Masked += n
 	}
 	if env.Error != nil {
-		u, n := cleanUntrusted(reflect.ValueOf(env.Error), c.rd, 600)
+		u, n := cleanUntrusted(reflect.ValueOf(env.Error), c.rd, 600, nil)
 		env.Untrusted = env.Untrusted || u
 		env.Masked += n
 	}

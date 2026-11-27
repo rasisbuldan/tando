@@ -572,6 +572,7 @@ func runErrorGet(c *Call) *Out {
 			c.masked += maskLines(raw, c.rd)
 			for _, l := range raw {
 				d.UntrustedSample = append(d.UntrustedSample, Untrusted(l.text))
+				c.markDone(l.text)
 			}
 			return &Out{Data: d, Summary: Const(fmt.Sprintf("exception group %s of %s on %s, %d sample lines.", fp, c.app, c.host, len(d.UntrustedSample))),
 				Hints: []Const{Const(`logs_search {` + hostApp + `, "query": <a word of the title>}`)}}
