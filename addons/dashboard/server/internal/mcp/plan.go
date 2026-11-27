@@ -360,7 +360,10 @@ func (c *Call) planDeploy(p *planData, ac *AppConf, ref string, ja J) *ErrBody {
 		conf, untracked = b, true
 		p.Escalations = append(p.Escalations, escConfUntracked)
 	}
-	kv := confLines(conf)
+	kv, perr := confLines(conf)
+	if perr != nil {
+		return deployFolder("the folder's tando.conf at that commit is not one the CLI reads (" + confWhy(perr) + ")")
+	}
 	if kv["app"] != c.app || (kv["host"] != "" && kv["host"] != c.host) {
 		return deployFolder("the folder's tando.conf at that commit names another app or host")
 	}
@@ -393,8 +396,15 @@ func (c *Call) planDeploy(p *planData, ac *AppConf, ref string, ja J) *ErrBody {
 		live = ""
 	}
 	if live != "" && !untracked {
-		if old, err := c.git("show", live+":./tando.conf"); err == nil {
-			okv := confLines(old)
+		old, err := c.git("show", live+":./tando.conf")
+		okv, perr := confLines(old)
+		if err != nil || perr != nil {
+			// the live commit's settings cannot be read: what changes is unknown, so it is not
+			// routine (review S1)
+			bc := true
+			p.BuildChanged = &bc
+			p.Escalations = append(p.Escalations, escBuildChanged)
+		} else {
 			changed := map[string]bool{}
 			for k := range kv {
 				if knownKey(k) && kv[k] != okv[k] {
@@ -464,6 +474,15 @@ func (c *Call) planDeploy(p *planData, ac *AppConf, ref string, ja J) *ErrBody {
 	}
 	_ = dr
 	return nil
+}
+
+// confWhy: a parse error as constants (a line number)
+func confWhy(err error) string {
+	m := regexp.MustCompile(`^(line [0-9]{1,7}: [a-z =]{1,40}|a NUL byte)`).FindString(err.Error())
+	if m == "" {
+		return "unreadable"
+	}
+	return m
 }
 
 func enumU(u []Untrusted) []string {

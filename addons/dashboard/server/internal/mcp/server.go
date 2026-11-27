@@ -69,8 +69,8 @@ type Server struct {
 	tok     tokens
 	git     Git
 	opt     opsTable
-	written map[string]int  // host/app written in this process (the cross-app rule): 1 reserved, 2 started
-	fw      forwards        // the studio forwards (database tools)
+	written map[string]int // host/app written in this process (the cross-app rule): 1 reserved, 2 started
+	fw      forwards       // the studio forwards (database tools)
 }
 
 type downState struct {

@@ -1,10 +1,10 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -84,17 +84,28 @@ func (g *ExecGit) Run(ctx context.Context, dir string, args ...string) ([]byte, 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	var out bytes.Buffer
-	cmd.Stdout = &limited{w: &out, n: 1 << 20}
+	lw := &limited{w: &out, n: 8 << 20}
+	cmd.Stdout = lw
 	err := cmd.Run()
+	if err == nil && lw.over {
+		err = ErrGitTooLarge // (never a part of it: the plan fails closed, review B3)
+	}
 	return out.Bytes(), err
 }
 
+// ErrGitTooLarge: git printed more than the plan reads
+var ErrGitTooLarge = errors.New("git printed more than 8 MB")
+
 type limited struct {
-	w *bytes.Buffer
-	n int
+	w    *bytes.Buffer
+	n    int
+	over bool
 }
 
 func (l *limited) Write(p []byte) (int, error) {
+	if l.w.Len()+len(p) > l.n {
+		l.over = true
+	}
 	if room := l.n - l.w.Len(); room > 0 {
 		if len(p) > room {
 			l.w.Write(p[:room])
@@ -105,24 +116,38 @@ func (l *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// confLines: tando.conf's "key = value" lines (comments and blank lines out); the last one wins
-func confLines(b []byte) map[string]string {
-	m := map[string]string{}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 64<<10), 64<<10)
-	for sc.Scan() {
-		l := strings.TrimSpace(sc.Text())
-		if l == "" || l[0] == '#' {
-			continue
-		}
-		k, v, ok := strings.Cut(l, "=")
-		if !ok {
-			continue
-		}
-		m[strings.TrimSpace(k)] = strings.TrimSpace(v)
+// confLines: tando.conf read as the CLI's conf_load reads it (review B3): every line, of any
+// length, to the last one even without a newline; a line that is empty or starts with # in
+// column 0 is skipped; any other line must have a =, the key and the value trimmed of
+// whitespace ([:space:]); the last value wins. A line without =, a NUL byte, or a key the CLI
+// does not know: the error (the CLI dies on those; the plan fails closed).
+func confLines(b []byte) (map[string]string, error) {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return nil, errors.New("a NUL byte")
 	}
-	return m
+	m := map[string]string{}
+	text := string(b)
+	text = strings.TrimSuffix(text, "\n")
+	for n, line := range strings.Split(text, "\n") {
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		i := strings.IndexByte(line, '=')
+		if i < 0 {
+			return nil, fmt.Errorf("line %d: no =", n+1)
+		}
+		k := strings.TrimFunc(line[:i], isConfSpace)
+		v := strings.TrimFunc(line[i+1:], isConfSpace)
+		if !knownKey(k) {
+			return nil, fmt.Errorf("line %d: a key the CLI does not know", n+1)
+		}
+		m[k] = v
+	}
+	return m, nil
 }
+
+// isConfSpace: bash's [:space:] in the C locale
+func isConfSpace(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' }
 
 // the tando.conf keys tando knows (lib/help-conf.txt), and the prefixed ones
 var confKeys = func() map[string]bool {
@@ -139,7 +164,7 @@ var confKeys = func() map[string]bool {
 	return m
 }()
 
-var reConfPrefixed = regexp.MustCompile(`^(job|worker)\.[a-z][a-z0-9-]{0,31}$`)
+var reConfPrefixed = regexp.MustCompile(`^(job\.[a-z][a-z0-9-]{0,31}(\.(timeout|spread|missed))?|worker\.[a-z][a-z0-9-]{0,20}(\.(memory|stop_timeout))?)$`)
 
 func knownKey(k string) bool { return confKeys[k] || reConfPrefixed.MatchString(k) }
 
