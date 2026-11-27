@@ -85,6 +85,7 @@ type agentFake struct {
 	strict  string    // tando.memory_strict as the server records it
 	code    [2]string // an app operator, cast or domain check running an app function (kind, name)
 	tamper  bool      // a role or database setting names tando.*
+	source  string    // pg_settings.source of it ("": no row)
 	block   bool      // the user's statement runs until cancelled
 }
 
@@ -98,7 +99,11 @@ func (a *agentFake) db() *fakeDB {
 			if a.tamper {
 				n = "1"
 			}
-			return step{cols: []string{"strict", "n"}, rows: [][]*string{{sp(a.strict), n2p(n)}}}
+			var src *string
+			if a.source != "" {
+				src = sp(a.source)
+			}
+			return step{cols: []string{"strict", "n", "source"}, rows: [][]*string{{sp(a.strict), n2p(n), src}}}
 		case sql == codeSQL:
 			st := step{cols: []string{"k", "nm"}, res: pgwire.Result{Tag: "SELECT"}}
 			if a.code[0] != "" {
@@ -590,8 +595,16 @@ func TestAgentHardenedGate(t *testing.T) {
 		{"data node, strict", "on", false, true, true},
 		{"data node, not strict", "off", false, true, false},
 		{"data node, faked", "on", true, true, false},
+		{"recorded, pg_settings says the configuration file", "on", false, true, true},
+		{"pg_settings says another source (a role's or database's SET)", "on", false, true, false},
 	} {
-		f := (&agentFake{exts: []string{"plpgsql"}, strict: c.strict, tamper: c.tamper}).db()
+		src := ""
+		if strings.Contains(c.name, "configuration file") {
+			src = "configuration file"
+		} else if strings.Contains(c.name, "another source") {
+			src = "user"
+		}
+		f := (&agentFake{exts: []string{"plpgsql"}, strict: c.strict, tamper: c.tamper, source: src}).db()
 		cfg := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
 			Agent: &Policy{}, CgroupRoot: dir + "/cg", MemWait: 50 * time.Millisecond}
@@ -760,5 +773,12 @@ func TestAppFuncsCondition(t *testing.T) {
 	}
 	if !strings.Contains(funcSQL, appFuncs) || !strings.Contains(codeSQL, appFuncs) {
 		t.Fatal("funcSQL and codeSQL must share appFuncs")
+	}
+}
+
+// Re-review RS2-2: the fake check is case-insensitive ("TANDO".memory_strict) and reads the source
+func TestMemSQLCaseAndSource(t *testing.T) {
+	if !strings.Contains(memSQL, "pg_catalog.lower(c)") || !strings.Contains(memSQL, "pg_settings") || !strings.Contains(memSQL, "s.source") {
+		t.Fatal(memSQL)
 	}
 }

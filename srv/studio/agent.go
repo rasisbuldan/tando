@@ -279,11 +279,16 @@ func (x *txn) pinned(fn func() error) error {
 
 // memSQL: the database server's own record of its memory mode (tando-agent pg_memory_fact:
 // tando.memory_strict in its configuration file, on when vm.overcommit_memory = 2 and the commit
-// limit is no more than RAM + swap), and whether any role's or database's setting names a tando.
-// parameter (ALTER ROLE ... SET tando.memory_strict = on would fake it: refused then)
+// limit is no more than RAM + swap); whether any role's or database's setting names a tando.
+// parameter in any case (ALTER ROLE ... SET "TANDO".memory_strict = on would fake it: refused
+// then; re-review RS2-2: GUC names are case-insensitive); and where pg_settings shows the
+// parameter, its source, which must be the configuration file. (Both: a placeholder parameter
+// may be missing from pg_settings, and a role's setting is in pg_db_role_setting either way.)
 const memSQL = `SELECT pg_catalog.current_setting('tando.memory_strict', true),
   (SELECT pg_catalog.count(*) FROM pg_catalog.pg_db_role_setting d, pg_catalog.unnest(d.setconfig) c
-   WHERE c OPERATOR(pg_catalog.~~) 'tando.%')::pg_catalog.text`
+   WHERE pg_catalog.lower(c) OPERATOR(pg_catalog.~~) 'tando.%')::pg_catalog.text,
+  (SELECT s.source::pg_catalog.text FROM pg_catalog.pg_settings s
+   WHERE pg_catalog.lower(s.name::pg_catalog.text) OPERATOR(pg_catalog.=) 'tando.memory_strict')`
 
 // hardened: one agent query cannot get the database's backend OOM-killed (review B1). PostgreSQL
 // has no cap on a backend's memory; with the kernel's defaults one query can grow a backend until
@@ -309,8 +314,9 @@ func (x *txn) hardened() error {
 		return nil
 	}
 	remote := s.cfg.PGRootCert != ""
-	rows, err := x.query(2, memSQL)
-	if err == nil && len(rows) == 1 && str(rows[0][0]) == "on" && str(rows[0][1]) == "0" {
+	rows, err := x.query(3, memSQL)
+	if err == nil && len(rows) == 1 && strings.EqualFold(str(rows[0][0]), "on") && str(rows[0][1]) == "0" &&
+		(rows[0][2] == nil || str(rows[0][2]) == "configuration file") {
 		return nil
 	}
 	if remote {
