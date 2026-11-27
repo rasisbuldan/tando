@@ -138,6 +138,19 @@ func TestLiveAgent(t *testing.T) {
 	if _, got, body := run(s, "SELECT * FROM sessions_2026_12"); got != "scope" {
 		t.Errorf("new partition: %s", body)
 	}
+	// review S6: an overload planted in public must not empty db_deny (the guard queries are qualified)
+	sql(`CREATE FUNCTION public.lower(name) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT 'x'$$;
+	ALTER FUNCTION public.lower(name) OWNER TO ` + role)
+	if _, got, body := run(s, "SELECT token FROM sessions_2026_10"); got != "scope" {
+		t.Errorf("planted lower(name): %s", body)
+	}
+	sql("DROP FUNCTION public.lower(name)")
+	// review S8: pgcrypto is not on the allow-list (crypt with gen_salt('bf', 31) runs past the clock)
+	sql("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+	if _, got, body := run(s, "SELECT 1"); got != "extension_not_allowed" {
+		t.Errorf("pgcrypto: %s", body)
+	}
+	sql("DROP EXTENSION pgcrypto")
 	// dblink present: every query refused, naming it; allowed by db_extensions, it still runs
 	// only through its functions, and a Foreign Scan stays refused
 	sql("CREATE EXTENSION dblink")

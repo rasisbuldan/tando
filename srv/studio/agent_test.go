@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,10 @@ type agentFake struct {
 func (a *agentFake) db() *fakeDB {
 	f := newFake(func(sql string) step {
 		switch {
+		case sql == pinSQL:
+			return step{cols: []string{"p", "s"}, rows: [][]*string{{sp(`"$user", public`), sp("pg_catalog, pg_temp")}}}
+		case sql == unpinSQL:
+			return step{cols: []string{"s"}, rows: [][]*string{{sp(`"$user", public`)}}}
 		case sql == extSQL:
 			if a.extErr {
 				return step{res: pgwire.Result{Err: &pgwire.Error{Code: "42501", Message: "permission denied for table pg_extension"}}}
@@ -163,14 +168,15 @@ func userRan(f *fakeDB, sql string) bool {
 // The order inside the transaction: the extension list, db_deny's expansion, the plan, the
 // statement; then ROLLBACK and DISCARD ALL as for every request.
 func TestAgentSequence(t *testing.T) {
-	a := &agentFake{exts: []string{"plpgsql", "pgcrypto"}}
+	a := &agentFake{exts: []string{"plpgsql", "pg_trgm"}}
 	f := a.db()
 	s := newAgent(t, f, &Policy{Deny: []string{"public.sessions"}}, 30*time.Second)
 	code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT 1"})
 	if code != 200 || r.Error != nil {
 		t.Fatalf("%d %s", code, body)
 	}
-	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + extSQL, "exec " + denySQL, "exec SELECT 1", "simple ROLLBACK", "simple DISCARD ALL"}
+	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + pinSQL, "exec " + extSQL, "exec " + denySQL, "exec " + unpinSQL,
+		"exec SELECT 1", "simple ROLLBACK", "simple DISCARD ALL"}
 	if got := f.Calls(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -187,6 +193,8 @@ func TestAgentExtensionGate(t *testing.T) {
 		ext  string // "" passes; else the error's extension ("-": none named)
 	}{
 		{"allow-listed only", agentFake{exts: []string{"plpgsql", "pg_trgm", "uuid-ossp", "vector"}}, Policy{}, ""},
+		{"pgcrypto (crypt with a huge cost runs past the clock)", agentFake{exts: []string{"pgcrypto"}}, Policy{}, "pgcrypto"},
+		{"pgcrypto by the operator", agentFake{exts: []string{"pgcrypto"}}, Policy{Extensions: []string{"pgcrypto"}}, ""},
 		{"dblink present", agentFake{exts: []string{"dblink", "plpgsql"}}, Policy{}, "dblink"},
 		{"http present", agentFake{exts: []string{"http"}}, Policy{}, "http"},
 		{"tablefunc (crosstab runs SQL text)", agentFake{exts: []string{"tablefunc"}}, Policy{}, "tablefunc"},
@@ -316,17 +324,12 @@ func TestAgentCapsAndCodes(t *testing.T) {
 		}
 	}
 	for _, c := range f.Calls() {
-		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL {
+		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL && c != "exec "+pinSQL && c != "exec "+unpinSQL {
 			t.Errorf("a refused statement reached the server: %s", c)
 		}
 	}
 	// info states the agent caps
-	f2 := newFake(func(sql string) step {
-		if sql == extSQL {
-			return step{cols: []string{"e"}, rows: [][]*string{{sp("plpgsql")}}}
-		}
-		return step{res: pgwire.Result{Tag: "SELECT 0"}}
-	})
+	f2 := (&agentFake{exts: []string{"plpgsql"}}).db()
 	s2 := newAgent(t, f2, &Policy{}, 30*time.Second)
 	if code, _, body := agentQuery(t, s2, map[string]any{"sql": "SELECT 1"}); code != 200 {
 		t.Fatal(body)
@@ -409,7 +412,7 @@ func TestAgentPolicyEndpoint(t *testing.T) {
 }
 
 func TestPolicyCheckAndArgs(t *testing.T) {
-	bad := []Policy{{Extensions: []string{"Dblink"}}, {Extensions: []string{"a,b"}}, {Extensions: []string{""}},
+	bad := []Policy{{Extensions: []string{"Dblink"}}, {Extensions: []string{"-"}}, {Extensions: []string{"--x"}}, {Extensions: []string{"a,b"}}, {Extensions: []string{""}},
 		{Deny: []string{"public.sessions; DROP"}}, {Deny: []string{"a.b.c"}}, {Deny: []string{`"x"`}}, {Deny: []string{"a}"}},
 		{Deny: make([]string, AgentMaxNames+1)}}
 	for _, p := range bad {
@@ -452,5 +455,33 @@ func TestStandardStringsPinned(t *testing.T) {
 		Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }})
 	if err == nil || !strings.Contains(err.Error(), "standard_conforming_strings") {
 		t.Fatalf("connected with it off: %v", err)
+	}
+}
+
+// Review S6: the guard queries name every function, operator and type with its schema (an app's
+// public.lower(name) or a type called text must not change them), and run with search_path pinned
+func TestGuardSQLQualified(t *testing.T) {
+	call := regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.]*)\s*\(`)
+	cast := regexp.MustCompile(`::\s*([A-Za-z_][A-Za-z0-9_.]*)`)
+	bareOp := regexp.MustCompile(`(^|[^(.])(=|<>|\|\||!~|~)\s`)
+	for name, q := range map[string]string{"pin": pinSQL, "unpin": unpinSQL, "ext": extSQL, "deny": denySQL} {
+		for _, m := range call.FindAllStringSubmatch(q, -1) {
+			switch f := strings.ToLower(m[1]); {
+			case strings.HasPrefix(f, "pg_catalog."), f == "any", f == "lateral", f == "d", f == "operator", f == "as":
+			default:
+				t.Errorf("%s: unqualified call %s(", name, m[1])
+			}
+		}
+		for _, m := range cast.FindAllStringSubmatch(q, -1) {
+			if !strings.HasPrefix(m[1], "pg_catalog.") {
+				t.Errorf("%s: unqualified cast ::%s", name, m[1])
+			}
+		}
+		if m := bareOp.FindString(q); m != "" {
+			t.Errorf("%s: unqualified operator %q", name, m)
+		}
+	}
+	if got := pgArray([]string{"public.sessions", "null"}); got != `{"public.sessions","null"}` {
+		t.Errorf("pgArray: %s", got)
 	}
 }

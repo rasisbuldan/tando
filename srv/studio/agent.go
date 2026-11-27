@@ -58,7 +58,10 @@ const (
 
 // AllowedExtensions: extensions without a function that reaches the network or the file system
 // or runs SQL given as text (SPEC 7.3). Anything else needs the operator's db_extensions.
-var AllowedExtensions = []string{"plpgsql", "pgcrypto", "uuid-ossp", "citext", "pg_trgm", "btree_gin",
+//
+// Not pgcrypto (review S8): crypt() with gen_salt('bf', 31) is 2^31 rounds in C, past the
+// clock; an operator who wants it adds it to db_extensions.
+var AllowedExtensions = []string{"plpgsql", "uuid-ossp", "citext", "pg_trgm", "btree_gin",
 	"btree_gist", "unaccent", "hstore", "ltree", "vector", "pg_stat_statements"}
 
 // Policy: an agent session's settings, from the operator's mcp.conf (db_extensions, db_deny)
@@ -68,7 +71,7 @@ type Policy struct {
 }
 
 var (
-	extRe  = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
+	extRe  = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,62}$`)
 	denyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]{0,62}(\.[A-Za-z_][A-Za-z0-9_$]{0,62})?$`)
 )
 
@@ -114,24 +117,32 @@ type agentRefusal struct {
 func (e *agentRefusal) Error() string { return e.msg }
 
 const (
-	extSQL = `SELECT extname::text FROM pg_catalog.pg_extension ORDER BY 1`
+	// The guard queries name every function, operator and type with its schema (and run with
+	// search_path pinned to pg_catalog, pinSQL): an app's public.lower(name) or a type called text
+	// must not change what they find (the CVE-2018-1058 pattern), nor run app code inside them.
+	pinSQL   = `SELECT pg_catalog.current_setting('search_path'), pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)`
+	unpinSQL = `SELECT pg_catalog.set_config('search_path', $1, true)`
+	extSQL   = `SELECT e.extname::pg_catalog.text FROM pg_catalog.pg_extension e ORDER BY 1`
 	// denySQL: the db_deny entries ($1 schema.name, $2 bare names; lowercased, as the match is)
 	// with their partitions and inheritance children and the views and materialised views on
 	// any of them, recursively (UNION: each relation once, so it ends)
 	denySQL = `WITH RECURSIVE d(oid) AS (
-  SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  WHERE lower(n.nspname) || '.' || lower(c.relname) = ANY ($1::text[]) OR lower(c.relname) = ANY ($2::text[])
+  SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+  WHERE pg_catalog.textcat(pg_catalog.textcat(pg_catalog.lower(n.nspname::pg_catalog.text), '.'), pg_catalog.lower(c.relname::pg_catalog.text))
+      OPERATOR(pg_catalog.=) ANY ($1::pg_catalog.text[])
+    OR pg_catalog.lower(c.relname::pg_catalog.text) OPERATOR(pg_catalog.=) ANY ($2::pg_catalog.text[])
 UNION
   SELECT k.oid FROM d CROSS JOIN LATERAL (
-    SELECT i.inhrelid AS oid FROM pg_catalog.pg_inherits i WHERE i.inhparent = d.oid
+    SELECT i.inhrelid AS oid FROM pg_catalog.pg_inherits i WHERE i.inhparent OPERATOR(pg_catalog.=) d.oid
     UNION ALL
-    SELECT r.ev_class FROM pg_catalog.pg_depend dp JOIN pg_catalog.pg_rewrite r ON r.oid = dp.objid
-    WHERE dp.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass
-      AND dp.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
-      AND dp.refobjid = d.oid AND r.ev_class <> d.oid) k
+    SELECT r.ev_class FROM pg_catalog.pg_depend dp JOIN pg_catalog.pg_rewrite r ON r.oid OPERATOR(pg_catalog.=) dp.objid
+    WHERE dp.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass
+      AND dp.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+      AND dp.refobjid OPERATOR(pg_catalog.=) d.oid AND r.ev_class OPERATOR(pg_catalog.<>) d.oid) k
 )
-SELECT n.nspname::text, c.relname::text, c.relkind::text
-FROM d JOIN pg_catalog.pg_class c ON c.oid = d.oid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text
+FROM d JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.oid
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
 ORDER BY 1, 2 LIMIT 10001`
 )
 
@@ -194,15 +205,47 @@ func (x *txn) expandDeny() ([]denied, error) {
 	return out, nil
 }
 
-// pgArray: a text[] literal of names that denyRe or extRe allowed (no quote, comma or brace)
+// pgArray: a text[] literal of names that denyRe allowed (no quote, backslash, comma or brace),
+// each element quoted (a bare null would be SQL NULL)
 func pgArray(l []string) string {
-	return "{" + strings.Join(l, ",") + "}"
+	q := make([]string, len(l))
+	for i, e := range l {
+		q[i] = `"` + e + `"`
+	}
+	return "{" + strings.Join(q, ",") + "}"
+}
+
+// pinned runs fn with search_path pinned to pg_catalog, then puts the session's back (the
+// guard queries are qualified too: this is the second layer)
+func (x *txn) pinned(fn func() error) error {
+	rows, err := x.query(2, pinSQL)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || rows[0][0] == nil {
+		return errors.New("unexpected catalog answer")
+	}
+	ferr := fn()
+	if _, err := x.query(1, unpinSQL, str(rows[0][0])); err != nil && ferr == nil {
+		ferr = err
+	}
+	return ferr
 }
 
 // agentPrelude: the extension gate and db_deny, before anything of the request runs. A
 // refusal or an error refuses the request (the caller rolls the transaction back).
 func (x *txn) agentPrelude() error {
-	_, bad, err := x.extensions()
+	var bad string
+	var ds []denied
+	var derr error
+	err := x.pinned(func() error {
+		var err error
+		if _, bad, err = x.extensions(); err != nil || bad != "" {
+			return err
+		}
+		ds, derr = x.expandDeny()
+		return nil
+	})
 	if err != nil {
 		return &agentRefusal{code: "extension_not_allowed", msg: "the studio could not read this database's extensions, so an agent's query is not run (" + cut(err.Error(), 200) + ")"}
 	}
@@ -210,9 +253,8 @@ func (x *txn) agentPrelude() error {
 		return &agentRefusal{code: "extension_not_allowed", ext: bad, msg: "the database has the extension " + bad +
 			", which agents may not use while it is installed: a person checks who installed it and what it can do, then adds it to db_extensions in mcp.conf"}
 	}
-	ds, err := x.expandDeny()
-	if err != nil {
-		return &agentRefusal{code: "scope", msg: "the studio could not expand db_deny, so an agent's query is not run (" + cut(err.Error(), 200) + ")"}
+	if derr != nil {
+		return &agentRefusal{code: "scope", msg: "the studio could not expand db_deny, so an agent's query is not run (" + cut(derr.Error(), 200) + ")"}
 	}
 	x.deny = map[string]bool{}
 	x.denyViews = map[string]string{}
@@ -316,12 +358,14 @@ func (s *Studio) policy(w http.ResponseWriter, r *http.Request) {
 	var all []string
 	var ds []denied
 	err := s.roOpt(r.Context(), "", s.browseLimit(), false, func(x *txn) error {
-		var err error
-		if all, _, err = x.extensions(); err != nil {
+		return x.pinned(func() error {
+			var err error
+			if all, _, err = x.extensions(); err != nil {
+				return err
+			}
+			ds, err = x.expandDeny()
 			return err
-		}
-		ds, err = x.expandDeny()
-		return err
+		})
 	})
 	if err != nil {
 		s.sqlFail(w, err)

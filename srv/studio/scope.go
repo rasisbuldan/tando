@@ -102,6 +102,8 @@ var agentNodes = map[string]string{
 	"Foreign Scan": "a foreign table or join (it reads from outside the database; refused for agents)",
 	"LockRows":     "a row lock (refused for agents)",
 	"ModifyTable":  "a write (refused for agents)",
+	// (only extensions make one, and none on the allow-list does)
+	"Custom Scan": "a scan an extension provides (refused for agents)",
 }
 
 func (p *planRules) walkRels(n map[string]any, depth int) (string, string, error) {
