@@ -97,12 +97,16 @@ type Studio struct {
 // ALTER ROLE ... SET). default_transaction_read_only is a second layer under the studio's own
 // BEGIN READ ONLY; the timeouts are a second layer under the studio's clock.
 func startupParams(c Config) [][2]string {
+	lock := "2s"
+	if c.Agent != nil { // (review S7: an agent's statement waits for no one's lock for long)
+		lock = "1s"
+	}
 	return [][2]string{
 		{"application_name", cut("tando studio ("+c.Admin+")", 60)},
 		{"default_transaction_read_only", "on"},
 		// (2 s after the studio's own clock, which is the limit: this is the layer under it)
 		{"statement_timeout", fmt.Sprintf("%dms", (c.StmtLimit + 2*time.Second).Milliseconds())},
-		{"lock_timeout", "2s"},
+		{"lock_timeout", lock},
 		{"idle_in_transaction_session_timeout", "60s"},
 		// the backend's memory: one sort or hash node at most 2 MB before it spills to a temp
 		// file (the role's temp_file_limit, 1 GB, is a superuser setting: it stays); one process
@@ -228,16 +232,19 @@ func New(ctx context.Context, cfg Config) (*Studio, error) {
 	if cfg.StmtLimit <= 0 {
 		cfg.StmtLimit = DefaultLimit
 	}
+	if cfg.Agent != nil {
+		if err := cfg.Agent.Check(); err != nil {
+			return nil, err
+		}
+		// (review S7: a long read holds its AccessShareLock; a migration's ALTER queues behind it
+		// and the app's queries behind that)
+		cfg.StmtLimit = min(cfg.StmtLimit, AgentLimit)
+	}
 	if cfg.Dial == nil {
 		cfg.Dial = PGDial(cfg)
 	}
 	if cfg.Port < 1024 || cfg.Port > 65535 {
 		return nil, errors.New("bad port")
-	}
-	if cfg.Agent != nil {
-		if err := cfg.Agent.Check(); err != nil {
-			return nil, err
-		}
 	}
 	s := &Studio{cfg: cfg, token: rnd(32), code: rnd(32), probe: rnd(8), stop: make(chan string, 1),
 		hkey: HistoryKey(cfg.Password, cfg.App), killAfter: 5 * time.Second}

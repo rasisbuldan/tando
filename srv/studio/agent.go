@@ -57,6 +57,7 @@ const (
 	AgentMaxSQL      = 16 << 10
 	AgentNotices     = 20
 	AgentPerMinute   = 10
+	AgentLimit       = 10 * time.Second // the statement clock (the dashboard's: 30 s)
 	AgentMaxNames    = 64    // entries in db_extensions and in db_deny
 	AgentMaxDenied   = 10000 // relations db_deny may expand to (more: refused)
 )

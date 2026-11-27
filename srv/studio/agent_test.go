@@ -531,3 +531,26 @@ func TestHelperSessionMode(t *testing.T) {
 		t.Fatalf("ro: %d %s", w.Code, w.Body)
 	}
 }
+
+// Review S7: an agent's clock is 10 s at most and its lock wait 1 s; the dashboard keeps 30 s and 2 s
+func TestAgentClockAndLockWait(t *testing.T) {
+	a := &agentFake{exts: []string{"plpgsql"}}
+	s := newAgent(t, a.db(), &Policy{}, 30*time.Second)
+	if s.cfg.StmtLimit != AgentLimit {
+		t.Fatalf("clock %v", s.cfg.StmtLimit)
+	}
+	get := func(c Config, k string) string {
+		for _, p := range startupParams(c) {
+			if p[0] == k {
+				return p[1]
+			}
+		}
+		return ""
+	}
+	if get(Config{StmtLimit: AgentLimit, Agent: &Policy{}}, "lock_timeout") != "1s" || get(Config{StmtLimit: AgentLimit, Agent: &Policy{}}, "statement_timeout") != "12000ms" {
+		t.Error("agent settings")
+	}
+	if get(Config{StmtLimit: DefaultLimit}, "lock_timeout") != "2s" || get(Config{StmtLimit: DefaultLimit}, "statement_timeout") != "32000ms" {
+		t.Error("the dashboard's settings changed")
+	}
+}
