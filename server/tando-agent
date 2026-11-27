@@ -592,6 +592,7 @@ drop_release() {
   fi
   [[ -d $D/releases/$1 ]] || return 0
   rm -rf --one-file-system "${D:?}/releases/$1"; rm -f "$D/jobs/$1" "$D/start/$1"
+  mig_gc   # (a migration it ran stays in the state, for the rollback warning, until no target is older)
   [[ ${C[recipe]:-} == container ]] && podman rmi -f "localhost/tando-$A:$1" > /dev/null 2>&1
   return 0
 }
@@ -2444,6 +2445,22 @@ assets_sample() {
   install -d -m 700 -o root -g root "$D/assetlog" &&
     printf '%s\n' "$cc" > "$D/assetlog/$id.cc" || true
 }
+# mig_gc: the schema records (migrated_/prerelease_/seq_) of releases that are no longer listed (pruned
+# or dropped after a failed deploy) go once their seq is below every listed release's: no rollback
+# target is older than them any more (migx rows say nothing for them). Until then they stay: a rollback
+# to an older release that is still kept must warn about them (releases, cmd_releases_verb)
+mig_gc() {
+  local k i first min=0 qs
+  first=$(releases_by_seq | head -n 1)
+  [[ -n $first ]] || return 0
+  qs=${S[seq_$first]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] && min=$((10#$qs))
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]'); do
+    i=${k#migrated_}
+    valid_id "$i" && [[ ! -e $D/releases/$i && ! -L $D/releases/$i ]] || continue
+    qs=${S[seq_$i]:-}
+    if [[ ! $qs =~ ^[0-9]{1,9}$ ]] || ((10#$qs < min)); then unset "S[migrated_$i]" "S[prerelease_$i]" "S[seq_$i]"; fi
+  done
+}
 prune() {
   local i n=0 keep
   for i in $(releases_by_seq | tac); do
@@ -2456,12 +2473,15 @@ prune() {
       # (one that never served, or failed, gets no skew window: its shared files go with it;
       # verified, rolledback and superseded ones served real pages)
       case ${S[status_$i]:-} in verified|rolledback|superseded) ;; *) rm -f "$D/assetlog/$i" "$D/assetlog/$i".*;; esac
-      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[seq_$i]" "S[git_$i]" "S[migrated_$i]" "S[prerelease_$i]"
+      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[git_$i]"
+      # (one that changed the schema keeps its record: a rollback to an older kept release still warns; mig_gc)
+      [[ ${S[migrated_$i]:-} == yes ]] || unset "S[seq_$i]" "S[migrated_$i]" "S[prerelease_$i]"
       [[ ${C[recipe]:-node} == container ]] && podman rmi -f "localhost/tando-$A:$i" > /dev/null 2>&1
     fi
   done
   # settings staged by a configure a day ago or more (a deploy whose upload never came)
   [[ -d $D/confs ]] && find "$D/confs" -maxdepth 1 -type f -mmin +1440 ! -name "${S[staged]:-none}" -delete 2> /dev/null
+  mig_gc
   save "$D/state" S
   # the pruned releases' files whose skew window ended (the site mounts the live release's
   # prefixes only: it does not change)
