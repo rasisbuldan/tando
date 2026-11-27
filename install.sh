@@ -178,7 +178,8 @@ if [ -n "$from" ]; then
       say "downloading $from"
       curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.tgz" "$from" || die "download failed: $from"
       # a download is trusted by its signature; a checksum from the same place proves nothing more
-      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "$from.sig" 2> /dev/null; then signed=1
+      # (<url>.sig goes before any ?query: tando-X.tar.gz.sig?q, not tando-X.tar.gz?q.sig)
+      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "${from%%\?*}.sig${from#"${from%%\?*}"}" 2> /dev/null; then signed=1
       elif [ -z "$sum" ]; then
         die "$name has no signature ($from.sig not found), so it cannot be checked. Nothing was installed.
   Releases are signed from 0.2.3 on; for an older one pass --sha256 HEX from a place you trust."
@@ -213,11 +214,13 @@ fi
 ver=$(tr -d ' \n' < "$src/VERSION" 2> /dev/null)
 [ -n "$ver" ] || ver=unknown
 # the signature covers the bytes, not the file name: an older signed archive renamed is refused,
-# whether the version was asked for or is only in the name of a downloaded tando-X.Y.Z.tar.gz
+# whether the version was asked for or is only in the name tando-X.Y.Z.tar.gz (a path or a URL)
 [ -z "$version" ] || [ "$ver" = "$version" ] || die "the archive holds tando $ver, not $version; nothing was installed"
-case $from in
-  *://*/tando-[0-9]*.tar.gz) n=${from##*/tando-}; n=${n%.tar.gz}
-    [ "$n" = "$ver" ] || die "${from##*/} holds tando $ver, not $n; nothing was installed";;
+# (a path or a URL, without any ?query)
+n=${from%%\?*}; n=${n##*/}
+case $n in
+  tando-[0-9]*.tar.gz) n=${n#tando-}; n=${n%.tar.gz}
+    [ "$n" = "$ver" ] || die "tando-$n.tar.gz holds tando $ver, not $n; nothing was installed";;
 esac
 # an archive's VERSION is X.Y.Z (a release always is): anything else could not be compared below
 if [ -n "$from" ]; then

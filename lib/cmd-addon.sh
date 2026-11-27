@@ -157,7 +157,8 @@ ad_install() {
       note "downloading $from"
       curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.tgz" "$from" || die "addon: download failed: $from (is there a release v$ver with $asset?)"
       # a download is trusted by its signature; a checksum from the same place proves nothing more
-      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "$from.sig" 2> /dev/null; then signed=1
+      # (<url>.sig goes before any ?query: tando-X.tar.gz.sig?q, not tando-X.tar.gz?q.sig)
+      if curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.sig" "${from%%\?*}.sig${from#"${from%%\?*}"}" 2> /dev/null; then signed=1
       elif [ -z "$sum" ]; then
         die "addon: $asset has no signature ($from.sig not found; nothing was installed). Releases are signed from 0.2.3 on; for an older one pass --sha256 HEX from a place you trust"
       fi;;

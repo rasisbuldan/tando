@@ -173,6 +173,11 @@ mkdir -p "$E/ren"; cp "$E/dist/tando-$v.tar.gz" "$E/ren/tando-9.9.9.tar.gz"
 /bin/bash install.sh --prefix "$E/p-ren" --from "file://$E/ren/tando-9.9.9.tar.gz" --sha256 "$RSUM" > "$E/ren.out" 2>&1; rc=$?
 check "I8c a downloaded tando-9.9.9.tar.gz that holds $v is refused (rc=$rc)" \
   eval '[ $rc != 0 ] && grep -q "holds tando $v, not 9.9.9" "$E/ren.out" && [ ! -e "$E/p-ren/lib/tando" ]'
+/bin/bash install.sh --prefix "$E/p-ren" --from "$E/ren/tando-9.9.9.tar.gz" --sha256 "$RSUM" > "$E/ren2.out" 2>&1; rc=$?
+/bin/bash install.sh --prefix "$E/p-ren" --from "file://$E/ren/tando-9.9.9.tar.gz?x=1" --sha256 "$RSUM" > "$E/ren3.out" 2>&1; rc3=$?
+check "I8e the same as a local path (rc=$rc), and as a URL with a ?query (rc=$rc3)" \
+  eval '[ $rc != 0 ] && [ $rc3 != 0 ] && grep -q "holds tando $v, not 9.9.9" "$E/ren2.out" && grep -q "holds tando $v, not 9.9.9" "$E/ren3.out" &&
+        [ ! -e "$E/p-ren/lib/tando" ]'
 
 # an archive with a link in it is refused before anything is unpacked (review S2)
 mkdir -p "$E/lnk/tando-$v"; (cd "$E/lnk" && tar -xzf "$E/dist/tando-$v.tar.gz" && rm "tando-$v/bin/tando" &&
