@@ -233,7 +233,9 @@ aw_running() {
 PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL="" PG_ACT=""
 pg_open() { # N command
   case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
-  ( : >&"$1" ) 2> /dev/null || usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
+  # (open, and not read-only where /dev/fd tells: macOS; on Linux the first failed write says so)
+  { ( : >&"$1" ) && [ -w "/dev/fd/$1" ]; } 2> /dev/null ||
+    usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
   # lint: allow RL03 $1 is one digit (checked above); the wrapper's path is quoted with %q
   if [ "$1" != 9 ]; then exec 9>&"$1"; eval "exec $1>&-"; fi
   PG_ON=1 PG_CMD=$2
@@ -284,6 +286,7 @@ pg_emit() {
   # writes it to the subshell's stdout at its exit, which must not be the command's own)
   ( trap '' PIPE; printf '%s=%s\n' "$1" "$2" ) >&9 2> /dev/null && return 0
   PG_ON=""; exec 9>&-
+  note "tando: --progress-fd: the stream could not be written (its reader is gone, or the descriptor is not writable); $PG_CMD goes on without it"
   return 0
 }
 # pg_phase phase: phase=<phase>, once per phase
@@ -851,6 +854,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     # kept where it can be read after this command has gone
     strip < "$TMPD/build.log" | grep . | tail -15 | while IFS= read -r l; do ui_box_wrap "  $l"; done
     if mkdir -p .tando 2> /dev/null && strip < "$TMPD/build.log" > .tando/build.log 2> /dev/null; then
+      BUILD_LOG_OURS=1
       box_say "" "all of it: .tando/build.log"
     fi
     ui_box_close "build failed; nothing was uploaded"
@@ -1212,7 +1216,8 @@ ref_cleanup() {
   [ -n "${REF_D:-}" ] || return 0
   local d=$REF_D
   REF_D=""
-  if [ -f .tando/build.log ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
+  # (only the log this run wrote: a .tando/build.log committed at the ref is not this build's)
+  if [ -n "${BUILD_LOG_OURS:-}" ] && [ -f .tando/build.log ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
     cp .tando/build.log "$REF_ORIG/.tando/build.log" 2> /dev/null
   fi
   cd "$REF_ORIG" 2> /dev/null || cd /

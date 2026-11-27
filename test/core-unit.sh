@@ -618,6 +618,13 @@ check "U19f the caller's descriptor is closed and the stream is on 9" eq "$(pgs 
 check "U19g a descriptor that is not open is a usage error (exit 2)" eval '
   ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 7 deploy" 2> /dev/null &&
   ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 12 deploy" 3> /dev/null 2> /dev/null'
+check "U19g2 an empty --progress-fd is a usage error, not a silent stream off" eval '
+  (cd "$T" && TANDO_CONFIG_DIR=$T/pg/cfg "$ROOT/bin/tando" restart demo --progress-fd "" > /dev/null 2>&1); [ $? = 2 ]'
+check "U19g3 a read-only descriptor is a usage error (macOS tells by /dev/fd)" eval '
+  [ "$(uname)" != Darwin ] || ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 3 deploy" 3< /dev/null 2> /dev/null'
+check "U19g4 a failed write says so once on stderr, and the command goes on" eval '
+  "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; exec 3> >(exit 0); sleep 0.3; pg_open 3 deploy; pg_emit phase build; pg_emit phase stage; echo on" 2>&1 |
+    tr "\n" " " | grep -qx "tando: --progress-fd: the stream could not be written.*goes on without it on "'
 # (a probe for ssh, rsync, git, node and the build: it writes a forged line to every descriptor
 # from 3 to 30 and 255; none may reach the stream)
 cat > "$T/pg/bin/probe" <<'P'
@@ -705,6 +712,16 @@ check "U19s2 pg_why: the same words elsewhere on stderr (a banner, an app's outp
   pwy call "tando-agent: another deploy is uploading (started 3s ago by a@b)."
   pwy begin "tando-agent: no such app: shop"
   pwy begin "another deploy is uploading (started 3s ago by a@b)")" "$(printf -- '-\n-\n-\n-\n-')"
+# ref_cleanup: the build log copied back to the project is this run's only, never one committed at the ref
+rcl() { # ours(1|"") -> what the project's .tando/build.log holds afterwards (none: "-")
+  rm -rf "${T:?}/pg/rc"; mkdir -p "$T/pg/rc/orig" "$T/pg/rc/ref/w/.tando"; echo committed > "$T/pg/rc/ref/w/.tando/build.log"
+  # shellcheck disable=SC2016
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; git() { :; }; REF_D=$2 REF_ORIG=$3 BUILD_LOG_OURS=$4; ref_cleanup' \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig" "$1") > /dev/null 2>&1
+  cat "$T/pg/rc/orig/.tando/build.log" 2> /dev/null || echo -
+}
+check "U19n2 a .tando/build.log committed at the ref is not copied back as this build's log" eq "$(rcl "")" -
+check "U19n3 ... the one this run wrote is" eq "$(rcl 1)" committed
 # dir_lock and refused=busy: a --ref deploy locks the folder it was started in; a live pid that
 # is no tando (a lock committed to the repository) does not count; a running tando does
 dlk() { # dir holder-pid|- [REF_ORIG] -> busy, or taken (the lock now holds this deploy's pid)

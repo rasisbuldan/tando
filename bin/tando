@@ -47,7 +47,7 @@ parse() {
       --check) CHECK=1; shift;;       # ls, status: exit 2 when something needs attention
       --dry-run) DRY_RUN=1; shift;;   # deploy: build and stage, upload nothing (lib/deploy.sh)
       --ref) REF=$2; [ -z "${PLUGIN:-}" ] || ARGS+=("$1" "$2"); shift 2;;   # deploy: build a git ref from a clean checkout (lib/deploy.sh); ci github has its own --ref
-      --progress-fd) PROGRESS_FD=$2; shift 2;;   # deploy, rollback, restart, stop, start: key=value progress lines (lib/deploy.sh pg_open)
+      --progress-fd) PROGRESS_FD=$2 PG_GIVEN=1; shift 2;;   # deploy, rollback, restart, stop, start: key=value progress lines (lib/deploy.sh pg_open)
       --clean) CLEAN=1; [ -z "${PLUGIN:-}" ] || ARGS+=("$1"); shift;;       # deploy, up: refuse uncommitted changes
       --json|--yes|--force|--wait)   # plugins read these from ARGS themselves
         # --wait: deploy/up wait out the soak (lib/deploy.sh); domain add polls DNS (lib/cmd-domain.sh)
@@ -733,7 +733,7 @@ main() {
   spec_has "$cmd" || PLUGIN=1
   parse ${pre[@]+"${pre[@]}"} "$@"
   pos_app
-  [ -z "$PROGRESS_FD" ] || pg_open "$PROGRESS_FD" "$cmd"
+  [ -z "${PG_GIVEN:-}" ] || pg_open "$PROGRESS_FD" "$cmd"   # (an empty value is refused there)
   [ "$cmd" = ssh ] && ssh_dashdash "$@"
   # a command that changes a server marks it busy while it runs (host_use; tando host rename)
   case $cmd in
