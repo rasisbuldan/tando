@@ -469,11 +469,15 @@ func (s *Server) awaitApproval(o *op) {
 
 // startOp: the child, in its own process group, its output to the operation's log, fd 3 the stream
 func (s *Server) startOp(o *op) {
-	pr, pw, err := os.Pipe()
+	// fd 3 is one end of a socket pair, not a pipe: a pipe could be opened again by another
+	// process of this user through /proc/<pid>/fd (N6 review)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
-		s.finishOp(o, "", newErr(ecInternal, "no pipe for the progress stream", "", false))
+		s.finishOp(o, "", newErr(ecInternal, "no socket pair for the progress stream", "", false))
 		return
 	}
+	syscall.CloseOnExec(fds[0])
+	pr, pw := os.NewFile(uintptr(fds[0]), "progress-r"), os.NewFile(uintptr(fds[1]), "progress-w")
 	logf, err := os.OpenFile(o.logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		pr.Close()
@@ -589,7 +593,9 @@ func (s *Server) onLine(o *op, l string) {
 	}
 }
 
-// finishOp: the operation's result, from the stream and the server's history (6.4)
+// finishOp: the operation's result. The progress stream is advisory (a build script of the same
+// user can forge it): every outcome comes from the server (its history and the app's state),
+// cross-checked against the release id; the stream only names the phase it stopped in.
 func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 	o.mu.Lock()
 	if o.done {
@@ -598,16 +604,29 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 	}
 	st, exit := o.st, o.exit
 	o.mu.Unlock()
-	var row *J
+	ev := &evidence{}
 	if e == nil && forced == "" {
 		c := s.opCall(o)
 		if snap, err := c.snapshot(o.host, o.app, ""); err == nil {
-			o.liveRel = currentRelease(snap, o.app)
+			ev.read = true
+			ev.live = currentRelease(snap, o.app)
+			if row, ok := appRow(snap, o.app); ok {
+				ev.state = row.Get("state_reason").Str()
+			}
+			want := "deploy"
+			if o.action == "rollback" {
+				want = "rollback"
+			}
 			for _, h := range snap.Get("app").Get("history").Arr() {
-				if h.Get("at").I64() > o.histTop && (st.release == "" || h.Get("release").Str() == st.release) {
+				if h.Get("at").I64() <= o.histTop || h.Get("kind").Str() != want {
+					continue
+				}
+				if st.release == "" || h.Get("release").Str() == st.release || ev.row == nil {
 					x := h
-					row = &x
-					break
+					ev.row = &x
+					if st.release == "" || h.Get("release").Str() == st.release {
+						break
+					}
 				}
 			}
 		}
@@ -619,13 +638,22 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 	case forced == "cancelled":
 		res, msg = "cancelled", "nothing was deployed: the operation was cancelled before it started"
 	default:
-		res, msg, next, detail = s.judge(o, st, exit, row)
+		res, msg, next, detail = s.judge(o, st, exit, ev)
 	}
 	o.mu.Lock()
+	o.liveRel = ev.live
 	o.done, o.result, o.resultMsg, o.next, o.detail, o.err = true, res, msg, next, detail, e
 	o.setPhase("done", s.o.Now())
 	o.mu.Unlock()
 	s.audit.Write(Rec{Event: "result", Host: o.host, App: o.app, Code: res, Note: "operation " + o.id})
+}
+
+// evidence: what the server says after the child ended
+type evidence struct {
+	read  bool   // the snapshot answered
+	row   *J     // the new history row (deploy or rollback) of this operation
+	live  string // the release live now
+	state string // the app's state_reason now
 }
 
 func currentRelease(snap J, app string) string {
@@ -640,65 +668,81 @@ func currentRelease(snap J, app string) string {
 	return ""
 }
 
-// judge: the result table of 6.4; the stream's result= line first, the history row its check
-func (s *Server) judge(o *op, st stream, exit int, row *J) (res, msg, next, detail string) {
+// judge: the result table of 6.4, from the server's evidence only; the stream's last phase only
+// says where a run that changed nothing stopped
+func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next, detail string) {
 	tail := func(n int) string { return lastLines(o.logPath, n) }
-	if o.action != "deploy" {
+	if !ev.read {
+		return "unknown", "the server could not be read after the operation", "call app_status", tail(10)
+	}
+	unchanged := ev.row == nil && ev.live == o.plan.liveRel
+	switch o.action {
+	case "restart", "start":
+		if ev.state == "running" || ev.state == "static" {
+			return "ok", "the app runs", "", ""
+		}
+		return "failed", "the app does not run now (" + orDash(string(mkEnum(ev.state, nil, enumStateReason...))) + ")", "call app_status and logs_fetch", tail(10)
+	case "stop":
+		if ev.state == "stopped" {
+			return "ok", "the app is stopped", "", ""
+		}
+		return "failed", "the app is not stopped (" + orDash(string(mkEnum(ev.state, nil, enumStateReason...))) + ")", "call app_status", tail(10)
+	case "rollback":
+		if ev.row != nil {
+			r := ev.row.Get("result").Str()
+			if (r == "verified" || r == "ok") && ev.live == string(o.plan.To.Release) {
+				return "verified", "release " + string(o.plan.To.Release) + " is live again and passed its check", "", ""
+			}
+			return "failed", "the rollback did not verify (" + string(histResult(r, nil)) + ")", "call app_status", ev.row.Get("note").Str()
+		}
+		if unchanged {
+			return "not_started", "nothing was changed on the server", "call doctor", tail(10)
+		}
+		return "unknown", "the live release changed, but no rollback row says how", "call deployments", tail(10)
+	}
+	// deploy
+	if ev.row == nil {
+		if !unchanged {
+			return "unknown", "the live release changed, but no deploy row of it is there yet", "call deployments", tail(10)
+		}
+		// nothing reached the server: the CLI's exit status and the stream's last phase only say
+		// where it stopped (a forged line can only mislabel a run that changed nothing)
 		switch {
-		case st.result == "ok" || st.result == "" && exit == 0:
-			return "ok", "the " + o.action + " of " + o.app + " is done", "", ""
+		case st.release != "":
+			return "unknown", "the CLI said it uploaded a release, but the server has no row of it", "call deployments and app_status", tail(10)
+		case exit == 0:
+			return "already_live", "nothing changed, nothing was restarted: what this commit builds is live already", "", ""
 		case st.refused != "" && st.refused != "not_started":
 			return "refused", "the server refused it (" + st.refused + ")", "call app_status", tail(10)
-		case st.result == "not_started" || st.refused == "not_started":
-			return "not_started", "nothing was changed on the server", "call doctor", tail(10)
-		case st.result == "unhealthy":
-			return "unhealthy", "the app " + o.action + "ed but does not answer its health check", "call logs_fetch", tail(10)
-		}
-		if o.action == "rollback" && row != nil {
-			r := row.Get("result").Str()
-			if r == "verified" || r == "ok" {
-				return "verified", "release " + st.release + " is live again and passed its check", "", ""
+		case st.refused == "" && (st.phase == "prepare" || st.phase == "build" || st.phase == ""):
+			bl := lastLines(filepath.Join(o.dir, ".tando", "build.log"), 40)
+			if st.phase != "build" || bl == "" {
+				bl = tail(40)
 			}
+			return "build_failed", "the build (or the checkout before it) failed; nothing reached the server", "fix the build (its lines are in untrusted_detail), commit, plan again", bl
 		}
-		return "failed", "the " + o.action + " failed", "call app_status and logs_fetch", tail(10)
-	}
-	newRow := row != nil
-	r := ""
-	if newRow {
-		r = row.Get("result").Str()
-	}
-	switch {
-	case st.result == "build_failed" || st.release == "" && exit != 0 && (st.phase == "prepare" || st.phase == "build") && st.result == "":
-		bl := lastLines(filepath.Join(o.dir, ".tando", "build.log"), 40)
-		if st.phase == "prepare" || bl == "" {
-			bl = tail(40)
-		}
-		return "build_failed", "the build failed; nothing was uploaded", "fix the build (the error is in untrusted_detail), commit, plan again", bl
-	case st.refused != "" && st.refused != "not_started" && !newRow:
-		return "refused", "the server refused it (" + st.refused + ")", "call app_status", tail(10)
-	case (st.result == "not_started" || st.refused == "not_started" || st.release == "" && exit != 0) && !newRow:
 		return "not_started", "nothing was changed on the server", "call doctor", tail(10)
-	case st.alreadyLive && !newRow:
-		return "already_live", "nothing changed, nothing was restarted: this commit is already live", "", ""
+	}
+	rel := ev.row.Get("release").Str()
+	if st.release != "" && rel != st.release {
+		detail = "the progress stream named another release than the server's row"
+	}
+	switch r := ev.row.Get("result").Str(); {
 	case r == "verified" || r == "ok":
-		return "verified", "release " + st.release + " is live and passed its soak", "", ""
+		return "verified", "release " + rel + " is live and passed its soak", "", detail
 	case r == "superseded":
-		return "superseded", "release " + st.release + " is live, not verified: a newer deploy replaced its soak", "", ""
-	case r == "failed" && !row.Has("switch_s") || r == "failed" && row.Get("switch_s").IsNull():
-		if row.Get("release_s").IsNull() {
-			return "preflight_failed", "the new release failed its check; the running app was not touched", `logs_fetch {"host": "` + o.host + `", "app": "` + o.app + `", "deploy": "` + st.release + `"}`, row.Get("note").Str()
+		return "superseded", "release " + rel + " is live, not verified: a newer deploy replaced its soak", "", detail
+	case r == "failed" && (!ev.row.Has("switch_s") || ev.row.Get("switch_s").IsNull()):
+		nx := `logs_fetch {"host": "` + o.host + `", "app": "` + o.app + `", "deploy": "` + string(mkRelease(rel, nil)) + `"}`
+		if ev.row.Get("release_s").IsNull() {
+			return "preflight_failed", "the new release failed its check; the running app was not touched", nx, ev.row.Get("note").Str()
 		}
-		return "release_failed", "the release command failed and may have run in part; the running app was not switched", `logs_fetch {"host": "` + o.host + `", "app": "` + o.app + `", "deploy": "` + st.release + `"}`, row.Get("note").Str()
+		return "release_failed", "the release command failed and may have run in part; the running app was not switched", nx, ev.row.Get("note").Str()
 	case r == "rolledback":
-		return "rolledback", "release " + st.release + " went live, failed, and the server returned to " + o.liveRel + ", which is serving now", "diagnose it (logs_fetch, errors_list); do not deploy again", tail(20)
-	case st.result == "live" && !newRow:
-		return "verified", "release " + st.release + " went live", "", ""
+		return "rolledback", "release " + rel + " went live, failed, and the server returned to " + ev.live + ", which is serving now",
+			"diagnose it (logs_fetch, errors_list); do not deploy again", tail(20)
 	}
-	note := ""
-	if newRow {
-		note = row.Get("note").Str()
-	}
-	return "unknown", "the outcome is not known", "call app_status", note
+	return "unknown", "the outcome is not known", "call app_status", ev.row.Get("note").Str()
 }
 
 // lastLines: the file's last n lines (the operation's log, the build log)
@@ -816,7 +860,8 @@ func (s *Server) opStatus(o *op, tailLines int) *opStatusData {
 	if o.phase == "waiting" || o.phase == "queued" {
 		d.UntrustedWaitingFor = Untrusted(o.st.waitingFor)
 	}
-	d.Live = o.phase == "soak" || o.done && (o.result == "verified" || o.result == "superseded")
+	// live: only what the server confirmed (the stream's phase=soak is advisory)
+	d.Live = o.done && (o.result == "verified" || o.result == "superseded" || o.result == "already_live")
 	changed := o.polled != o.phase
 	o.polled = o.phase
 	if o.done {
@@ -834,7 +879,7 @@ func (s *Server) opStatus(o *op, tailLines int) *opStatusData {
 		case "awaiting_approval":
 			d.Next = "ask the person to run `tando mcp approve` in a terminal, then poll"
 		case "soak":
-			d.Next = "live; you may stop polling and report 'live, soaking'"
+			d.Next = "the CLI reports the soak; poll until the result confirms it (live is set from the server)"
 		default:
 			d.Next = "poll operation_status again"
 		}

@@ -152,16 +152,14 @@ func TestPlanDeploy(t *testing.T) {
 	// not descended from the live commit
 	git(t, e.repo, "checkout", "-q", "--orphan", "other")
 	orphan := commitFile(t, e.repo, "tando.conf", shopConf, "orphan")
-	git(t, e.repo, "checkout", "-q", "main")
-	git(t, e.repo, "branch", "-q", "-f", "main", orphan)
 	git(t, e.repo, "checkout", "-q", "-f", "main")
+	git(t, e.repo, "reset", "-q", "--hard", orphan)
 	d = e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
 	if !strings.Contains(escs(d), escNotDescendant) {
 		t.Fatalf("not descended: %v", d)
 	}
 	// build settings changed
-	git(t, e.repo, "branch", "-q", "-f", "main", head)
-	git(t, e.repo, "checkout", "-q", "-f", "main")
+	git(t, e.repo, "reset", "-q", "--hard", head)
 	commitFile(t, e.repo, "tando.conf", shopConf+"build = npm run evil\n", "build")
 	d = e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
 	if !strings.Contains(escs(d), escBuildChanged) || d["build_changed"] != true || fmt.Sprint(d["settings_changed"]) != "[build]" {
@@ -250,8 +248,8 @@ func TestTokens(t *testing.T) {
 	d3 := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
 	e.f.dyn = func(argv []string) ([]byte, bool) {
 		b, ok := e.snapshot(argv)
-		if ok {
-			b = bytes.ReplaceAll(b, []byte(`"current":true`), []byte(`"current":false`))
+		if ok { // another deploy went live since the plan
+			b = bytes.ReplaceAll(b, []byte(`"20261117-101010"`), []byte(`"20261124-010101"`))
 		}
 		return b, ok
 	}
@@ -362,10 +360,11 @@ func TestStreamStray(t *testing.T) {
 	e := newWEnv(t, "client", "")
 	commitFile(t, e.repo, "a.txt", "1", "one")
 	e.script("(sleep 30 >&3 &) ; echo phase=prepare >&3; echo result=not_started >&3; exit 1")
+	// (nothing reached the server and it stopped in prepare: build_failed, whatever result= said)
 	start := time.Now()
 	id := e.deployOnce()
 	d := e.waitOp(id)
-	if d["result"] != "not_started" || time.Since(start) > 10*time.Second {
+	if d["result"] != "build_failed" || time.Since(start) > 10*time.Second {
 		t.Fatalf("%v after %v", d["result"], time.Since(start))
 	}
 	argv, _ := os.ReadFile(e.stub + ".argv")
@@ -385,6 +384,7 @@ func TestApproveFlow(t *testing.T) {
 	}
 	defer closeSock()
 	id := e.deployOnce()
+	e.hist = append([]map[string]any{{"at": testNow.Unix() + 1, "app": "shop", "release": "20261124-040000", "kind": "deploy", "result": "verified", "release_s": nil}}, e.hist...)
 	env, _, _ := e.call("operation_status", map[string]any{"operation_id": id, "wait_s": 0})
 	if env["data"].(map[string]any)["phase"] != "awaiting_approval" {
 		t.Fatalf("%v", env)
@@ -435,8 +435,8 @@ func TestCrossAppAndPower(t *testing.T) {
 	power := func(app, action string) (map[string]any, map[string]any) {
 		d := e.plan(map[string]any{"host": "web-1", "app": app, "action": action})
 		env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": app, "action": action, "confirm_token": d["confirm_token"]})
-		if id, ok := env["data"].(map[string]any)["operation_id"].(string); ok {
-			e.waitOp(id)
+		if data, ok := env["data"].(map[string]any); ok && d["confirm"] == "client" {
+			e.waitOp(data["operation_id"].(string))
 		}
 		return d, env
 	}
@@ -449,13 +449,18 @@ func TestCrossAppAndPower(t *testing.T) {
 	if d, _ := power("docs", "restart"); d["confirm"] != "client" {
 		t.Fatalf("confirm_with skips it: %v", d)
 	}
-	if d, _ := power("shop", "stop"); d["confirm"] != "approve" {
+	d, env := power("shop", "stop")
+	if d["confirm"] != "approve" {
 		t.Fatalf("stop always asks: %v", d)
+	}
+	// it holds the app while it waits: cancel it
+	if env, _, _ := e.call("operation_cancel", map[string]any{"operation_id": env["data"].(map[string]any)["operation_id"]}); env["data"].(map[string]any)["cancelled"] != true {
+		t.Fatalf("cancel the waiting stop: %v", env)
 	}
 	// app_power: 4 an hour (shop: restart, then the stop that waits counts too)
 	power("shop", "restart")
 	power("shop", "start")
-	_, env := power("shop", "restart")
+	_, env = power("shop", "restart")
 	if errCode(env) != ecRateLimited {
 		t.Fatalf("the fifth power action: %v", env)
 	}
