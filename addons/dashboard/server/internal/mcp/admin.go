@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -191,8 +192,14 @@ func writeConf(p, text string) error {
 	return os.Rename(tmp.Name(), p)
 }
 
-// setLines: the file's text with each key set (its line replaced in place, or appended)
+// setLines: the file's text with each key set (its line replaced in place, or appended); a key
+// or value with a control character in it is never written (save refuses the result)
 func setLines(text string, kv [][2]string) string {
+	for _, x := range kv {
+		if hasCtl(x[0]) || hasCtl(x[1]) {
+			return text + "\n\x00 refused: a control character\n"
+		}
+	}
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if text == "" {
 		lines = nil
@@ -294,13 +301,21 @@ func (a *Admin) Grant(target, grants string) int {
 		kv = append(kv, [2]string{key + ".confirm", mode})
 	}
 	if contains(gs, gDeploy) {
+		// the server's records are only shown, never taken by pressing enter (review S9: the
+		// origin record is written by whoever deployed last, T3)
 		folder, branch := a.proposeOrigin(h, app)
-		f := ask("the project folder deploys run in (absolute)", folder)
-		if !filepath.IsAbs(f) || filepath.Clean(f) != f {
+		if folder != "" {
+			fmt.Fprintf(a.Out, "the server's record says it was last deployed from %s (type it if that is right)\n", strconv.Quote(folder))
+		}
+		f := ask("the project folder deploys run in (absolute)", "")
+		if !filepath.IsAbs(f) || filepath.Clean(f) != f || hasCtl(f) {
 			fmt.Fprintln(a.Out, "not granted: the folder is an absolute path")
 			return 1
 		}
-		br := ask("the branch whose commits are routine deploys", branch)
+		if branch != "" {
+			fmt.Fprintf(a.Out, "the live release was built from the branch %s (type it if that is right)\n", strconv.Quote(branch))
+		}
+		br := ask("the branch whose commits are routine deploys", "")
 		if !validBranch(br) {
 			fmt.Fprintln(a.Out, "not granted: not a branch name")
 			return 1
@@ -338,18 +353,18 @@ func (a *Admin) proposeOrigin(h, app string) (string, string) {
 	defer cancel()
 	res, err := a.Run.Run(ctx, tcli.Req{Argv: []string{"snapshot", "--json", "-H", h, "--app", app}, Host: h})
 	if err != nil {
-		return "", "main"
+		return "", ""
 	}
 	ls, _ := parseLines(res.Stdout)
 	if len(ls) == 0 {
-		return "", "main"
+		return "", ""
 	}
 	j := ls[0].Get("app")
 	folder := ""
-	if o := sanitize(j.Get("origin").Str()); strings.Contains(o, ":/") {
+	if o := sanitizeLine(j.Get("origin").Str(), 300); strings.Contains(o, ":/") {
 		folder = o[strings.Index(o, ":/")+1:]
 	}
-	branch := "main"
+	branch := ""
 	for _, r := range j.Get("releases").Arr() {
 		if r.Get("current").Bool() && validBranch(r.Get("branch").Str()) {
 			branch = r.Get("branch").Str()

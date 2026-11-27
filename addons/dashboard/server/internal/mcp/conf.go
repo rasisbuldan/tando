@@ -123,9 +123,13 @@ func ParseConf(b []byte) (*Conf, error) {
 	}
 	for sc.Scan() {
 		n++
-		line := strings.TrimSpace(sc.Text())
+		raw := sc.Text()
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		if hasCtl(strings.TrimRight(raw, "\r")) { // (a CR at a line's end is a Windows editor's)
+			return nil, fmt.Errorf("line %d: a control character", n)
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
@@ -262,6 +266,16 @@ func ParseConf(b []byte) (*Conf, error) {
 	}
 	c.Digest = c.digest()
 	return c, nil
+}
+
+// hasCtl: a C0 control (tab included) or DEL
+func hasCtl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func validBranch(v string) bool {

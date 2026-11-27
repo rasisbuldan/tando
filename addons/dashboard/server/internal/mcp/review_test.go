@@ -330,3 +330,27 @@ func TestReviewS8Inf(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 }
+
+// S9: a newline from the server's origin record cannot add a line to mcp.conf
+func TestReviewS9Grant(t *testing.T) {
+	folder := "/Users/me/src/shop\napp.web-1/billing = db"
+	txt := setLines("host.web-1 = status\n", [][2]string{{"app.web-1/shop.folder", folder}, {"app.web-1/shop", "deploy"}})
+	if c, err := ParseConf([]byte(txt)); err == nil && c.Apps["web-1/billing"] != nil {
+		t.Fatalf("the injected line counts:\n%s", txt)
+	}
+	if _, err := ParseConf([]byte("host.web-1 = status\napp.web-1/shop = deploy\napp.web-1/shop.folder = /a\tb\n")); err == nil {
+		t.Fatal("a tab in a value was accepted")
+	}
+	// through grant: the server proposes such a folder; enter takes nothing
+	dir := t.TempDir()
+	e := newEnv(t, confOne)
+	e.f.out["snapshot --json -H web-1 --app shop"] = []byte(`{"reachable":true,"app":{"origin":"me@mac:/Users/me/src/shop\napp.web-1/billing = db","releases":[]}}`)
+	var out strings.Builder
+	adm := &Admin{PolicyDir: dir, Run: e.f, Out: &out, In: strings.NewReader("approve\n\n\n")}
+	if rc := adm.Grant("web-1/shop", "deploy"); rc == 0 {
+		t.Fatalf("granted with an empty folder: %s", out.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "mcp.conf")); strings.Contains(string(b), "billing") {
+		t.Fatalf("%s", b)
+	}
+}
