@@ -574,27 +574,58 @@ func (s *Server) decideConfirm(p *planData, ac *AppConf, conf *Conf) {
 }
 
 // crossApp: in client mode the first write of the process is routine; the first write to each
-// further app escalates once, unless confirm_with pairs it with an app already written
+// further app escalates once, unless confirm_with pairs it with an app already written. Writes
+// reserved at commit (about to start) count as written (review B1).
 func (s *Server) crossApp(host, app string, ac *AppConf) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.crossAppLocked(host, app, ac)
+}
+
+func (s *Server) crossAppLocked(host, app string, ac *AppConf) bool {
 	k := host + "/" + app
-	if len(s.written) == 0 || s.written[k] {
+	if len(s.written) == 0 || s.written[k] > 0 {
 		return false
 	}
 	for _, w := range ac.ConfirmWith {
-		if s.written[w] {
+		if s.written[w] > 0 {
 			return false
 		}
 	}
 	return true
 }
 
+// reserveWrite: at commit, atomically: false when the cross-app rule asks for approval now;
+// else the app counts as written from here (pending until its child starts)
+func (s *Server) reserveWrite(host, app string, ac *AppConf) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.crossAppLocked(host, app, ac) {
+		return false
+	}
+	if s.written == nil {
+		s.written = map[string]int{}
+	}
+	if s.written[host+"/"+app] == 0 {
+		s.written[host+"/"+app] = 1
+	}
+	return true
+}
+
+// unreserve: a reserved write that did not start does not count (review B2)
+func (s *Server) unreserve(host, app string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.written[host+"/"+app] == 1 {
+		delete(s.written, host+"/"+app)
+	}
+}
+
 func (s *Server) markWritten(host, app string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.written == nil {
-		s.written = map[string]bool{}
+		s.written = map[string]int{}
 	}
-	s.written[host+"/"+app] = true
+	s.written[host+"/"+app] = 2
 }

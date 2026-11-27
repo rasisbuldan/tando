@@ -69,7 +69,7 @@ type Server struct {
 	tok     tokens
 	git     Git
 	opt     opsTable
-	written map[string]bool // host/app written in this process (the cross-app rule)
+	written map[string]int  // host/app written in this process (the cross-app rule): 1 reserved, 2 started
 	fw      forwards        // the studio forwards (database tools)
 }
 
@@ -462,6 +462,7 @@ type Call struct {
 	argsV    any             // the decoded arguments (a pointer to the tool's Args type)
 	masked   int             // masks a tool made itself (the log tools mask before they fold)
 	done     map[string]bool // class-3 strings a tool sanitised and masked itself
+	histNow  int64           // writes: the newest history row the commit's snapshot showed
 }
 
 // markDone: s was sanitised and masked (with its neighbouring lines) by the tool

@@ -253,7 +253,30 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 	if e := c.writeLimits(action); e != nil {
 		return fail(e)
 	}
+	// what depends on this process's state and the unlock marker is decided again now, not only
+	// when the plan was read (review B1): a client-mode write escalates to approve when it would
+	// be the first after an unlock or the first of a further app now
+	ac := c.conf.Apps[appKey(c.host, c.app)]
+	if s.unlockedSince(c.host, c.app, c.histNow) && !contains(enumStrings(p.Escalations), escAfterUnlock) {
+		p.Escalations = append(p.Escalations, escAfterUnlock)
+		p.Confirm = "approve"
+	}
+	reserved := false
+	if p.Confirm == "client" {
+		if s.reserveWrite(c.host, c.app, ac) {
+			reserved = true
+		} else {
+			p.Escalations = append(p.Escalations, escCrossApp)
+			p.Confirm = "approve"
+		}
+	}
+	unreserve := func() {
+		if reserved {
+			s.unreserve(c.host, c.app)
+		}
+	}
 	if h := s.holder(c.host, c.app); h != nil {
+		unreserve()
 		e := newErr(ecBusy, "another operation of this app is running and has not gone live yet", "poll operation_status of it, then plan again", true)
 		e.RetryAfterS = 15
 		return fail(e)
@@ -266,6 +289,7 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 		o.dir = string(p.Folder)
 	}
 	if err := AllowArgv(o.argv); err != nil {
+		unreserve()
 		return fail(newErr(ecInternal, "tando-mcp built a write outside its shape table (a bug)", "a person runs `tando mcp audit -n 5`", false))
 	}
 	if action == "restart" || action == "stop" || action == "start" {
@@ -294,10 +318,14 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 			Hints: []Const{Const(`operation_status {"operation_id": "` + o.id + `"}`)}}
 	}
 	if e := s.precheck(o); e != nil {
+		unreserve()
 		s.finishOp(o, "", e)
 		return fail(e)
 	}
 	s.startOp(o)
+	if !o.started2() {
+		unreserve()
+	}
 	o.mu.Lock()
 	d.Phase = Enum(o.phase)
 	o.mu.Unlock()
@@ -328,6 +356,12 @@ func (c *Call) writeLimits(action string) *ErrBody {
 	snap, e := c.snapshot(c.host, c.app, "")
 	if e != nil {
 		return e
+	}
+	c.histNow = 0
+	for _, h := range snap.Get("app").Get("history").Arr() {
+		if at := h.Get("at").I64(); at > c.histNow {
+			c.histNow = at
+		}
 	}
 	if e := c.serverSkew(snap); e != nil {
 		return e
@@ -835,6 +869,13 @@ func runOpStatus(c *Call) *Out {
 		t.Stop()
 	}
 	return &Out{Data: c.s.opStatus(o, tl), Summary: Const(opSummary(o))}
+}
+
+// started2: its child was started
+func (o *op) started2() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.pgid > 0
 }
 
 func (o *op) isDone() bool {

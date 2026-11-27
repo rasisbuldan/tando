@@ -669,3 +669,43 @@ func TestReviewP3B2Denied(t *testing.T) {
 		t.Fatalf("after the cancelled one, api escalates again: %v", d)
 	}
 }
+
+// review B1: the cross-app rule and the first write after an unlock are decided again at commit
+func TestReviewP3B1Commit(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	_ = writeConf(filepath.Join(e.dir, "mcp.conf"), strings.Join([]string{"host.web-1 = status",
+		"app.web-1/shop = logs, deploy, rollback, power", "app.web-1/shop.confirm = client",
+		"app.web-1/shop.folder = " + e.repo, "app.web-1/shop.branch = main",
+		"app.web-1/api = power", "app.web-1/api.confirm = client", ""}, "\n"))
+	e.f.out["snapshot --json -H web-1 --app api"], _ = e.snapshot([]string{"snapshot", "--json", "-H", "web-1", "--app", "shop"})
+	// attack 1: plan both while nothing is written, then commit both
+	d1 := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	d2 := e.plan(map[string]any{"host": "web-1", "app": "api", "action": "restart"})
+	if d1["confirm"] != "client" || d2["confirm"] != "client" {
+		t.Fatalf("both plans routine at plan time: %v %v", d1["confirm"], d2["confirm"])
+	}
+	env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d1["confirm_token"]})
+	e.waitOp(env["data"].(map[string]any)["operation_id"].(string))
+	env, raw, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "api", "action": "restart", "confirm_token": d2["confirm_token"]})
+	if env["data"].(map[string]any)["phase"] != "awaiting_approval" {
+		t.Fatalf("the second app's commit must wait for approve: %s", raw)
+	}
+	// attack 2: plan while locked, the person unlocks, the old token is used
+	e2 := newWEnv(t, "client", "")
+	commitFile(t, e2.repo, "a.txt", "1", "one")
+	now := testNow.Unix()
+	e2.hist = []map[string]any{
+		{"at": now - 100, "app": "shop", "release": "20261124-030000", "kind": "deploy", "result": "rolledback", "release_s": nil},
+		{"at": now - 200, "app": "shop", "release": "20261124-020000", "kind": "deploy", "result": "rolledback", "release_s": nil},
+	}
+	d := e2.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
+	if d["confirm"] != "client" {
+		t.Fatalf("%v", d)
+	}
+	adm := &Admin{PolicyDir: e2.dir, Out: &strings.Builder{}, Now: func() time.Time { return testNow }}
+	adm.Unlock("web-1/shop")
+	env, raw, _ = e2.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
+	if env["data"] == nil || env["data"].(map[string]any)["phase"] != "awaiting_approval" {
+		t.Fatalf("the old token after unlock must wait for approve: %s", raw)
+	}
+}
