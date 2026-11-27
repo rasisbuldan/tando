@@ -171,9 +171,16 @@ agent_wait() {
   trap 'echo >&2; exit 130' INT
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
-  [ $rc = 255 ] && PG_RUN=""   # (ssh's own failure: the call never ran)
+  # (ssh's own failure, 255: before the session opened the call never ran; a connection lost
+  # mid-call may have left it running on the server: unknown)
+  if [ $rc = 255 ]; then if ssh_before_session "${ERRF:-$TMPD/err}"; then PG_RUN=""; else PG_LOST=1; fi; fi
   [ -n "$PG_RUN" ] && [ ! -f "$TMPD/aw.run" ] && pg_phase running
   [ $rc = 0 ] || { pg_why call "${ERRF:-$TMPD/err}"; bail 1; }
+}
+# ssh_before_session errfile: ssh failed before a session opened (connect, name, host key, login,
+# a session refused), so no remote command ran
+ssh_before_session() {
+  grep -qE 'ssh: connect to host .*(Connection refused|timed out|No route to host|Network is unreachable)|Could not resolve hostname|nodename nor servname|Name or service not known|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Permission denied \(|Too many authentication failures|kex_exchange_identification|Session open refused by peer|MaxStartups' "$1" 2> /dev/null
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
 # lock: only a call that waits says so (busy_waiting=1; an agent without that field: any holder),
@@ -230,7 +237,7 @@ aw_running() {
 # from the caller instead of a pipe makes the /proc reopen fail: tando mcp's side.)
 # bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
 # { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
-PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL="" PG_ACT=""
+PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL="" PG_ACT="" PG_LOST=""
 pg_open() { # N command
   case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
   # (open, and not read-only where /dev/fd tells: macOS; on Linux the first failed write says so)
@@ -343,12 +350,13 @@ pg_act() {
 # pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed (only
 # where PG_FAIL=build was set: the --ref checkout, the dependency install, the build), or a stop
 # before anything reached the server (refused=not_started); after release= or once activate was
-# sent: unknown. A power call whose ssh never connected (status 255) is not_started, else failed
+# sent: unknown. A power call whose ssh failed before its session (255) is not_started, one whose
+# connection was lost mid-call unknown, else failed
 pg_end() {
   [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
-  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL$PG_ACT" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
+  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL$PG_ACT$PG_LOST" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
   elif [ "$1" = 0 ]; then pg_result ok
-  elif [ -n "$PG_REL$PG_ACT" ]; then pg_result unknown
+  elif [ -n "$PG_REL$PG_ACT$PG_LOST" ]; then pg_result unknown
   elif [ -n "$PG_RUN" ]; then pg_result failed
   else
     case $1:$PG_LAST in

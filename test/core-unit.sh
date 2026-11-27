@@ -674,8 +674,15 @@ check "U19n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_ph
 check "U19o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
 check "U19p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "
 check "U19p2 pg_end: activate sent, no release id back (a dropped link): unknown, never not_started" eq "$(pge deploy 'pg_phase upload; PG_ACT=1' 1)" "phase=upload result=unknown "
-check "U19q2 agent_wait: a power call whose ssh never connected (255) is not_started" eq "$(pgs stop '
-  agent_raw() { return 255; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+check "U19q2 agent_wait: a power call whose ssh never connected (255, connection refused) is not_started" eq "$(pgs stop '
+  agent_raw() { echo "ssh: connect to host 192.0.2.1 port 22: Connection refused" > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+check "U19q2b ... one whose connection dropped mid-call (255 too) may have run: unknown" eq "$(pgs stop '
+  agent_raw() { echo "Connection to 192.0.2.1 closed by remote host." > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=unknown "
+check "U19q2c ... a login refused before the session: not_started" eq "$(pgs stop '
+  agent_raw() { echo "vmadmin@192.0.2.1: Permission denied (publickey)." > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
 # agent_wait's phases: waiting (with waiting_for) while the call waits for the app's lock, then
 # running once, whatever the timing (aw: the call takes $1 s; the first $2 busy answers say it waits)
 aw() {
