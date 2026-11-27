@@ -15,7 +15,8 @@ import (
 // exact list of positionals and a closed set of flags; any other token is refused before execve.
 // --yes, --force, --purge, --show, --all and KEY=VALUE are in no shape of this table.
 //
-// Phase 3 (writes) adds deploy, rollback and restart|stop|start with --progress-fd 3 here.
+// The writes (phase 3) always carry --progress-fd 3 (N6); --yes only on a rollback whose schema
+// warning a person approved; deploy only a full commit (--ref <40 hex>), never --force.
 
 type vkind int
 
@@ -33,6 +34,8 @@ const (
 	kGrep                  // --grep: 1-256 characters, no control characters, no leading '-'
 	kErrSince              // errors --since: 1m to 7d as N[mhd]
 	kN200                  // -n of errors / requests errors: 1 to 200
+	kSha                   // --ref of a deploy: a full commit (40 lowercase hex)
+	kFD3                   // --progress-fd: 3
 )
 
 type frule struct {
@@ -83,6 +86,14 @@ var mshapes = []mshape{
 			"--4xx": {kFlag, false}, "-n": {kN200, false}}},
 	{name: "studio", verb: []string{"db", "studio"}, pos: []vkind{kApp},
 		flags: map[string]frule{"-H": {kHost, true}, "--json": {kFlag, true}}},
+	// writes
+	{name: "deploy", verb: []string{"deploy"}, flags: map[string]frule{"-a": {kApp, true}, "-H": {kHost, true},
+		"--wait": {kFlag, true}, "--ref": {kSha, true}, "--progress-fd": {kFD3, true}}},
+	{name: "rollback", verb: []string{"rollback"}, pos: []vkind{kApp, kRelease},
+		flags: map[string]frule{"-H": {kHost, true}, "--progress-fd": {kFD3, true}, "--yes": {kFlag, false}}},
+	{name: "restart", verb: []string{"restart"}, pos: []vkind{kApp}, flags: map[string]frule{"-H": {kHost, true}, "--progress-fd": {kFD3, true}}},
+	{name: "stop", verb: []string{"stop"}, pos: []vkind{kApp}, flags: map[string]frule{"-H": {kHost, true}, "--progress-fd": {kFD3, true}}},
+	{name: "start", verb: []string{"start"}, pos: []vkind{kApp}, flags: map[string]frule{"-H": {kHost, true}, "--progress-fd": {kFD3, true}}},
 }
 
 // ErrShape: an argv that matches no shape of the table
@@ -122,6 +133,10 @@ func shapeValue(k vkind, v string) bool {
 		n, _ := strconv.Atoi(v[:len(v)-1])
 		s := map[byte]int{'m': 60, 'h': 3600, 'd': 86400}[v[len(v)-1]] * n
 		return s >= 60 && s <= 604800
+	case kSha:
+		return len(v) == 40 && reHexAny.MatchString(v)
+	case kFD3:
+		return v == "3"
 	case kN200:
 		n, err := strconv.Atoi(v)
 		return err == nil && n >= 1 && n <= 200 && strconv.Itoa(n) == v

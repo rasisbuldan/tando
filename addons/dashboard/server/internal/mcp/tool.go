@@ -20,6 +20,7 @@ type Tool struct {
 	Grant     string // the grant that enables it (status, logs, db, deploy, rollback, power)
 	AppArg    bool   // it takes app (and preview)
 	AllHosts  bool   // host may be left out with several hosts in scope (fleet_status)
+	NeedHost  bool   // host must be given (writes: D4)
 	NoPreview bool   // previews have none of it (database tools)
 	Args      any    // the zero value of its arguments struct (embeds baseArgs, maybe appArgs)
 	Data      any    // the zero value of its data type (outputSchema)
@@ -413,6 +414,27 @@ func (l *limiter) take(key string, max int, per time.Duration) (bool, time.Time)
 		return false, h[0].Add(per)
 	}
 	l.hits[key] = append(h, now)
+	return true, time.Time{}
+}
+
+// peek: whether take would succeed now (nothing is counted)
+func (l *limiter) peek(key string, max int, per time.Duration) (bool, time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	n := 0
+	var oldest time.Time
+	for _, t := range l.hits[key] {
+		if now.Sub(t) < per {
+			n++
+			if oldest.IsZero() || t.Before(oldest) {
+				oldest = t
+			}
+		}
+	}
+	if n >= max {
+		return false, oldest.Add(per)
+	}
 	return true, time.Time{}
 }
 

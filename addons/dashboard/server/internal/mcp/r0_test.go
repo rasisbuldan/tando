@@ -32,7 +32,7 @@ var r0Cases = []struct {
 	{"previews", "previews", map[string]any{"app": "shop"}},
 	{"db_info", "db_info", map[string]any{"app": "shop"}},
 	{"db_info_db", "db_info", map[string]any{"app": "shop"}},
-	{"operation_status", "operation_status", map[string]any{"operation_id": "00ff"}},
+	{"operation_status", "operation_status", map[string]any{"operation_id": "00ff00ff00ff00ff"}},
 	{"app_status_preview", "app_status", map[string]any{"app": "shop", "preview": "feature/login"}},
 }
 

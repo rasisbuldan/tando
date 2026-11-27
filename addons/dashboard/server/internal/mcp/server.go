@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"reflect"
 	"regexp"
 	"sort"
@@ -42,6 +43,7 @@ type Options struct {
 	In        io.Reader
 	Out       io.Writer
 	Log       io.Writer // diagnostics (stderr)
+	Git       Git       // nil: git found on PATH at start
 }
 
 // Server: one MCP session
@@ -61,6 +63,10 @@ type Server struct {
 	down   map[string]downState          // host -> backoff after an ssh failure
 	ver    verState
 	limits *limiter
+	tok     tokens
+	git     Git
+	opt     opsTable
+	written map[string]bool // host/app written in this process (the cross-app rule)
 }
 
 type downState struct {
@@ -103,6 +109,14 @@ func New(o Options) *Server {
 			Lim: tcli.NewLimiter(12, 3, 48), Allow: AllowArgv,
 			Environ: func() []string { return ChildEnv(os.Environ(), "TANDO_COLOR=never") }}
 	}
+	s.git = o.Git
+	if s.git == nil {
+		gp, _ := exec.LookPath("git")
+		if gp == "" {
+			gp = "/usr/bin/git"
+		}
+		s.git = &ExecGit{Path: gp, Environ: func() []string { return ChildEnv(os.Environ()) }}
+	}
 	s.tools = allTools()
 	s.byName = map[string]*Tool{}
 	for _, t := range s.tools {
@@ -140,6 +154,11 @@ func (s *Server) Serve() error {
 		note = err.Error()
 	}
 	s.audit.Write(Rec{Event: "start", Pid: os.Getpid(), Version: s.o.Version, Digest: d, Note: note})
+	if closeSock, err := s.listenApproval(); err == nil {
+		defer closeSock()
+	} else {
+		fmt.Fprintln(s.o.Log, "tando-mcp: no approval socket: "+err.Error())
+	}
 	br := bufio.NewReaderSize(s.o.In, 64<<10)
 	var wg sync.WaitGroup
 	for {
@@ -156,6 +175,7 @@ func (s *Server) Serve() error {
 		c()
 	}
 	s.mu.Unlock()
+	s.shutdownOps()
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
@@ -533,6 +553,16 @@ func (c *Call) prepare() *Out {
 	}
 	scope := conf.ScopeHosts(s.o.Narrow)
 	var app string
+	named, isNamed := args.(interface{ appName() string })
+	if isNamed && c.tool.AppArg {
+		app = named.appName()
+		if !tcli.ValidApp(app) {
+			return fail(newErr(ecInvalidArg, "app is not an app name (a-z first, then a-z 0-9 -, 2 to 24 characters)", "call again with the app's name", false))
+		}
+	}
+	if c.tool.NeedHost && base.Host == "" {
+		return fail(newErr(ecInvalidArg, "a write always names host and app", "call again with host and app", false).withValid(scope))
+	}
 	if aa := appOf(args); aa != nil {
 		app = aa.App
 		if !tcli.ValidApp(app) {

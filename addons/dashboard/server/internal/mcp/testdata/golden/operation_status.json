@@ -1,10 +1,10 @@
 {
  "ok": false,
  "as_of": "2026-11-24T04:05:00Z",
- "summary": "this tando-mcp started no operation of that id",
+ "summary": "no operation of that id is known here",
  "error": {
   "code": "not_found",
-  "message": "this tando-mcp started no operation of that id",
+  "message": "no operation of that id is known here",
   "retryable": false,
   "next": "call deployments for what reached the server"
  },
