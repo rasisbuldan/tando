@@ -723,24 +723,30 @@ rcl() { # ours(1|"") -> what the project's .tando/build.log holds afterwards (no
 }
 check "U19n2 a .tando/build.log committed at the ref is not copied back as this build's log" eq "$(rcl "")" -
 check "U19n3 ... the one this run wrote is" eq "$(rcl 1)" committed
-# dir_lock and refused=busy: a --ref deploy locks the folder it was started in; a live pid that
-# is no tando (a lock committed to the repository) does not count; a running tando does
-dlk() { # dir holder-pid|- [REF_ORIG] -> busy, or taken (the lock now holds this deploy's pid)
+# dir_lock and refused=busy: a --ref deploy locks the folder it was started in; the lock is held
+# while its pid is alive with the start time recorded beside it, whatever the process is called
+dlk() { # dir holder-pid same|other|none [REF_ORIG] -> busy, or taken (the lock now holds this deploy's pid)
   rm -rf "${T:?}/pg/lk"; mkdir -p "$T/pg/lk/$1/.tando/deploy.lock" "$T/pg/lk/orig" "$T/pg/lk/co"
-  [ "$2" = - ] || echo "$2" > "$T/pg/lk/$1/.tando/deploy.lock/pid"
+  echo "$2" > "$T/pg/lk/$1/.tando/deploy.lock/pid"
+  case $3 in
+    same) LC_ALL=C ps -o lstart= -p "$2" | tr -s ' ' | sed 's/^ //; s/ $//' > "$T/pg/lk/$1/.tando/deploy.lock/start";;
+    other) echo "Mon Jan  1 00:00:00 2001" > "$T/pg/lk/$1/.tando/deploy.lock/start";;
+  esac
   # shellcheck disable=SC2016
   (cd "$T/pg/lk/co" && "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; REF_ORIG=$2
-    dir_lock 2> /dev/null; echo "taken $(cat "${REF_ORIG:-.}/.tando/deploy.lock/pid")" ; [ "$(cat "${REF_ORIG:-.}/.tando/deploy.lock/pid")" = $$ ]' \
-    tando-u19 "$ROOT" "${3:-}" | sed "s/^taken [0-9]*$/taken/"; ) 2> /dev/null | grep . || echo busy
+    dir_lock 2> /dev/null; [ "$(cat "${REF_ORIG:-.}/.tando/deploy.lock/pid")" = $$ ] &&
+      [ "$(cat "${REF_ORIG:-.}/.tando/deploy.lock/start")" = "$(proc_start $$)" ] && echo taken' \
+    u19 "$ROOT" "${4:-}"; ) 2> /dev/null | grep . || echo busy
 }
-sleep 20 & np=$!
-"$BASH" -c 'sleep 20; :' tando-holder & tp=$!
-sleep 0.3
-check "U19w deploy --ref: the lock is in the folder it was started in, where another deploy holds it: busy" eq "$(dlk orig $tp "$T/pg/lk/orig")" busy
-check "U19x ... and not the checkout's (a lock committed there is not looked at)" eq "$(dlk co $tp "$T/pg/lk/orig")" taken
-check "U19y a lock whose live pid is no tando (committed to the repository, or a reused pid) is taken over" eq "$(dlk co $np)" taken
-check "U19z a lock held by a running tando: busy" eq "$(dlk co $tp)" busy
-kill $np $tp 2> /dev/null; wait $np $tp 2> /dev/null
+sleep 20 & hp=$!   # (a holder whose name says nothing of tando: as through a renamed symlink)
+sleep 0.2 & dp=$!; wait $dp   # (a pid that is gone)
+check "U19w deploy --ref: the lock is in the folder it was started in, where another deploy holds it: busy" eq "$(dlk orig $hp same "$T/pg/lk/orig")" busy
+check "U19x ... and not the checkout's (a lock committed there is not looked at)" eq "$(dlk co $hp same "$T/pg/lk/orig")" taken
+check "U19y held by a live pid with its start time, whatever its name: busy" eq "$(dlk co $hp same)" busy
+check "U19z a live pid with another start time (reused since): taken over" eq "$(dlk co $hp other)" taken
+check "U19z2 a pid that is gone: taken over" eq "$(dlk co $dp same)" taken
+check "U19z3 a live pid without a start time (a lock committed to the repository): taken over" eq "$(dlk co $hp none)" taken
+kill $hp 2> /dev/null; wait $hp 2> /dev/null
 # pg_act: the phases from deploy-status answers, in order, once each, a fast phase filled in
 pga() { # answers as "phase:result:t_copy,t_preflight,t_release,t_switch,t_verify" ...
   local s='PHASES="copy preflight switch verify"' a

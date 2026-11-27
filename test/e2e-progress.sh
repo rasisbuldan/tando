@@ -88,9 +88,11 @@ check "G4a deploy while another client uploads (rc=$rc): refused=busy" \
 check "G4b nothing was deployed" eval '[ "$(newest)" = "$R2" ] && [ "$(get /index.html)" = v2 ]'
 [ -z "$tok" ] || srv "sudo /opt/tando/bin/tando-agent end pgdemo $tok" > /dev/null
 
-# another deploy from this folder (a running tando holds its lock): a --ref deploy is refused too
-bash -c 'sleep 30; :' tando-holder & hp=$!
-mkdir -p "$A/.tando/deploy.lock"; echo "$hp" > "$A/.tando/deploy.lock/pid"
+# another deploy from this folder (a live pid with its start time holds the lock): a --ref deploy is refused too
+sleep 30 & hp=$!
+mkdir -p "$A/.tando/deploy.lock"
+LC_ALL=C ps -o lstart= -p "$hp" | tr -s ' ' | sed 's/^ //; s/ $//' > "$A/.tando/deploy.lock/start"
+echo "$hp" > "$A/.tando/deploy.lock/pid"
 run g4c deploy --ref main; rc=$?
 kill $hp 2> /dev/null; wait $hp 2> /dev/null
 check "G4c deploy --ref while another deploy runs from the folder (rc=$rc): refused=busy" \

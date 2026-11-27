@@ -543,8 +543,10 @@ target_guard() {
 # A directory .tando/deploy.lock holds the pid; a lock whose process is gone is taken over. It is
 # not removed at exit (no trap to spare): the next deploy finds the pid dead.
 # A --ref deploy locks the directory it was started in (its build runs in a checkout of its own):
-# two deploys from one folder see each other however they build. A pid that is alive but is no
-# tando (a lock committed to the repository, a pid reused since) does not hold the lock.
+# two deploys from one folder see each other however they build. The lock holds the pid and its
+# process's start time (start, written before pid): it is held while that pid is alive with that
+# start time. A pid reused since, a lock committed to the repository, or one without a start
+# time (from before) is stale; without ps to tell, a live pid holds it.
 dir_lock() {
   local d=${REF_ORIG:-.} p n=0 l
   l=$d/.tando/deploy.lock
@@ -556,7 +558,7 @@ dir_lock() {
     p=$(cat "$l/pid" 2> /dev/null)
     if is_num "$p"; then
       [ "$p" = $$ ] && break
-      if kill -0 "$p" 2> /dev/null && ps -p "$p" -o command= 2> /dev/null | grepq tando; then
+      if kill -0 "$p" 2> /dev/null && lock_start_same "$l" "$p"; then
         PG_REFUSE=busy
         die "another tando deploy is running in this directory (pid $p); wait for it, or run this one from another checkout"
       fi
@@ -567,7 +569,18 @@ dir_lock() {
       sleep 0.1
     fi
   done
+  proc_start $$ > "$l/start"
   printf '%s\n' $$ > "$l/pid"
+}
+# proc_start pid: when that process started ("" when ps cannot tell)
+proc_start() { LC_ALL=C ps -o lstart= -p "$1" 2> /dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
+# lock_start_same lock pid: the live pid is the process that took the lock
+lock_start_same() {
+  local want now
+  want=$(cat "$1/start" 2> /dev/null) || return 1
+  now=$(proc_start "$2")
+  [ -n "$now" ] || return 0
+  [ "$now" = "$want" ]
 }
 # dir_unstale lock pid: moves the lock away while it still holds that pid (the dead one). Two
 # deploys that found it dead at once do this one after the other (the directory lock.break), so
