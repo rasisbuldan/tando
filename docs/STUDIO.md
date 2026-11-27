@@ -88,7 +88,9 @@ everything above, in the same read-only transaction and before anything else of 
     opt-in): the allocation fails in that backend with "out of memory". Host-wide: a process
     that reserves far more memory than it uses (Node, Go, the JVM) or the fork of a large one
     can fail with "cannot allocate memory" too, so it is not a default. **The only way for a
-    data node**; `tando host link` records the data node's mode on the app node.
+    data node**. Each server with PostgreSQL records its mode in PostgreSQL's configuration
+    (`tando.memory_strict`, on when mode 2 and the commit limit is no more than RAM + swap,
+    written at every host setup), and the studio reads it from the database on every request.
 - every installed extension must be on a compiled allow-list (no network, file or dynamic-SQL
   function; not pgcrypto, whose `crypt` with a huge cost runs past the clock) or in
   `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension` refuses);

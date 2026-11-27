@@ -69,12 +69,21 @@ run (`host_not_hardened`) unless one of these holds:
 | Covers | the agent session's own database process | every allocation on the host |
 | On a huge query | the process is throttled, the 10 s clock cancels it | the allocation fails in that backend ("out of memory") |
 | Elsewhere on the host | nothing changes | a process that reserves far more than it uses (Node, Go, the JVM), or the fork of a large one, can fail with "cannot allocate memory" |
-| Data node | not possible (the process is on the other server) | the only way: set it on the data node, then `tando host link` again |
+| Data node | not possible (the process is on the other server) | the only way: set it on the data node |
+| During a heavy agent query | only the agent's query slows down | the query can take the host's remaining commit headroom while it runs: the apps' own allocations (Node, Go, the JVM, their PostgreSQL sessions) can fail with "cannot allocate memory" / "out of memory" until it ends (at most the 10 s clock) |
 | Needs | the cgroup memory controller | not a container (the kernel is the host's) |
 
 Strict overcommit writes `/etc/sysctl.d/60-tando-postgres.conf` (`vm.overcommit_ratio = 100`,
 then `vm.overcommit_memory = 2`: the limit is swap + all of RAM) and is not set when more than 80%
-of that is committed already. Without either value setup leaves the file as it is.
+of that is committed already. Without either value setup leaves the file as it is. Setup also
+records the server's mode where PostgreSQL shows it (`conf.d/tando-memory.conf`,
+`tando.memory_strict`), which the studio reads on every agent request; `tando doctor` warns when
+the kernel no longer matches it (a sysctl changed by hand: host setup records it again).
+
+Strict overcommit moves the damage rather than removing it: it turns a crash restart of every
+app's database sessions into failed allocations, for whichever process asks next, while an agent's
+query holds memory. Where the database is on the app's own server, MemoryHigh alone is the
+narrower choice; strict overcommit is what a data node needs.
 
 ## Alerts
 

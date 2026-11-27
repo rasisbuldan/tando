@@ -693,7 +693,9 @@ committed already, nor in a container. `pg_overcommit=off` removes it; without e
 leaves the file as it is. The studio's agent mode (`tando mcp`'s database tools) needs it or its
 own per-backend memory cap, `MemoryHigh` on an agent session's database process
 (`studio_mem_high=`, 64M to 64G, default 256M; docs/HOSTCARE.md "Memory and PostgreSQL"); for a
-data node it needs `pg_overcommit=on`, and `tando host link` records the data node's mode.
+data node it needs `pg_overcommit=on` there. Setup records the server's mode for the studio in
+`conf.d/tando-memory.conf` (`tando.memory_strict`); `tando doctor` warns when the kernel no longer
+matches it.
 Example: `tando host setup vps apps_domain=apps.example.com tls=auto`
 
 `tando host status [name] [--json] [--watch N]` · `tando host care [name]` ·
