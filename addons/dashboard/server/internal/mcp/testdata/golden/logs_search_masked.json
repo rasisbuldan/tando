@@ -3,11 +3,10 @@
  "host": "web-1",
  "app": "shop",
  "as_of": "2026-11-24T04:05:00Z",
- "summary": "0 lines of shop on web-1 match; 1 more matched only inside masked secrets and are not shown.",
+ "summary": "0 lines of shop on web-1 match.",
  "data": {
   "matched": 0,
   "matched_more": false,
-  "matched_masked": true,
   "shown": 0,
   "per_hour": [],
   "lines": []
@@ -15,6 +14,5 @@
  "truncated": false,
  "hints": [],
  "untrusted": false,
- "source": "tando logs",
- "masked": 1
+ "source": "tando logs"
 }

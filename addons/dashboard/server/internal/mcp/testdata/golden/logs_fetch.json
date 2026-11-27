@@ -84,5 +84,5 @@
  "untrusted": true,
  "source": "tando logs",
  "dropped_fields": 1,
- "masked": 7
+ "masked": 4
 }

@@ -237,6 +237,15 @@ func maskLines(ls []rawLine, rd *Redactor) int {
 	return n
 }
 
+// countMasks: the masks in the lines shown (a line folded with repeats counts once)
+func countMasks(ls []logLine) int {
+	n := 0
+	for _, l := range ls {
+		n += strings.Count(string(l.UntrustedText), maskPrefix)
+	}
+	return n
+}
+
 // keyBody: the line is nothing but base64, 40 characters or more, with upper and lower case
 // letters (a key's body line; a hex digest has no upper case)
 func keyBody(s string) bool {
@@ -419,11 +428,12 @@ func runLogsFetch(c *Call) *Out {
 		return fail(e)
 	}
 	got := len(ls)
-	c.masked += maskLines(ls, c.rd)
+	maskLines(ls, c.rd) // (masks are counted on what is shown)
 	if len(ls) > q.n {
 		ls = ls[len(ls)-q.n:]
 	}
 	d := &logsData{Lines: fold(ls, q.chars, &c.drops)}
+	c.masked += countMasks(d.Lines)
 	d.Shown = len(d.Lines)
 	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got <= q.n}
 	what := fmt.Sprintf("%d log lines of %s on %s", len(ls), c.app, c.host)
@@ -463,7 +473,6 @@ type perHour struct {
 type searchData struct {
 	Matched       int       `json:"matched"`
 	MatchedMore   bool      `json:"matched_more"`
-	MatchedMasked bool      `json:"matched_masked"`
 	Shown         int       `json:"shown"`
 	FirstAt       Stamp     `json:"first_at,omitempty"`
 	LastAt        Stamp     `json:"last_at,omitempty"`
@@ -523,8 +532,14 @@ func runLogsSearch(c *Call) *Out {
 	if e != nil {
 		return fail(e)
 	}
-	if ok, lift := c.s.limits.take("search:"+c.host+"/"+c.app, 20, time.Minute); !ok {
-		e := newErr(ecRateLimited, "20 searches a minute of this app: the limit is reached", "wait until lifts_at", true)
+	// 20 searches a minute per app; regular expressions 5 of them (review S1: a pattern is the
+	// cheap way to probe a masked value character by character)
+	limit, key := 20, "search:"+c.host+"/"+c.app
+	if a.Regex {
+		limit, key = 5, "search-re:"+c.host+"/"+c.app
+	}
+	if ok, lift := c.s.limits.take(key, limit, time.Minute); !ok {
+		e := newErr(ecRateLimited, Const(fmt.Sprintf("%d searches a minute of this app (regex: 5): the limit is reached", 20)), "wait until lifts_at", true)
 		e.LiftsAt = mkStamp(lift.Unix() + 1)
 		e.RetryAfterS = int(lift.Sub(c.s.o.Now()).Seconds()) + 1
 		return fail(e)
@@ -536,8 +551,7 @@ func runLogsSearch(c *Call) *Out {
 	if e != nil && !partial {
 		return fail(e)
 	}
-	got := len(ls)
-	c.masked += maskLines(ls, c.rd)
+	maskLines(ls, c.rd) // (masks are counted on what is shown)
 	// a line whose only match was inside a masked span no longer matches its masked text: it is
 	// neither shown nor counted (the search ran against the unmasked text on the server)
 	still := func(s string) bool {
@@ -549,17 +563,18 @@ func runLogsSearch(c *Call) *Out {
 		}
 		return strings.Contains(s, a.Query)
 	}
+	// such a line is dropped without a trace (review S1): no flag, no count, and matched_more
+	// and the cursor are computed from what is kept, so a probe cannot tell a hidden match from
+	// no match at all
 	kept := ls[:0]
-	hidden := 0
 	for _, l := range ls {
 		if strings.Contains(l.text, maskPrefix) && !still(l.text) {
-			hidden++
 			continue
 		}
 		kept = append(kept, l)
 	}
 	ls = kept
-	d := &searchData{Matched: len(ls), MatchedMore: got >= searchMax, MatchedMasked: hidden > 0, PerHour: []perHour{}}
+	d := &searchData{Matched: len(ls), MatchedMore: len(ls) >= searchMax, PerHour: []perHour{}}
 	hours := map[int64]int{}
 	for _, l := range ls {
 		hours[l.us/1e6/3600*3600]++
@@ -575,14 +590,12 @@ func runLogsSearch(c *Call) *Out {
 		show = show[len(show)-q.n:]
 	}
 	d.Lines = fold(show, q.chars, &c.drops)
+	c.masked += countMasks(d.Lines)
 	d.Shown = len(d.Lines)
-	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got <= q.n}
+	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: len(ls) <= q.n}
 	sum := fmt.Sprintf("%d lines of %s on %s match", d.Matched, c.app, c.host)
 	if d.MatchedMore {
 		sum = fmt.Sprintf("%d or more lines of %s on %s match (counted to %d)", searchMax, c.app, c.host, searchMax)
-	}
-	if hidden > 0 {
-		sum += fmt.Sprintf("; %d more matched only inside masked secrets and are not shown", hidden)
 	}
 	if partial {
 		return fail(newErr(ecTimeoutPartial, Const("the search did not finish in time ("+sum+" so far)"), "narrow since or until; this call is not retryable as is", false))

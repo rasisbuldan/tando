@@ -16,7 +16,7 @@ func r1Tools() []*Tool {
 			Desc: "Lines of the app's log that contain query (a fixed text; regex=true: an extended regular expression; " +
 				"ignore_case), how many matched (counted up to 5,000: matched_more), first and last match, matches per " +
 				"hour, and the newest n lines. The match runs on the server against the unmasked text; a line whose only " +
-				"match is inside a masked secret is neither shown nor counted (matched_masked). 20 searches a minute per app." + descUntrusted,
+				"match is inside a masked secret is neither shown nor counted. 20 searches a minute per app, 5 of them with regex." + descUntrusted,
 			Args: searchArgs{}, Data: searchData{}, Run: runLogsSearch},
 		{Name: "requests", Title: "Requests", Grant: gLogs, AppArg: true, ReadOnly: true, Budget: 3000,
 			Desc: "The app's HTTP requests over the last 15m, 1h or 24h from its request log: total, per minute, the shares " +

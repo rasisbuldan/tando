@@ -129,7 +129,7 @@ func TestLogPipeline(t *testing.T) {
 			}
 		}
 	}
-	if n != 1 || env["masked"].(float64) < 5 || env["dropped_fields"].(float64) < 1 {
+	if n != 1 || env["masked"].(float64) < 4 || env["dropped_fields"].(float64) < 1 {
 		t.Fatalf("folded %d, masked %v, dropped %v", n, env["masked"], env["dropped_fields"])
 	}
 	// a 100-line cap on an unterminated block
@@ -157,12 +157,12 @@ func TestSearchMasked(t *testing.T) {
 	e := r1Env(t)
 	env, raw, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "hunter2"})
 	d := env["data"].(map[string]any)
-	if d["matched"] != float64(0) || d["matched_masked"] != true || len(lines(env)) != 0 || strings.Contains(string(raw), "hunter2\"") && strings.Contains(string(raw), "postgres://shop:hunter2") {
+	if d["matched"] != float64(0) || d["matched_masked"] != nil || len(lines(env)) != 0 || strings.Contains(string(raw), "hunter2") || strings.Contains(string(raw), "secret") {
 		t.Fatalf("%s", raw)
 	}
 	env, _, _ = e.call("logs_search", map[string]any{"app": "shop", "query": "TypeError"})
 	d = env["data"].(map[string]any)
-	if d["matched"] != float64(3) || d["matched_masked"] != false || len(lines(env)) != 1 {
+	if d["matched"] != float64(3) || len(lines(env)) != 1 {
 		t.Fatalf("%v", d)
 	}
 	// 20 searches a minute per app

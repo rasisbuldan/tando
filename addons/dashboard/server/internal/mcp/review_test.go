@@ -121,3 +121,55 @@ func TestReviewB1PEMWindow(t *testing.T) {
 		t.Fatal("keyBody")
 	}
 }
+
+// S1: a masked match leaves no trace: the same answer as no match at all, whatever the pattern
+// (no flag, no count, no matched_more, no cursor); regex searches have their own lower limit
+func TestReviewS1Oracle(t *testing.T) {
+	e := newEnv(t, confOne)
+	line := logJSON(1795490000*1e6, "login password=hunter2 ok")
+	var lines []string
+	for i := 0; i < 60; i++ {
+		lines = append(lines, logJSON(int64(1795490000+i)*1e6, "login password=hunter2 ok"))
+	}
+	_ = line
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		if argv[0] != "logs" {
+			return nil, false
+		}
+		q := ""
+		for i, a := range argv {
+			if a == "--grep" {
+				q = argv[i+1]
+			}
+		}
+		if regexpMust(q).MatchString("login password=hunter2 ok") {
+			return []byte(strings.Join(lines, "\n") + "\n"), true
+		}
+		return []byte(""), true
+	}
+	var answers []string
+	for _, q := range []string{"password=[a-m]", "password=[n-z]", "password=h[t-z]", "password=zz"} {
+		env, raw, _ := e.call("logs_search", map[string]any{"app": "shop", "query": q, "regex": true, "n": 5})
+		if errCode(env) != "" {
+			t.Fatalf("%s: %s", q, raw)
+		}
+		delete(env, "as_of")
+		b, _ := json.Marshal(env)
+		answers = append(answers, strings.ReplaceAll(string(b), q, "Q"))
+	}
+	for i := 1; i < len(answers); i++ {
+		if answers[i] != answers[0] {
+			t.Fatalf("a masked match and no match differ:\n%s\n%s", answers[0], answers[i])
+		}
+	}
+	// the 6th regex search in a minute is refused; fixed-text searches have their own 20
+	if env, _, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "x+", "regex": true}); errCode(env) != "" {
+		t.Fatalf("the 5th: %v", env)
+	}
+	if env, _, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "x+", "regex": true}); errCode(env) != ecRateLimited {
+		t.Fatalf("the 6th regex search: %v", env)
+	}
+	if env, _, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "login"}); errCode(env) != "" {
+		t.Fatalf("a fixed search after them: %v", env)
+	}
+}
