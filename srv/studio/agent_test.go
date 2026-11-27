@@ -610,7 +610,7 @@ func TestAgentMemoryHighGate(t *testing.T) {
 	oc := dir + "/oc"
 	os.WriteFile(oc, []byte("0\n"), 0o644)
 	scope := dir + "/cg/tando-shop-studiodb-4242.scope" // (the fake session's backend is pid 4242)
-	mk := func(high, procs string) {
+	mk := func(high, procs, swap string) {
 		os.RemoveAll(dir + "/cg")
 		if high == "" {
 			return
@@ -618,6 +618,9 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		os.MkdirAll(scope, 0o755)
 		os.WriteFile(scope+"/memory.high", []byte(high+"\n"), 0o644)
 		os.WriteFile(scope+"/cgroup.procs", []byte(procs), 0o644)
+		if swap != "-" {
+			os.WriteFile(scope+"/memory.swap.max", []byte(swap+"\n"), 0o644)
+		}
 	}
 	try := func(remote bool) (int, aresp, string) {
 		f := (&agentFake{exts: []string{"plpgsql"}}).db()
@@ -634,16 +637,18 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		return agentQuery(t, s, map[string]any{"sql": "SELECT 1"})
 	}
 	for _, c := range []struct {
-		name, high, procs string
-		remote, ok        bool
+		name, high, procs, swap string
+		remote, ok              bool
 	}{
-		{"MemoryHigh 256M on the backend's scope", "268435456", "4242\n", false, true},
-		{"no scope", "", "", false, false},
-		{"MemoryHigh max (none)", "max", "4242\n", false, false},
-		{"another process's scope", "268435456", "999\n", false, false},
-		{"a data node: its backend is not here", "268435456", "4242\n", true, false},
+		{"MemoryHigh 256M on the backend's scope, no swap", "268435456", "4242\n", "0", false, true},
+		{"MemoryHigh but swap allowed (re-review RS1)", "268435456", "4242\n", "max", false, false},
+		{"MemoryHigh, swap not accounted", "268435456", "4242\n", "-", false, false},
+		{"no scope", "", "", "0", false, false},
+		{"MemoryHigh max (none)", "max", "4242\n", "0", false, false},
+		{"another process's scope", "268435456", "999\n", "0", false, false},
+		{"a data node: its backend is not here", "268435456", "4242\n", "0", true, false},
 	} {
-		mk(c.high, c.procs)
+		mk(c.high, c.procs, c.swap)
 		code, r, body := try(c.remote)
 		if c.ok != (code == 200) || !c.ok && (r.Error == nil || r.Error.Code != "host_not_hardened") {
 			t.Errorf("%s: %d %s", c.name, code, body)
@@ -653,10 +658,11 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		}
 	}
 	// the root agent makes the scope a moment after the connection: waited for
-	mk("", "")
+	mk("", "", "-")
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		os.MkdirAll(scope, 0o755)
+		os.WriteFile(scope+"/memory.swap.max", []byte("0\n"), 0o644)
 		os.WriteFile(scope+"/cgroup.procs", []byte("4242\n"), 0o644)
 		os.WriteFile(scope+"/memory.high", []byte("268435456\n"), 0o644)
 	}()
@@ -679,7 +685,8 @@ func TestAgentOneBackendPerApp(t *testing.T) {
 		os.WriteFile(d+"/cgroup.procs", []byte(procs), 0o644)
 		return d
 	}
-	scope("4242", "268435456", "4242\n") // this session's own backend
+	own := scope("4242", "268435456", "4242\n") // this session's own backend
+	os.WriteFile(own+"/memory.swap.max", []byte("0\n"), 0o644)
 	run := func() (*fakeDB, int, string) {
 		f := (&agentFake{exts: []string{"plpgsql"}}).db()
 		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",

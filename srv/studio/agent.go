@@ -258,7 +258,8 @@ func (x *txn) pinned(fn func() error) error {
 //     pg_overcommit=on, opt-in, host-wide): the allocation fails in that backend. A local
 //     database: this kernel's mode; one on a data node: the mode host link recorded there
 //     (host.conf db_overcommit). The only way for a data node: its backend is not this server's.
-//   - this session's own backend in the root agent's scope with MemoryHigh (studio_lower in
+//   - this session's own backend in the root agent's scope with MemoryHigh and no swap
+//     (MemorySwapMax=0; studio_lower in
 //     tando-agent, for the front's <app>.<pid>.m): above it the kernel throttles the backend and
 //     the 10 s clock cancels the statement. Checked on the scope itself: its memory.high is a
 //     number and its cgroup.procs holds the backend (the root agent makes it, a moment after the
@@ -317,7 +318,10 @@ func (s *Studio) memHigh(pid uint32) bool {
 			for _, l := range strings.Fields(string(pb)) {
 				in = in || l == strconv.FormatUint(uint64(pid), 10)
 			}
-			return err == nil && n > 0 && n <= 64<<30 && in
+			// and no swap (re-review RS1: MemorySwapMax=0; without the file, swap is not
+			// accounted per cgroup and nothing stops it: not hardened)
+			sb, err3 := os.ReadFile(filepath.Join(dir, "memory.swap.max"))
+			return err == nil && n > 0 && n <= 64<<30 && in && err3 == nil && strings.TrimSpace(string(sb)) == "0"
 		}
 		if time.Now().After(end) {
 			return false

@@ -8176,7 +8176,7 @@ EOF
 # the app's backends are, and for tando.slice, where the apps are): on a busy CPU it gets about 1%,
 # on an idle one all of it. No hard memory limit on it (MemoryMax): an OOM kill of a backend makes
 # the postmaster restart every session of every app. An agent session's backend (mem=1, the front's
-# <app>.<pid>.m) gets MemoryHigh (host setup studio_mem_high=, default 256M): above it the kernel
+# <app>.<pid>.m) gets MemoryHigh (host setup studio_mem_high=, default 256M) and MemorySwapMax=0: above it the kernel
 # reclaims and throttles the backend's allocations instead of killing it, and the studio's clock
 # cancels the statement (srv/studio/agent.go hardened checks that memory.high is set). Nice 19
 # and the idle I/O class besides (the I/O class only counts with BFQ; PostgreSQL 18's io workers
@@ -8193,14 +8193,16 @@ studio_lower() {
   [[ $(pgsql -c "SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND usename = '$r' AND datname = '$r' AND application_name LIKE 'tando studio (%'") == 1 ]] || return 1
   if [[ $mem == 1 ]]; then
     high=$(studio_mem_high) || return 1
-    n=6 memp=(MemoryHigh t "$high")
+    # (no swap for it either: above MemoryHigh, reclaim would otherwise swap the backend's own
+    # pages out and let it grow at the disk's speed, filling the host's swap)
+    n=7 memp=(MemoryHigh t "$high" MemorySwapMax t 0)
   fi
   # (no memory controller: the scope without MemoryHigh, so the priority holds; the studio then
   # finds no memory.high and refuses the agent's queries, host_not_hardened)
   busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail "$n" PIDs au 1 "$pid" Slice s -.slice \
     CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" "${memp[@]}" 0 > /dev/null 2>&1 ||
-  { ((n == 6)) && busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+  { ((n == 7)) && busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail 5 PIDs au 1 "$pid" Slice s -.slice \
     CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 &&
     echo "tando-agent: no MemoryHigh for the studio's database process $pid ($A): agents' queries stay refused" >&2; } || return 1
