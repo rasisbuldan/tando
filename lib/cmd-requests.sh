@@ -38,7 +38,7 @@ cmd_requests() {
   done
   w=$(rq_window "$last") || die "bad --last: $last (15m, 1h, 24h)"
   [ "$w" -ge 60 ] && [ "$w" -le 604800 ] || die "--last must be between 1m and 7d"
-  [ -z "$JSON" ] || [ "$sub" = summary ] || die "requests: --json goes with the summary (tando requests --json)"
+  [ -z "$JSON" ] || [ "$sub" = summary ] || [ "$sub" = errors ] || die "requests: --json goes with the summary or errors (tando requests --json)"
   case $sub in
     summary) if [ -n "$JSON" ]; then rq_json "$w"; else rq_summary "$w" "$last"; fi;;
     tail) rq_tail;;
@@ -175,10 +175,37 @@ rq_tail() {
   ui_box_close "query strings and headers are never logged"
 }
 
+# rq_errors_json seconds: {"host","app","window_s","errors":[{t,status,ms,method,path}]}, oldest first
+# like the box; no client address and no size. The server's rows, checked: a row with a number
+# where a number belongs, nothing else; at most n rows; a path at most 512 bytes (a cut never
+# splits a UTF-8 character), control bytes gone.
+rq_errors_json() {
+  local n=$1 w=$2
+  printf '{"host":%s,"app":%s,"window_s":%s,"errors":[' "$(json_str "$HOST")" "$(json_str "$APP")" "$w"
+  LC_ALL=C awk -F '\t' -v n="$n" '
+    function js(v,   c, need) {
+      gsub(/[\001-\037\177]/, " ", v)
+      if (length(v) > 512) {
+        v = substr(v, 1, 512)
+        if (match(v, /[\300-\377][\200-\277]*$/)) {
+          c = substr(v, RSTART, 1)
+          need = (c >= "\360") ? 4 : (c >= "\340") ? 3 : 2
+          if (RLENGTH < need) v = substr(v, 1, RSTART - 1)
+        }
+      }
+      gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); return "\"" v "\"" }
+    $1 == "req" && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && c < n {
+      m = ($4 ~ /^[0-9]+(\.[0-9]+)?$/) ? $4 + 0 : "null"
+      printf "%s{\"t\":%d,\"status\":%d,\"ms\":%s,\"method\":%s,\"path\":%s}", (c++ ? "," : ""), $2, $3, m, js($5), js($6) }' "$TMPD/rq"
+  printf ']}\n'
+}
+
 rq_errors() { # seconds label [4xx]
   local n=$NLINES r a b c d e f g
-  [ "$n" = 100 ] && n=20
+  [ "$n" = 100 ] && [ -z "${NSET:-}" ] && n=20
+  ui_int "$n" && [ "$n" -ge 1 ] && [ "$n" -le 200 ] || die "-n is 1 to 200"
   agent_raw sudo req-errors "$APP" "$1" "$n" ${3:+"$3"} > "$TMPD/rq" || exit 1
+  if [ -n "$JSON" ]; then rq_errors_json "$n" "$1"; return; fi
   {
     printf 'TIME (GMT)\tSTATUS\tLATENCY\tMETHOD\tPATH\tCLIENT\n'
     while IFS='	' read -r r a b c d e f g; do

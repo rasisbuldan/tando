@@ -153,12 +153,22 @@ case $cmd in
     tab path "GET /api/items/:n" 40 30.00 900.00 5
     tab path 'POST /cart "x"' 20 15.00 40.00 0
     exit 0;;
+  *"tando-agent req-errors"*)
+    # req time status ms method uri size ip (oldest first)
+    tab req $((T - 120)) 502 31.5 GET /api/items/7 120 198.51.100.7
+    tab req $((T - 60)) 500 900.2 POST "/cart\"x" 0 198.51.100.8
+    tab req $((T - 30)) 504 10001.0 GET "/a b" 0 198.51.100.9
+    exit 0;;
   *"tando-agent errors"*)
     tab err 0a1b2c3d 3 7 $((T - 7000)) $((T - 100)) 20261117-101010 node "TypeError at handler (server.js)" "TypeError: x is null"
     tab err 4e5f6a7b 1 1 $((T - 300)) $((T - 300)) 20261117-101010 line "error line" "ERROR {db} timeout after 100 ms"
     tab hours 0a1b2c3d $(((T - 7000) / 3600 * 3600)):1,$(((T - 100) / 3600 * 3600)):2
     tab hours 4e5f6a7b $(((T - 300) / 3600 * 3600)):1
     tab sample 0a1b2c3d "TypeError: x is null"
+    tab sample 0a1b2c3d "    at handler (/app/server.js:12:5)	\"quoted\" \\ back"
+    tab sample 0a1b2c3d ""
+    tab sample 0a1b2c3d "$(printf 'x%.0s' $(seq 1 300))"
+    for i in $(seq 1 40); do tab sample 0a1b2c3d "frame $i"; done
     tab sample 4e5f6a7b "ERROR {db} timeout after 100 ms"
     exit 0;;
   *"tando-watch show"*)
