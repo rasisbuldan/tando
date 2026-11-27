@@ -2296,6 +2296,8 @@ assets_link() {
   while IFS=$'\t' read -r dir url; do
     [[ -n $dir ]] || continue
     src=$rel/$dir root=$D/assets$url
+    # (a prefix that leaves the shared directory, a ".." that got past configure: nothing is linked there)
+    [[ $(readlink -m "$root") == "$(readlink -m "$D/assets")"/* ]] || return 1
     # (a tree tando will not share fails the whole link: its prefix must not be mounted, or an
     # older release's files would answer paths the live release has)
     [[ $(readlink -f "$src") == "$src" ]] || return 1
@@ -4644,7 +4646,7 @@ cmd_configure() {
       release_timeout) [[ $v =~ ^[1-9][0-9]{0,3}$ ]] && ((v <= 3600)) || die "bad release_timeout: $v (seconds, 1 to 3600)";;
       release_backup) [[ $v == on || $v == off ]] || die "bad release_backup: $v (on or off)";;
       health) [[ $v =~ ^/[A-Za-z0-9._~/?=\&%-]*$ ]] || die "bad health path: $v";;
-      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ ]] || die "bad path: $v (like /shop)";;
+      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ && /$v/ != */../* && /$v/ != */./* ]] || die "bad path: $v (like /shop)";;
       spa) [[ $v =~ ^(true|false)$ ]] || die "spa must be true or false";;
       compress) [[ $v =~ ^(on|off)$ ]] || die "compress must be on or off";;
       # previews (docs/COMMANDS.md "Preview apps"): the parent's rules, and a preview's own marks

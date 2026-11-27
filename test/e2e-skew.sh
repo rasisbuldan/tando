@@ -301,5 +301,10 @@ sv_release 9; deploy sv "$SV" svfail; rc=$?
 check "K31 a deploy that fails to switch (rc=$rc) leaves the live release v$live's same-name file in the shared assets, not the failed release's" \
   eval '[ $rc != 0 ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
 
+# path is a URL prefix (recipe next mounts <path>/_next/static/ under the shared directory): no ".."
+pc() { printf 'check=1\nrecipe=next\nstart=node server.js\nhealth=/health\nmemory=128M\npath=%s\n' "$1" | "$SSH" "sudo $AGENT configure relc" 2>&1; }
+check "K32 path = /../x, /a/../.. and /./a are refused (they would put the shared files outside the app's directory); /shop is not" \
+  eval 'pc /../x | grep -q "bad path" && pc /a/../.. | grep -q "bad path" && pc /./a | grep -q "bad path" && ! pc /shop | grep -q "bad path"'
+
 for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done
