@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 )
@@ -125,6 +126,26 @@ func (c *cache) getD(detach bool, ctx, base context.Context, key string, ttl, ti
 		c.mu.Unlock()
 		return entry{}, false, ctx.Err()
 	}
+}
+
+// drop: forget the entries whose key parts (split at NUL) match. A run already in flight is left
+// alone (it was started before the write ended; the next poll replaces it).
+func (c *cache) drop(match func(parts []string) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.m {
+		if match(strings.Split(k, "\x00")) {
+			delete(c.m, k)
+		}
+	}
+}
+
+// forgetWrites: after a write of (host, app) ended, or was cut short: the snapshots (host, app,
+// range) and the reads of app (path, host, app, range) of that host are old. A host-wide write
+// (app "") drops all of the host's.
+func (s *Server) forgetWrites(host, app string) {
+	s.snaps.drop(func(p []string) bool { return len(p) >= 2 && p[0] == host && (app == "" || p[1] == app || p[1] == "") })
+	s.more.drop(func(p []string) bool { return len(p) >= 3 && p[1] == host && (app == "" || p[2] == app || p[2] == "") })
 }
 
 func (c *cache) evictLocked() {

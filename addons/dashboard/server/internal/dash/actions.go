@@ -488,6 +488,7 @@ func lastError(out string) string {
 func (s *Server) reattach(rec *idemRec, lockKey string) {
 	defer s.wg.Done()
 	defer s.writes.unlock(lockKey)
+	defer s.forgetWrites(rec.Host, writeApp(rec))
 	deadline := rec.Started.Add(s.cfg.WriteTimeout + time.Minute)
 	for rec.Pid > 0 && pidAlive(rec.Pid) && time.Now().Before(deadline) {
 		select {
