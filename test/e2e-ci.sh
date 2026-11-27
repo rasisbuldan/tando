@@ -36,7 +36,14 @@ skip() { echo "SKIP $*"; }
 check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
 log() { echo "---- $*" >&2; }
 srv() { "$SSH" "$@"; }
-get() { curl -s -m 3 "http://$1.localhost:$HP${2:-/}"; }
+# (a preview asks for a password: its page is read on the server with tando'"'"'s probe header, which the
+# site lets past, so these checks are about the deploy; the password itself is e2e-previewauth)
+get() {
+  case $1 in
+    alpha-*) srv "sudo curl -s -m 3 -H @/opt/tando/probe.header -H 'Host: $1.localhost:$HP' http://127.0.0.1${2:-/}";;
+    *) curl -s -m 3 "http://$1.localhost:$HP${2:-/}";;
+  esac
+}
 ver() { get "$1" | sed -n 's/^hello v\([^ ]*\) .*/\1/p'; }
 has() { grep -q -- "$2" "$1"; }
 hasnt() { ! grep -q -- "$2" "$1"; }
