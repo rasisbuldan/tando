@@ -29,8 +29,8 @@ tando addon uninstall dashboard    # stops it; removes binary, links, dash.lock,
 `current` link) and links it as `~/.local/bin/tando-dash`, and stops a running `tando-dash` (the next
 start is the new one); `--from PATH|URL` and `--sha256 HEX` install a downloaded or local archive,
 `--version V` another version. A download must carry a signature (`<asset>.sig`, checked with
-`lib/release-keys`, docs/RELEASING.md) or come with `--sha256 HEX`; a local archive is checked against
-the `.sig` or `.sha256` next to it. The release assets are `tando-dash-<v>-darwin-universal.tar.gz`,
+`lib/release-keys`, docs/RELEASING.md) or come with `--sha256 HEX`; so must a local archive (its
+`.sig` next to it, else `--sha256`; a `.sha256` file beside it is not read). The release assets are `tando-dash-<v>-darwin-universal.tar.gz`,
 `-linux-amd64.tar.gz` and `-linux-arm64.tar.gz`, each with a `.sha256` and `.sig`, built by
 `scripts/release-dashboard.sh` (web app, then `tando-dash`; `--check` proves two builds give the
 same bytes). The add-on's version is the client's, and `install.sh` keeps it so: an update replaces

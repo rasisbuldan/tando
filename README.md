@@ -115,8 +115,9 @@ a file that does not match is refused):
     curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash
 
 Pin a version with `TANDO_VERSION=0.2.3` before `bash`; pass options as `| bash -s -- --prefix DIR`.
-Releases are signed from 0.2.3 on: 0.2.2 and older install only with `--sha256 HEX` from the
-release page, or from the archive (`./install.sh --from tando-0.2.2.tar.gz` checks its `.sha256`).
+Releases are signed from 0.2.3 on: 0.2.2 and older install only with `--sha256 HEX` from a place
+you trust (`./install.sh --from tando-0.2.2.tar.gz --sha256 HEX`; a `.sha256` next to the archive is
+not read, since whoever changed the archive could change it too).
 
 From a checkout (needs Go to build the server programs):
 

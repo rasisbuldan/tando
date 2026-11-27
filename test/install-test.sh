@@ -136,8 +136,12 @@ wait "$relpid"
 v=$(cat VERSION)
 check "I2 release archive builds" test -s "$E/dist/tando-$v.tar.gz"
 P2=$E/p-archive
-/bin/bash install.sh --prefix "$P2" --from "$E/dist/tando-$v.tar.gz" > "$E/i2.out" 2>&1
+RSUM=$(cut -d' ' -f1 < "$E/dist/tando-$v.tar.gz.sha256")   # (unsigned: installs only with --sha256)
+/bin/bash install.sh --prefix "$P2" --from "$E/dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/i2.out" 2>&1
 check "I2 install from the release archive, checksum verified" grep -q 'checksum ok' "$E/i2.out"
+/bin/bash install.sh --prefix "$E/p-nosig" --from "$E/dist/tando-$v.tar.gz" > "$E/i2n.out" 2>&1; rc=$?
+check "I2n an unsigned archive with its .sha256 beside it but no --sha256 is refused (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "has no signature" "$E/i2n.out" && [ ! -e "$E/p-nosig" ]'
 check_tree "$P2" I2
 
 # curl | bash: a script cut off mid-download runs nothing (install.sh is one function, called on its
@@ -178,7 +182,7 @@ ik=$(sed -n "/^RELEASE_KEYS='/,/^'/p" install.sh | grep '^tando-release ' | LC_A
 # shellcheck disable=SC2034
 lk=$(grep '^tando-release ' lib/release-keys | LC_ALL=C sort)
 check "I6d install.sh's RELEASE_KEYS and lib/release-keys list the same keys ($nk)" eval '[ "$ik" = "$lk" ]'
-(cd "$E" && "$ROOT/install.sh" --prefix "$E/p-rel" --from "dist/tando-$v.tar.gz" > "$E/irel.out" 2>&1); rc=$?
+(cd "$E" && "$ROOT/install.sh" --prefix "$E/p-rel" --from "dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/irel.out" 2>&1); rc=$?
 check "I3r install.sh runs by itself (executable) and takes a relative --from path (rc=$rc)" \
   eval '[ $rc = 0 ] && [ "$("$E/p-rel/bin/tando" version 2> /dev/null | head -1)" = "tando $v" ]'
 nox=$(for f in install.sh uninstall.sh bin/tando server/tando-*; do [ -x "$ROOT/$f" ] || printf '%s ' "$f"; done)

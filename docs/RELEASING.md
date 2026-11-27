@@ -120,8 +120,9 @@ curl -fsSL .../install.sh | TANDO_VERSION=0.2.3 bash -s -- --prefix DIR         
   how 0.2.2 and older, which are unsigned, still install): a checksum from the same page as the
   archive proves nothing the attacker could not change too. The archive's VERSION must be the
   version asked for, so an older signed archive renamed is refused.
-- A local archive (`--from PATH`) is checked against `<archive>.sig` when it is there, else against
-  its `.sha256` (your own `scripts/release.sh` build).
+- A local archive (`--from PATH`) is checked against `<archive>.sig` next to it; without one it needs
+  `--sha256 HEX` (your own `scripts/release.sh` build: the hex in its `.sha256`). A `.sha256` file
+  next to an archive is never read: whoever swapped the archive could swap it too.
 - **The dashboard add-on.** When `~/.local/lib/tando-dash` is installed and its binary does not say
   this exact version (`tando-dash 0.2.3`, or `0.2.3+<sha>` from a checkout), install.sh replaces it:
   from a checkout it builds it (`scripts/release-dashboard.sh --version`, Go and npm; without them it

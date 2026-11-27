@@ -10,10 +10,11 @@
 #   ./install.sh --from FILE|URL         from a release archive (.tar.gz): a path, file://, https://
 #   ./install.sh --version 0.2.3         from the GitHub release v0.2.3 of $TANDO_REPO
 #   ./install.sh --latest                from the newest GitHub release (what `curl | bash` does)
-#   --sha256 HEX                         expected checksum of the archive. A download must carry a
-#                                        signature (<url>.sig, made with the release key below);
-#                                        a release without one (0.2.2 and older) installs only with
-#                                        --sha256 HEX taken from a place you trust
+#   --sha256 HEX                         expected checksum of the archive. An archive must carry a
+#                                        signature (<archive>.sig, made with the release key below);
+#                                        one without (0.2.2 and older, your own build) installs only
+#                                        with --sha256 HEX taken from a place you trust; a .sha256
+#                                        next to the archive is not read
 #   --insecure                           allow a plain http:// --from (refused otherwise)
 #   --no-completions                     skip the bash and zsh completion files
 #
@@ -145,9 +146,13 @@ if [ -n "$from" ]; then
   signed=0
   case $from in
     /*) cp "$from" "$tmp/a.tgz" || die "cannot read $from"
-        # a local archive: its signature when it has one next to it, else its .sha256 (your own build)
+        # a local archive: its signature when it has one next to it, else the --sha256 given. A
+        # .sha256 beside it is never enough: whoever changed the archive could change that too.
         if [ -f "$from.sig" ]; then cp "$from.sig" "$tmp/a.sig" && signed=1
-        else [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256"); fi;;
+        elif [ -z "$sum" ]; then
+          die "$name has no signature ($name.sig is not next to it), so it cannot be checked. Nothing was installed.
+  For your own build, pass its checksum: --sha256 \$(cut -d' ' -f1 < $from.sha256)"
+        fi;;
     file://*|http://*|https://*)
       say "downloading $from"
       curl -fsSL --proto "$proto" --proto-redir "$proto" -o "$tmp/a.tgz" "$from" || die "download failed: $from"
@@ -166,7 +171,7 @@ if [ -n "$from" ]; then
     [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "checksum mismatch: expected $sum, got $got"
     say "checksum ok ($got)"
   elif [ "$signed" = 0 ]; then
-    die "no signature and no checksum for $from (pass --sha256 HEX, or put $name.sha256 next to it)"
+    die "no signature and no checksum for $from (pass --sha256 HEX)"
   fi
   # refuse absolute names and ".." before unpacking
   tar -tzf "$tmp/a.tgz" > "$tmp/list" || die "not a tar.gz archive"
@@ -303,7 +308,7 @@ dash_refresh() {
     "$src/scripts/release-dashboard.sh" --only "$plat" --version "$want" --out "$tmp/dash" > "$tmp/dash.out" 2>&1 &&
       f=$tmp/dash/tando-dash-$want-$plat.tar.gz && [ -f "$f" ] ||
       { sed 's/^/  /' "$tmp/dash.out" | tail -5 >&2; say "warning: could not build the dashboard add-on (scripts/release-dashboard.sh)"; return 0; }
-    set -- --from "$f"
+    set -- --from "$f" --sha256 "$(cut -d' ' -f1 < "$f.sha256")"   # (built here, just now)
   else set -- --version "$ver"; fi
   "$prefix/bin/tando" addon install dashboard "$@" > "$tmp/dash.out" 2>&1; f=$?
   sed 's/^/  /' "$tmp/dash.out"

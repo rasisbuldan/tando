@@ -34,9 +34,10 @@ It puts `tando` in `~/.local/bin`, the rest in `~/.local/lib/tando`.
    `bash` pins a version; options go after `bash -s --`. `SIGNATURE CHECK FAILED` means the archive
    is not what the release key signed: nothing was installed.
 
-**From a release archive** (`.sig` next to it is checked when there is one, else `.sha256`):
+**From a release archive** (its `.sig` next to it is checked; an unsigned one needs `--sha256 HEX`
+from a place you trust, since a `.sha256` next to it could have been changed with it):
 
-1. `./install.sh --from tando-0.2.2.tar.gz`
+1. `./install.sh --from tando-0.2.2.tar.gz --sha256 HEX`
 
    You should see `checksum ok`, then `tando 0.2.2 installed`. Or unpack the archive and run the
    `install.sh` inside it.

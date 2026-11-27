@@ -14,7 +14,7 @@ You should see `signature ok`, then `tando <version> installed`. Open a new term
 is not found. A signature that does not match stops the install with `SIGNATURE CHECK FAILED`:
 nothing is installed then. (From a checkout of the repository, `./install.sh` also works; it needs
 Go to build the server programs. Releases up to 0.2.2 are not signed: install those from the
-archive, `./install.sh --from tando-0.2.2.tar.gz`, which checks its `.sha256`.)
+archive with a checksum from a place you trust, `./install.sh --from tando-0.2.2.tar.gz --sha256 HEX`.)
 
 **2. Check that you can log in to the server.**
 

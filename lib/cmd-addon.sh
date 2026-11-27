@@ -5,7 +5,7 @@
 # asset (tando-dash-<v>-<darwin-universal|linux-amd64|linux-arm64>.tar.gz of the same GitHub
 # release as the client; scripts/release-dashboard.sh builds it). A download is checked against its
 # signature (<asset>.sig, ssh-keygen -Y verify with lib/release-keys), or the --sha256 you give for
-# an unsigned one; a local archive against its .sig or .sha256 next to it. Only then is it unpacked,
+# an unsigned one, a local archive too (a .sha256 next to it is not read). Only then is it unpacked,
 # installed as ~/.local/lib/tando-dash/<v>/ with a
 # `current` link, and linked as ~/.local/bin/tando-dash. `tando dashboard` (lib/cmd-dashboard.sh)
 # runs it. bash 3.2.
@@ -126,8 +126,11 @@ ad_install() {
   case $from in
     /*) cp "$from" "$tmp/a.tgz" 2> /dev/null || die "addon: cannot read $from"
         isfile=1
+        # its .sig, else the --sha256 given: a .sha256 beside it proves nothing (it changes with it)
         if [ -f "$from.sig" ]; then cp "$from.sig" "$tmp/a.sig" && signed=1
-        else [ -n "$sum" ] || [ ! -f "$from.sha256" ] || sum=$(cut -d' ' -f1 < "$from.sha256"); fi;;
+        elif [ -z "$sum" ]; then
+          die "addon: $(basename "$from") has no signature next to it (nothing was installed); for your own build pass --sha256 HEX (its .sha256 holds it)"
+        fi;;
     file://*|http://*|https://*)
       command -v curl > /dev/null 2>&1 || die "addon: curl is needed to download $from"
       note "downloading $from"
@@ -145,7 +148,7 @@ ad_install() {
     got=$(ad_sha256 "$tmp/a.tgz")
     [ "$got" = "$(printf '%s' "$sum" | tr 'A-F' 'a-f')" ] || die "addon: checksum mismatch: expected $sum, got $got (nothing was installed)"
   elif [ "$signed" = 0 ]; then
-    die "addon: no checksum for $from: put $(basename "$from").sha256 next to it or pass --sha256 HEX (nothing was installed)"
+    die "addon: no signature and no checksum for $from: pass --sha256 HEX (nothing was installed)"
   fi
   # only now is anything looked at: safe names, plain files, one directory
   tar -tzf "$tmp/a.tgz" > "$tmp/list" 2> /dev/null || die "addon: not a tar.gz archive"
