@@ -6992,13 +6992,21 @@ cmd_preview_up() { # parent preview [ttl]
   else
     app "$pv"; lock 120
     C[preview_expires]=$(($(now) + secs))
-    # a preview made before link protection existed gets its password now (its site follows with
-    # the deploy that comes next, which writes it)
-    if [[ ${PC[preview_auth]:-on} != off ]] && ! valid_bcrypt "${C[preview_auth_hash]:-}"; then
+    # the parent's preview_auth applies to a preview that exists too (an unchanged deploy rewrites
+    # no site, so it is done here): the site is rewritten when the protection changed
+    local want=on cur=${C[preview_auth]:-on} chg=0
+    [[ ${PC[preview_auth]:-on} == off ]] && want=off
+    if [[ $want != "$cur" ]]; then
+      if [[ $want == off ]]; then C[preview_auth]=off; else unset "C[preview_auth]"; fi
+      chg=1
+    fi
+    # a preview made before link protection existed gets its password now
+    if [[ $want == on ]] && ! valid_bcrypt "${C[preview_auth_hash]:-}"; then
       preview_pass_new || die "could not make a password for the preview (caddy hash-password failed)"
-      C[preview_auth_hash]=$PV_HASH
+      C[preview_auth_hash]=$PV_HASH; chg=1
     fi
     save "$D/app.conf" C
+    ((chg)) && { write_caddy || die "Caddy rejected the site of $pv (${WC_WHY:-no reason given})"; }
   fi
   echo "preview=$pv"; echo "parent=$parent"; echo "created=$new"; echo "expires=$(sed -n 's/^preview_expires=//p' "$R/apps/$pv/app.conf")"
   # the plaintext password, once, to an admin (a deploy key's session never gets it: CI logs may be public)
