@@ -219,6 +219,11 @@ case $from in
   *://*/tando-[0-9]*.tar.gz) n=${from##*/tando-}; n=${n%.tar.gz}
     [ "$n" = "$ver" ] || die "${from##*/} holds tando $ver, not $n; nothing was installed";;
 esac
+# an archive's VERSION is X.Y.Z (a release always is): anything else could not be compared below
+if [ -n "$from" ]; then
+  case $ver in [0-9]*.[0-9]*.[0-9]*) case $ver in *[!0-9.]*|*.*.*.*) ver="";; esac;; *) ver="";; esac
+  [ -n "$ver" ] || die "the archive's VERSION is not X.Y.Z; nothing was installed"
+fi
 # no downgrade by surprise (an older signed release served as the latest one, say)
 cur=$(tr -d ' \n' < "$prefix/lib/tando/VERSION" 2> /dev/null)
 if [ "$downgrade" = 0 ] && ver_older "$ver" "$cur"; then

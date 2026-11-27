@@ -185,6 +185,13 @@ check "I9 an archive holding a symlink (bin/tando -> /etc/passwd) is refused, no
 TANDO_VERSION=9.9.9 /bin/bash install.sh --prefix "$E/p-amb" --from "$E/dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/amb.out" 2>&1; rc=$?
 check "I10 --from with TANDO_VERSION set is refused (rc=$rc)" eval '[ $rc != 0 ] && grep -q "name two archives" "$E/amb.out" && [ ! -e "$E/p-amb" ]'
 
+# an archive whose VERSION is not X.Y.Z is refused: it could not be checked for a downgrade (R2)
+rm -rf "$E/badv"; mkdir -p "$E/badv"; (cd "$E/badv" && tar -xzf "$E/dist/tando-$v.tar.gz" && echo unknown > "tando-$v/VERSION" &&
+  tar -czf "$E/badv.tar.gz" "tando-$v")
+/bin/bash install.sh --prefix "$E/p-badv" --from "$E/badv.tar.gz" --sha256 "$(shasum -a 256 "$E/badv.tar.gz" | cut -d' ' -f1)" > "$E/badv.out" 2>&1; rc=$?
+check "I8d an archive whose VERSION is not X.Y.Z is refused (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "VERSION is not X.Y.Z" "$E/badv.out" && [ ! -e "$E/p-badv/lib/tando" ]'
+
 # signatures (a throwaway key stands in for the release key): a signed archive installs, a changed
 # one is refused before anything is unpacked; install.sh carries the keys of lib/release-keys
 ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null
