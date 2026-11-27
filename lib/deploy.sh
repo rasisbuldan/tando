@@ -158,7 +158,8 @@ agent_wait() {
   [ "$v" = sudo ] && v=$2
   cat > "$TMPD/aw.in"
   # (--progress-fd: phase=waiting while the call waits for the app's lock, phase=running once it
-  # is known to run, each once: aw_watch writes them as it learns, and marks running in aw.run;
+  # is known to run, each once: aw_watch writes them as it learns, and marks running in aw.run
+# after writing it (killed in between, the line is there once more, never missing);
   # a call that ended before aw_watch knew gets its running line here)
   PG_RUN=1; rm -f "$TMPD/aw.run"
   agent_raw "$@" < "$TMPD/aw.in" > "$TMPD/aw.out" &
@@ -204,7 +205,7 @@ aw_watch() {
         aw_running
         return 0
       fi
-      [ -z "$PG_ON" ] || [ -f "$TMPD/aw.run" ] || { : > "$TMPD/aw.run"; pg_emit phase running; }
+      [ -z "$PG_ON" ] || [ -f "$TMPD/aw.run" ] || { pg_emit phase running; : > "$TMPD/aw.run"; }
     fi
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
   done
@@ -218,7 +219,7 @@ aw_running() {
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
     ERRF=$TMPD/aw.err agent_raw sudo busy "$APP" < /dev/null > "$TMPD/aw.busy" 2> /dev/null || continue
     kv_read "$TMPD/aw.busy" busy busy_waiting
-    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then : > "$TMPD/aw.run"; pg_emit phase running; return 0; fi
+    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then pg_emit phase running; : > "$TMPD/aw.run"; return 0; fi
   done
 }
 

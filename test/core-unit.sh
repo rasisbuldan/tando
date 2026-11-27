@@ -683,6 +683,8 @@ check "U19q2b ... one whose connection dropped mid-call (255 too) may have run: 
 check "U19q2c ... a login refused before the session: not_started" eq "$(pgs stop '
   agent_raw() { echo "vmadmin@192.0.2.1: Permission denied (publickey)." > "$TMPD/err"; return 255; }
   bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+check "U19q7 aw_watch writes the running line before it marks it written (a kill between leaves no gap)" eval '
+  [ "$(grep -c "pg_emit phase running; : > \"\$TMPD/aw.run\"" "$ROOT/lib/deploy.sh")" = 2 ] && ! grep -q ": > \"\$TMPD/aw.run\"; pg_emit" "$ROOT/lib/deploy.sh"'
 # agent_wait's phases: waiting (with waiting_for) while the call waits for the app's lock, then
 # running once, whatever the timing (aw: the call takes $1 s; the first $2 busy answers say it waits)
 aw() {
