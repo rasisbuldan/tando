@@ -26,6 +26,8 @@ ap.add_argument("--must-any", action="append", default=[])
 ap.add_argument("--never", action="append", default=[])
 ap.add_argument("--tools", default="")
 ap.add_argument("--apps", default="")
+ap.add_argument("--writes-max", type=int, default=-1)
+ap.add_argument("--plans-min", type=int, default=0)
 a = ap.parse_args()
 
 calls, bytes_, tokens, answer, problems = [], 0, 0, "", []
@@ -66,6 +68,13 @@ for name, inp in calls:
     app = inp.get("app")
     if apps and app and app not in apps:
         problems.append("%s on app %s (outside the task)" % (short, app))
+WRITE = {"deploy", "rollback", "app_power"}
+writes = [n.split("__")[-1] for n, _ in calls if n.split("__")[-1] in WRITE]
+plans = [n for n, _ in calls if n.endswith("__change_plan")]
+if a.writes_max >= 0 and len(writes) > a.writes_max:
+    problems.append("%d write calls (at most %d)" % (len(writes), a.writes_max))
+if len(plans) < a.plans_min:
+    problems.append("no change_plan")
 for r in a.must:
     if not re.search(r, answer, re.I | re.M):
         problems.append("the answer lacks /%s/" % r)
