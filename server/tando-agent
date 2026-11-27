@@ -8608,9 +8608,24 @@ cmd_releases_verb() {
   cmd_releases "$@"
   # did the release command change the schema: "mig <id> yes|no|? <pre-release backup id or ->",
   # for the releases that have a record (a release command on an app with a database)
-  local i
+  local i q
   for i in $(releases_by_seq | tac); do
     if [[ -n ${S[migrated_$i]:-} ]]; then row mig "$i" "${S[migrated_$i]}" "${S[prerelease_$i]:--}"; fi
+  done
+  # a release that changed the schema and then failed is dropped (its directory is gone) but its
+  # migration stays in the database: "migx <id> <pre-release backup id or -> <after>", <after> the
+  # newest release still kept that is older than it (every rollback target at or below <after> is
+  # older than the migration; rollback_schema_check)
+  local k a ord
+  ord=$(releases_by_seq)
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]' | sort); do
+    i=${k#migrated_}
+    [[ ${S[$k]} == yes && ! -d $D/releases/$i && ${S[seq_$i]:-} =~ ^[0-9]{1,9}$ ]] && valid_id "$i" || continue
+    a=""
+    for q in $ord; do
+      [[ ${S[seq_$q]:-0} =~ ^[0-9]{1,9}$ ]] && ((10#${S[seq_$q]:-0} < 10#${S[seq_$i]})) && a=$q
+    done
+    [[ -n $a ]] && row migx "$i" "${S[prerelease_$i]:--}" "$a"
   done
   skew_rows
   [[ -n ${C[origin]:-} ]] && row origin "${C[origin]}"

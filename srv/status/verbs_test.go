@@ -381,3 +381,20 @@ func TestMigRows(t *testing.T) {
 	eq(t, got, rows("mig\tweb\t20261114-170101\tno\t-", "mig\tweb\t20261114-170102\tyes\t20261114-170100-predeploy",
 		"mig\tweb\t20261114-170103\t?\t-"))
 }
+
+// TestMigxRows: a release that migrated and was dropped after a failed deploy keeps its record: a
+// "migx <id> <backup> <after>" row, <after> the newest kept release older than it by seq.
+func TestMigxRows(t *testing.T) {
+	h := newHost(t)
+	h.app("web", "port=4100\n", "current=20261114-170102\nseq_20261114-170101=1\nseq_20261114-170102=2\n"+
+		"seq_20261114-170103=3\nmigrated_20261114-170103=yes\nprerelease_20261114-170103=20261114-170100-predeploy\n"+
+		"seq_20261114-170104=4\nmigrated_20261114-170104=no\nmigrated_20261114-170105=yes\n")
+	h.write("root/apps/web/releases/20261114-170101/x", "")
+	h.write("root/apps/web/releases/20261114-170102/x", "")
+	got, err := h.out(func(c *Collector, b *bytes.Buffer) error { return c.Releases(context.Background(), b, "web") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, got, rows("rel\t20261114-170102\tpending\t1\t0", "rel\t20261114-170101\tpending\t0\t0",
+		"migx\t20261114-170103\t20261114-170100-predeploy\t20261114-170102"))
+}

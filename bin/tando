@@ -350,12 +350,18 @@ rollback_schema_check() {
   read -r to mid bk < <(awk -F '\t' -v want="$want" '
     $1 == "rel" { n++; id[n] = $2; st[n] = $3; if ($4 == 1) cur = n }
     $1 == "mig" { m[$2] = $3; b[$2] = $4 }
+    $1 == "migx" { nx++; xid[nx] = $2; xb[nx] = $3; xa[nx] = $4 }   # a dropped (failed) release that migrated
     END {
       if (!cur) exit
       t = 0
       for (i = cur + 1; i <= n && !t; i++) if (want == "" ? st[i] == "verified" : id[i] == want) t = i
       if (!t) exit
-      for (i = cur; i < t; i++) if (m[id[i]] == "yes") { mid = id[i]; bk = b[id[i]] }
+      for (i = cur; i < t; i++) if (m[id[i]] == "yes") { mid = id[i]; bk = b[id[i]]; rank = i }
+      # a dropped one sits just newer than the release it was made on: older than every target at or below it
+      for (x = 1; x <= nx; x++) {
+        p = 0; for (i = 1; i <= n; i++) if (id[i] == xa[x]) p = i
+        if (p && p <= t && p - 0.5 > rank) { mid = xid[x]; bk = xb[x]; rank = p - 0.5 }
+      }
       if (mid != "") print id[t], mid, (bk == "" ? "-" : bk)
     }' "$TMPD/rl") || true
   [ -n "${mid:-}" ] || return 0

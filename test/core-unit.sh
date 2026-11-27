@@ -590,5 +590,19 @@ pd() { # -> PROV_N of a committed tree holding a bare .tando/
 check "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
 check "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
 
+# ---- B2 a migration done by a deploy that then failed (its release dropped, state kept) still
+# makes a rollback warn: the client's check of the agent's "migx" row (the row itself: srv/status
+# TestMigxRows, test/e2e-data.sh M10b)
+rs() { # rows... -> the client's schema warning for `rollback` (current = the first rel row)
+  printf "%b" "$1" > "$T/fx"
+  # shellcheck disable=SC2016
+  "$BASH" -c 'eval "$1"; APP=a TMPD=$2 YES=1; note() { echo "$*"; }; agent_raw() { cat "$TMPD/fx"; }
+    rollback_schema_check' _ "$(sed -n '/^rollback_schema_check() {/,/^}/p' "$ROOT/bin/tando")" "$T" 2>&1
+}
+rel='rel\tc\tverified\t1\t1\nrel\tb\tverified\t0\t0\nrel\ta\tverified\t0\t0\n'
+check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d ran a release command"*"tando backup restore bk-d -a a"* ]]'
+check "U41c ... but not when the target is newer than the dropped one (it sits after b: target b is not older)" eval '[[ $(rs "${rel}migx\td\tbk-d\ta\n") != *"is newer than the code"* ]]'
+check "U41d ... and not without a migx row" eval '[[ $(rs "$rel") != *"is newer than the code"* ]]'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

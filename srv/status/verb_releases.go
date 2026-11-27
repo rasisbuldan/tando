@@ -32,12 +32,55 @@ func (c *Collector) Releases(ctx context.Context, w io.Writer, name string) erro
 			s.row("mig", id, m, a.state.get("prerelease_"+id))
 		}
 	}
+	migxRows(s, a.state, bySeq(a.state, c.releaseIDs(a.dir)))
 	skewRows(s, a.dir, a.state, a.conf, c.hostConf())
 	// where it was last deployed from (user@machine:path; tando-dash deploys from that folder)
 	if o := a.conf.get("origin"); o != "" {
 		s.row("origin", o)
 	}
 	return s.to(w)
+}
+
+// migxRows are the agent's "migx <id> <backup id or -> <after>" rows: a release whose release command
+// changed the schema (migrated_<id> = yes) and that was dropped after a failed deploy keeps its
+// record; <after> is the newest kept release (ids, oldest first) that is older than it by seq.
+func migxRows(s *sink, st kv, ids []string) {
+	kept := map[string]bool{}
+	for _, id := range ids {
+		kept[id] = true
+	}
+	var drop []string
+	for k, v := range st.m {
+		id := strings.TrimPrefix(k, "migrated_")
+		if id != k && v == "yes" && !kept[id] && valid.ID(id) && seqNum(st.get("seq_"+id)) {
+			drop = append(drop, id)
+		}
+	}
+	sort.Strings(drop)
+	for _, id := range drop {
+		after := ""
+		for _, q := range ids {
+			if numCompare(st.or("seq_"+q, "0"), st.get("seq_"+id)) < 0 {
+				after = q
+			}
+		}
+		if after != "" {
+			s.row("migx", id, st.or("prerelease_"+id, "-"), after)
+		}
+	}
+}
+
+// seqNum: 1 to 9 digits (the agent's ^[0-9]{1,9}$)
+func seqNum(v string) bool {
+	if len(v) < 1 || len(v) > 9 {
+		return false
+	}
+	for _, r := range v {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func reverse(ids []string) []string {
