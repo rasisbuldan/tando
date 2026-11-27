@@ -820,6 +820,23 @@ check "D11m host setup backup_drill=off removes the timer; backup-drill-all then
 "$R" host setup test backup_drill=monthly > /dev/null 2>&1
 check "D11n ... and monthly puts it back" srv "systemctl is-enabled -q tando-drill.timer"
 
+# D17. backup_interval: a timer of its own (OnUnitActiveSec), a run backs up the app with PostgreSQL,
+# and the interval backups stay bounded (24 kept; the daily and manual ones are not touched)
+"$R" host setup test backup_interval=1h > "$E/bi.out" 2>&1
+check "D17a backup_interval=1h installs tando-backups-interval.timer with OnUnitActiveSec=1h (no OnCalendar)" \
+  eval 'srv "systemctl is-enabled -q tando-backups-interval.timer" && srv "systemctl cat tando-backups-interval.timer" | grep -qx "OnUnitActiveSec=1h" &&
+        ! srv "systemctl cat tando-backups-interval.timer" | grep -q OnCalendar'
+"$R" host setup test backup_interval=3x > /dev/null 2>&1; rc=$?
+check "D17b a bad backup_interval is refused (rc=$rc)" test "$rc" != 0
+srv "sudo bash -c 'for i in \$(seq 10 35); do mkdir -p -m 700 $BK/notes/20200101-0000\$i-interval; done'"
+isum=$(srv "sudo $AGENT backup-interval" 2> /dev/null | tr '\n' ' ')
+nint=$(srv "sudo ls $BK/notes" | grep -c -- "-interval$")
+check "D17c backup-interval ($isum) took an interval backup of notes; $nint interval backups kept (24 at most), the manual one stays" \
+  eval 'echo "$isum" | grep -q "started=1" && echo "$isum" | grep -q "failed=0" && [ "$nint" = 24 ] && srv "sudo ls $BK/notes" | grep -q -- "-manual$" &&
+        srv "sudo ls $BK/notes" | grep -v 20200101 | grep -q -- "-interval$"'
+"$R" host setup test backup_interval=daily > /dev/null 2>&1
+check "D17d back to daily: the interval timer is gone" eval '! srv "test -e /etc/systemd/system/tando-backups-interval.timer"'
+
 echo
 cat "$E/pgmem"
 echo "$FAILS failed"

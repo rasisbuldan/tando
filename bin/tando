@@ -217,7 +217,7 @@ cmd_host() {
           request_log_max=*) ;;
           conn_out=*|dns_rate=*|conn_rate_out=*|stream_close_delay=*) ;;   # per app's user (the server checks them)
           profile.*=*|awake_max=*|wake_rate=*) ;;   # limit profiles, the awake governor (the server checks them)
-          port_min=*|port_max=*|preflight_min=*|preflight_max=*|uid_min=*|uid_max=*|mem_overcommit=*|idle_awake=*|job_slots=*|backup_window=*|backup_jobs=*|backup_drill=monthly|backup_drill=off) ;;
+          port_min=*|port_max=*|preflight_min=*|preflight_max=*|uid_min=*|uid_max=*|mem_overcommit=*|idle_awake=*|job_slots=*|backup_window=*|backup_jobs=*|backup_drill=monthly|backup_drill=off|backup_interval=*) ;;
           care=on|care=off) ;;   # host care's security updates (tando-host install; not the agent's)
           ctl_ca=*) ctl_ca_arg "${kv#ctl_ca=}" > /dev/null;;   # control plane mode (docs/CONTROL-PLANE.md)
           ctl_krl=none) ;;   # un-revoke everything, by name
@@ -307,7 +307,8 @@ cmd_host() {
       [ "$K_postgres" = yes ] && f="${f:+$f ${UI_G_MID} }postgres"
       ui_kv runtimes "${f:-none yet: tando up installs what an app needs}"
       ui_kv took "$(ui_dur "$(since "$t0")")  ${UI_DIM}$K_arch, caddy $K_caddy${UI_NC}"
-      ui_box_close "next: cd your-app && tando up";;
+      ui_box_close "next: cd your-app && tando up"
+      . "$TANDO_HOME/lib/cmd-alerts.sh"; setup_safety_hints;;
   esac
 }
 

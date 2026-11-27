@@ -498,6 +498,10 @@ Kuma's push monitor, Better Stack heartbeats, ...) with a period of `heartbeat_e
 grace of a few minutes. The ping is skipped while every notifier has been failing for 30 min, so
 "alerts cannot be delivered" also becomes a missed heartbeat.
 
+The end of `tando host setup` and `tando go` tells you when no heartbeat is set (one line and the
+command). On a terminal it also asks `[y/N]` and runs `tando alerts heartbeat` on a yes; in CI, with
+`--yes`, or with no terminal it only prints the line and never waits for input.
+
 ## From outside
 
 Everything above runs on the server it watches. Three things outside it close the gap; each is a

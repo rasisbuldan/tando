@@ -76,7 +76,7 @@ valid_backup_id() {
     [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*) ;;
     *) return 1;;
   esac
-  case ${1#*-*-} in daily|predeploy|manual|safety|final|adopt) return 0;; esac
+  case ${1#*-*-} in daily|interval|predeploy|manual|safety|final|adopt) return 0;; esac
   return 1
 }
 # pick_num count noun [default]: the terminal picker's question (a numbered list was just printed:
