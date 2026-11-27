@@ -159,15 +159,24 @@ var (
 	rePEMEnd   = regexp.MustCompile(`-----END ([A-Z0-9 ]{1,40})-----`)
 )
 
-// maskLines: sanitise, then mask, each line; a line that opens a PEM block masks the following
-// lines of the same source up to its END line (or 100 lines). Returns the masks made.
+// maskLines: sanitise, then mask, the lines of a window (oldest first). A PEM block is masked
+// whole whatever part of it the window holds (B1 of the review):
+//   - forward: a BEGIN line masks the following lines of its source to the matching END (or 100);
+//   - backward: an END line with no open block masks the lines of its source above it, back to a
+//     BEGIN, an already masked line, 100 lines or the start of the window;
+//   - a backstop: a line that is nothing but base64 (40 or more characters, upper and lower case
+//     letters) is a key's body wherever it stands (a search for its text, a sample, a page);
+// then each line gets the single-line masks. Returns the masks made.
 func maskLines(ls []rawLine, rd *Redactor) int {
 	n := 0
+	pem := make([]bool, len(ls)) // masked whole as part of a block
+	for i := range ls {
+		ls[i].text = sanitize(ls[i].text)
+	}
 	open := map[string]int{} // source -> lines left of an open block
 	label := map[string]string{}
 	for i := range ls {
 		l := &ls[i]
-		l.text = sanitize(l.text)
 		if left := open[l.src]; left > 0 {
 			end := rePEMEnd.FindStringSubmatchIndex(l.text)
 			if end != nil && l.text[end[2]:end[3]] == label[l.src] {
@@ -181,18 +190,75 @@ func maskLines(ls []rawLine, rd *Redactor) int {
 					open[l.src] = left - 1
 				}
 			}
+			pem[i] = true
 			n++
-		} else if m := rePEMBegin.FindStringSubmatchIndex(l.text); m != nil && !rePEMEnd.MatchString(l.text[m[1]:]) {
+			continue
+		}
+		if m := rePEMBegin.FindStringSubmatchIndex(l.text); m != nil && !rePEMEnd.MatchString(l.text[m[1]:]) {
 			label[l.src] = l.text[m[2]:m[3]]
 			open[l.src] = 100
 			l.text = l.text[:m[0]] + maskTok("pem")
+			pem[i] = true
+			n++
+			continue
+		}
+		if m := rePEMEnd.FindStringIndex(l.text); m != nil && !rePEMBegin.MatchString(l.text[:m[0]]) {
+			// an END whose BEGIN is older than the window: back up over its body
+			for j, k := i-1, 0; j >= 0 && k < 100; j-- {
+				if ls[j].src != l.src {
+					continue
+				}
+				if pem[j] || rePEMBegin.MatchString(ls[j].text) {
+					if !pem[j] {
+						ls[j].text, pem[j] = maskTok("pem"), true
+						n++
+					}
+					break
+				}
+				ls[j].text, pem[j] = maskTok("pem"), true
+				n++
+				k++
+			}
+			l.text = l.text[:m[0]] + maskTok("pem") + l.text[m[1]:]
+			pem[i] = true
+			n++
+			continue
+		}
+	}
+	for i := range ls {
+		if !pem[i] && keyBody(ls[i].text) {
+			ls[i].text, pem[i] = maskTok("pem"), true
 			n++
 		}
 		var k int
-		l.text, k = rd.Mask(l.text)
+		ls[i].text, k = rd.Mask(ls[i].text)
 		n += k
 	}
 	return n
+}
+
+// keyBody: the line is nothing but base64, 40 characters or more, with upper and lower case
+// letters (a key's body line; a hex digest has no upper case)
+func keyBody(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 40 {
+		return false
+	}
+	up, low := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			up = true
+		case c >= 'a' && c <= 'z':
+			low = true
+		case c >= '0' && c <= '9', c == '+', c == '/':
+		case c == '=' && i >= len(s)-2:
+		default:
+			return false
+		}
+	}
+	return up && low
 }
 
 // fold: consecutive duplicates (same source, level and text) into one line with repeats; then
@@ -347,18 +413,19 @@ func runLogsFetch(c *Call) *Out {
 	if e := c.logRate(); e != nil {
 		return fail(e)
 	}
-	ls, e, partial := c.readLogs(q, q.n+q.cursK)
+	// 100 older lines of context: a PEM block that begins before the window is masked too
+	ls, e, partial := c.readLogs(q, q.n+q.cursK+pemContext)
 	if e != nil && !partial {
 		return fail(e)
 	}
 	got := len(ls)
+	c.masked += maskLines(ls, c.rd)
 	if len(ls) > q.n {
 		ls = ls[len(ls)-q.n:]
 	}
-	c.masked += maskLines(ls, c.rd)
 	d := &logsData{Lines: fold(ls, q.chars, &c.drops)}
 	d.Shown = len(d.Lines)
-	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got < q.n}
+	d.page = &logPage{digest: q.digest, prevS: q.cursS, prevK: q.cursK, n: q.n, ended: got <= q.n}
 	what := fmt.Sprintf("%d log lines of %s on %s", len(ls), c.app, c.host)
 	if len(d.Lines) < len(ls) {
 		what += fmt.Sprintf(" (%d after folding duplicates)", len(d.Lines))
@@ -425,6 +492,9 @@ func (d *searchData) cutNote() Const {
 func (d *searchData) cursor() Cursor { return d.page.next(d.Lines) }
 
 const searchMax = 5000
+
+// pemContext: the older lines logs_fetch reads beyond n, to see a block's BEGIN (spec 7.4: 100)
+const pemContext = 100
 
 func runLogsSearch(c *Call) *Out {
 	a := c.argsV.(*searchArgs)

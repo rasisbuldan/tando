@@ -15,7 +15,7 @@ import (
 func r1Env(t *testing.T) *tenv {
 	e := newEnv(t, confOne)
 	f := e.f
-	f.out["logs shop -H web-1 --json -n 50"] = fixture(t, "logs.jsonl")
+	f.out["logs shop -H web-1 --json -n 150"] = fixture(t, "logs.jsonl")
 	f.out["logs shop -H web-1 --json -n 5000 --grep TypeError"] = grepFixture(t, "TypeError")
 	f.out["logs shop -H web-1 --json -n 5000 --grep hunter2"] = grepFixture(t, "hunter2")
 	f.out["requests summary shop --json -H web-1 --since 15m"] = fixture(t, "requests.sample.json")
