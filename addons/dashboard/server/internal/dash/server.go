@@ -437,7 +437,7 @@ func cliErr(err error) *apiError {
 			st = 504
 		}
 		if strings.Contains(ce.Msg, "unknown command") {
-			return &apiError{Status: 503, Code: "update_tando", Msg: "update tando: " + ce.Msg}
+			return unknownCmd(ce.Msg)
 		}
 		return &apiError{Status: st, Code: ce.Code, Msg: ce.Msg}
 	case errors.Is(err, context.DeadlineExceeded):

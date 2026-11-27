@@ -15,13 +15,16 @@ import (
 // The file is emptied, never removed, at exit: removing it would let two instances lock two
 // different files.
 
-// LockInfo: what dash.lock holds
+// LockInfo: what dash.lock holds. Version: the running tando-dash's; a tando-dash of another
+// version takes over instead of reusing it (main.go), so an upgrade does not leave the old one
+// serving (an older one wrote no version: it is replaced too).
 type LockInfo struct {
 	Pid     int    `json:"pid"`
 	Port    int    `json:"port"`
 	URL     string `json:"url"`
 	Key     string `json:"key"`
 	Started string `json:"started"`
+	Version string `json:"version,omitempty"`
 }
 
 // Lock: the held dash.lock
