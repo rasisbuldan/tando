@@ -203,7 +203,7 @@ func Unpack(ctx context.Context, r io.Reader, dst string, lim Limits) (Unpacked,
 				return u, err
 			}
 		case tar.TypeReg:
-			if h.Size < 0 || u.Bytes+h.Size > lim.MaxBytes {
+			if h.Size < 0 || h.Size > lim.MaxBytes-u.Bytes {
 				return u, fmt.Errorf("over %d bytes unpacked", lim.MaxBytes)
 			}
 			if lim.Dir != "" {
