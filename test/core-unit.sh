@@ -585,13 +585,15 @@ check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^c
 # site's password lines answer 401 to everything but the exact Authorization header and a probe from a
 # loopback address, as a `handle` that comes first (before the assets and the proxy), without a
 # credential too (fail closed)
-c52=$(printf 'A%.0s' $(seq 1 52))
+pnew() { "$BASH" -c 'eval "$1"; PREVIEW_USER=preview; preview_pass_new && printf "%s %s\n" "$PV_PASS" "$PV_CRED"' _ "$(agent_fn valid_cred preview_pass_new)"; }
+read -r pw c52 <<< "$(pnew)"
 vc() { "$BASH" -c 'eval "$1"; valid_cred "$2"' _ "$(agent_fn valid_cred)" "$1"; }
 nvc() { ! vc "$1"; }
-check "U19a a credential of 52 base64 characters is valid" vc "$c52"
-check "U19b a character too many is refused" nvc "${c52}A"
-check "U19c one short is refused" nvc "${c52:1}"
-check "U19d a quote, space, brace or newline (a Caddyfile line of its own) is refused" eval 'nvc "${c52:2}\" }" && nvc "${c52:2}{}" && nvc "${c52:1}$(printf "\n")"'
+check "U19a preview_pass_new makes a 32 hex password and its credential: exactly base64 of preview:password, the way a browser sends it" eval '
+  printf "%s" "$pw" | grep -Eq "^[0-9a-f]{32}$" && [ "$c52" = "$(printf "preview:%s" "$pw" | base64)" ] && [ ${#c52} = 56 ] && [ "${c52: -2}" = "==" ]'
+check "U19b that credential is valid" vc "$c52"
+check "U19c a character too many or too few, or the padding cut off, is refused" eval 'nvc "${c52}A" && nvc "${c52:1}" && nvc "${c52%==}" && nvc "${c52%==}AA"'
+check "U19d a quote, space, brace or newline (a Caddyfile line of its own) is refused" eval 'nvc "${c52:0:50}\" }==" && nvc "${c52:0:52}{}" && nvc "${c52:0:53}$(printf "\n")=="'
 check "U19e an empty credential is refused" nvc ""
 pas() { # bind_ip cred -> the lines of the site
   "$BASH" -c 'eval "$1"; A=x; declare -A C=([bind_ip]="$2"); preview_auth_site deadbeef "$3"' _ "$(agent_fn preview_auth_site)" "$1" "$2"
@@ -608,6 +610,14 @@ check "U19k a probe of an adopted app (hand-written site) carries no probe heade
   sed -n "/^probe() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "caddy\]:-} == external \]\] && hdr=()" &&
   sed -n "/^static_ok() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "caddy\]:-} == external \]\] && ph=()"'
 check "U19l a protected preview's proxy strips the Authorization header before the app" eval 'grep -q "header_up -Authorization" "$ROOT/server/tando-agent"'
+check "U19q the password check, the 400s and the assets are one route, in this order (not left to Caddy's sort of handles)" eval '
+  f=$(sed -n "/^write_caddy() {/,/^}/p" "$ROOT/server/tando-agent")
+  r=$(printf "%s\n" "$f" | grep -n "echo \"	route {\"" | head -1 | cut -d: -f1); t=$(printf "%s\n" "$f" | grep -n "@tandoport {" | head -1 | cut -d: -f1)
+  h=$(printf "%s\n" "$f" | grep -n "handle @tandoassets {" | head -1 | cut -d: -f1); c=$(printf "%s\n" "$f" | grep -n "\[\[ -n \$pauth \]\] && echo \"	}\"" | head -1 | cut -d: -f1)
+  [ -n "$r" ] && [ -n "$c" ] && [ "$r" -lt "$t" ] && [ "$t" -lt "$h" ] && [ "$h" -lt "$c" ]'
+check "U19r a failed write of a site that put no credential leaves the credential, a stale .old is never put back" eval '
+  d=$(mktemp -d "$T/pv.XXXX"); printf "cred=keep\n" > "$d/preview-auth"; printf "cred=stale\n" > "$d/preview-auth.old"
+  "$BASH" -c '"'"'eval "$1"; D=$2; pv_cred_back'"'"' _ "$(agent_fn pv_cred_back)" "$d" 2> /dev/null; grep -qx "cred=keep" "$d/preview-auth"'
 check "U19m preview_of and preview_expires are accepted by configure only when it creates the preview" eval '
   sed -n "/^cmd_configure() {/,/^  done <<< /p" "$ROOT/server/tando-agent" | grep "preview_of)\|preview_expires)" | grep -c CONF_CREATE_ONLY | grep -qx 2'
 # the client's parser: preview_auth is on or off
