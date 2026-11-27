@@ -98,6 +98,7 @@ ad_lock_free() {
 # replaces it), else stop
 ad_verify() {
   local keys=${TANDO_RELEASE_KEYS:-$TANDO_HOME/lib/release-keys} out
+  [ -z "${TANDO_RELEASE_KEYS:-}" ] || echo "addon: warning: checking with the keys in TANDO_RELEASE_KEYS=$TANDO_RELEASE_KEYS, not the release keys" >&2
   grep -q '^tando-release ' "$keys" 2> /dev/null ||
     die "addon: this tree has no release key yet ($(ad_tilde "$keys")), so the signature cannot be checked (nothing was installed): build the add-on from a checkout (./install.sh there), or wait for a signed release"
   command -v ssh-keygen > /dev/null 2>&1 || die "addon: ssh-keygen (OpenSSH 8.1 or newer) is needed to check the signature"

@@ -104,6 +104,7 @@ ver_older() {
 verify() {
   if [ -n "${TANDO_RELEASE_KEYS:-}" ]; then
     cp "$TANDO_RELEASE_KEYS" "$tmp/keys" 2> /dev/null || die "cannot read TANDO_RELEASE_KEYS=$TANDO_RELEASE_KEYS"
+    echo "install: warning: checking with the keys in TANDO_RELEASE_KEYS=$TANDO_RELEASE_KEYS, not the release keys" >&2
   else printf '%s\n' "$RELEASE_KEYS" > "$tmp/keys"; fi
   grep -q '^tando-release ' "$tmp/keys" ||
     die "this tree has no release key yet, so $3 cannot be checked. Nothing was installed.
@@ -125,6 +126,10 @@ verify() {
 
 # no --from, no version: this script's own tree when it sits in one (a checkout, an unpacked
 # release), else the latest release (curl ... | bash)
+# one source: --from with a version (or TANDO_VERSION exported somewhere) or --latest is ambiguous
+if [ -n "$from" ] && { [ -n "$version" ] || [ "$latest" = 1 ]; }; then
+  die "--from and a version (--version, TANDO_VERSION or --latest) name two archives: give one"
+fi
 if [ -z "$from" ] && [ -z "$version" ]; then
   if [ "$latest" = 0 ] && [ -n "$self" ] && [ -f "$self" ]; then
     d=$(cd "$(dirname "$self")" && pwd -P)
@@ -240,7 +245,8 @@ done
 # (tando --version and the server's VERSION show 0.2.2+abc1234; versions are compared without it).
 # A release archive has no .git: no BUILD file, the version is plain.
 rm -f "$new/BUILD"
-if [ -e "$src/.git" ] && command -v git > /dev/null 2>&1 && bsha=$(git -C "$src" rev-parse --short=7 HEAD 2> /dev/null) && [ -n "$bsha" ]; then
+# (only for a tree on disk: git is never run inside an unpacked archive, whose .git could be anything)
+if [ -z "$from" ] && [ -e "$src/.git" ] && command -v git > /dev/null 2>&1 && bsha=$(git -C "$src" rev-parse --short=7 HEAD 2> /dev/null) && [ -n "$bsha" ]; then
   bd=""; [ -z "$(git -C "$src" status --porcelain --untracked-files=no 2> /dev/null)" ] || bd=-dirty
   if git -C "$src" describe --exact-match --tags --match "v$ver" HEAD > /dev/null 2>&1 && [ -z "$bd" ]; then :
   else printf '+%s%s\n' "$bsha" "$bd" | run tee "$new/BUILD" > /dev/null || die "copy failed"; fi

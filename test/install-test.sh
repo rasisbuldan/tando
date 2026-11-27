@@ -179,6 +179,10 @@ mkdir -p "$E/lnk/tando-$v"; (cd "$E/lnk" && tar -xzf "$E/dist/tando-$v.tar.gz" &
 check "I9 an archive holding a symlink (bin/tando -> /etc/passwd) is refused, nothing installed (rc=$rc)" \
   eval '[ $rc != 0 ] && grep -q "archive has links" "$E/lnk.out" && [ ! -e "$E/p-lnk/lib/tando" ]'
 
+# --from with a version is ambiguous: refused, not settled by whichever wins (review N3)
+TANDO_VERSION=9.9.9 /bin/bash install.sh --prefix "$E/p-amb" --from "$E/dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/amb.out" 2>&1; rc=$?
+check "I10 --from with TANDO_VERSION set is refused (rc=$rc)" eval '[ $rc != 0 ] && grep -q "name two archives" "$E/amb.out" && [ ! -e "$E/p-amb" ]'
+
 # signatures (a throwaway key stands in for the release key): a signed archive installs, a changed
 # one is refused before anything is unpacked; install.sh carries the keys of lib/release-keys
 ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null
@@ -187,7 +191,8 @@ mkdir -p "$E/sig" "$E/sigbad"; cp "$E/dist/tando-$v.tar.gz" "$E/sig/"
 ssh-keygen -Y sign -f "$E/key" -n tando-release "$E/sig/tando-$v.tar.gz" 2> /dev/null
 cp "$E/sig/tando-$v.tar.gz" "$E/sig/tando-$v.tar.gz.sig" "$E/sigbad/"; printf 'x' >> "$E/sigbad/tando-$v.tar.gz"
 TANDO_RELEASE_KEYS=$E/keys /bin/bash install.sh --prefix "$E/p-sig" --from "$E/sig/tando-$v.tar.gz" > "$E/isig.out" 2>&1; rc=$?
-check "I6 a signed archive installs, its signature checked (rc=$rc)" eval '[ $rc = 0 ] && grep -q "signature ok" "$E/isig.out" && [ -x "$E/p-sig/bin/tando" ]'
+check "I6 a signed archive installs, its signature checked, the key override said (rc=$rc)" \
+  eval '[ $rc = 0 ] && grep -q "signature ok" "$E/isig.out" && grep -q "warning: checking with the keys in TANDO_RELEASE_KEYS" "$E/isig.out" && [ -x "$E/p-sig/bin/tando" ]'
 TANDO_RELEASE_KEYS=$E/keys /bin/bash install.sh --prefix "$E/p-sigbad" --from "$E/sigbad/tando-$v.tar.gz" > "$E/isigbad.out" 2>&1; rc=$?
 check "I6b a changed signed archive is refused, nothing installed (rc=$rc)" \
   eval '[ $rc != 0 ] && grep -q "SIGNATURE CHECK FAILED" "$E/isigbad.out" && [ ! -e "$E/p-sigbad" ]'
