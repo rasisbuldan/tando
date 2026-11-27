@@ -31,10 +31,12 @@
 # replaces the dashboard add-on (~/.local/lib/tando-dash) when it is installed and differs.
 # uninstall.sh removes exactly what .manifest lists. Settings in ~/.config/tando are never touched.
 set -u
-# Everything is in main(), called on the last line: piped into bash (curl ... | bash), a script cut
-# off mid-download is a parse error that runs nothing, instead of running its first half (which
-# could move the old install aside and stop). The programs it starts get /dev/null as stdin, so none
-# of them can read the rest of the script from the pipe.
+# Everything is in main(), and main and its call are in one { } group that the last line closes:
+# piped into bash (curl ... | bash), a script cut off anywhere before that last } is a parse error
+# that runs nothing, instead of running its first half (which could move the old install aside and
+# stop), or running main without its arguments. The programs it starts get /dev/null as stdin, so
+# none of them can read the rest of the script from the pipe.
+{
 main() {
 exec < /dev/null
 REPO=${TANDO_REPO:-rasisbuldan/tando}
@@ -371,3 +373,4 @@ if [ "$comps" = 1 ] && [ -f "$dest/completions/_tando" ]; then
 fi
 }
 main "$@"
+}

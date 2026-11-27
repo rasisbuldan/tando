@@ -150,12 +150,14 @@ check_tree "$P2" I2
 treesum() { (cd "$1" && find . | LC_ALL=C sort; find . -type f | LC_ALL=C sort | xargs cat) 2> /dev/null | cksum; }
 # shellcheck disable=SC2034  # (read in the evals below)
 t0=$(treesum "$P1/lib") isz=$(wc -c < install.sh | tr -d ' ') bad=""
-for n in 600 $((isz / 3)) $((isz / 2)) $((isz * 9 / 10)) $((isz - 4)); do
+# (the last two: cut right after the call's "main " and right before the closing } of the group)
+mcut=$(( $(grep -b '^main "\$@"$' install.sh | cut -d: -f1) + 5 ))
+for n in 600 $((isz / 3)) $((isz / 2)) $((isz * 9 / 10)) $((isz - 4)) "$mcut" $((isz - 2)); do
   head -c "$n" install.sh | /bin/bash -s -- --prefix "$P1" --from "$E/dist/tando-$v.tar.gz" \
     --sha256 "$(cut -d' ' -f1 < "$E/dist/tando-$v.tar.gz.sha256")" > "$E/trunc.$n.out" 2>&1
   [ "$(treesum "$P1/lib")" = "$t0" ] || bad="$bad $n"
 done
-check "I7 install.sh cut off at 5 places and piped into bash changes nothing${bad:+ (changed at bytes:$bad)}" test -z "$bad"
+check "I7 install.sh cut off at 7 places and piped into bash changes nothing${bad:+ (changed at bytes:$bad)}" test -z "$bad"
 /bin/bash -s -- --prefix "$E/p-pipe" --from "$E/dist/tando-$v.tar.gz" --sha256 "$(cut -d' ' -f1 < "$E/dist/tando-$v.tar.gz.sha256")" \
   < install.sh > "$E/pipe.out" 2>&1; rc=$?
 check "I7b the whole install.sh piped into bash installs (rc=$rc)" eval '[ $rc = 0 ] && [ -x "$E/p-pipe/bin/tando" ]'
