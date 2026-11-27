@@ -120,16 +120,21 @@ Example: `tando rollback 20261113-171103`
 #### Progress stream
 `--progress-fd N` (on `deploy`, `rollback`, `restart`, `stop`, `start`; for `tando mcp`) writes one
 `key=value` line per event to descriptor N, beside the usual output (which does not change). Lines
-are printable ASCII, at most 512 bytes; a key not listed here may be added later (ignore it).
+are printable ASCII, at most 512 bytes; the key is everything before the first `=` (a value may
+contain `=`: match whole keys, never search inside a line). A key not listed here may be added later
+(ignore it). Every line is written by tando only, once its value has passed the grammar below.
 
 | Key | Values | When |
 |---|---|---|
-| `phase` | deploy: `prepare` (the `--ref` checkout, a dependency install), `build`, `stage`, `waiting` (another operation holds the app before upload), `upload`, `queued` (the activation waits on the server), `copy`, `preflight`, `release`, `switch`, `verify`, `soak` (live), `done`. The others: `waiting` (only when the call waits for the app's lock: a soak, another operation), `running`, `done` | each phase once, in that order; a phase line means the step began (or was passed). `running` comes once the call is known to run, which for a quick call is just before `done` |
-| `release` | a release id (`20261113-171442`, optional `-N`) | deploy: the new release, after upload; rollback: the release now live |
-| `waiting_for` | text, at most 400 bytes | after `phase=waiting` or `phase=queued`: what it waits for |
-| `already_live` | `1` | deploy: the upload and settings are the live release's; nothing changed |
-| `refused` | `busy` (another deploy in this directory or uploading to the app), `not_on_host`, `app_too_large`, or `not_started` for any other stop before the server changed anything | once, before `result` |
-| `result` | deploy: `verified`, `superseded`, `live` (returned in the soak, without `--wait`), `already_live`, `failed`, `rolledback`, `bad`, `unknown` (contact lost after `release=`), `build_failed` (in `prepare` or `build`), `not_started`, `refused`; the others: `ok`, `unhealthy`, `failed`, `not_started`, `refused` | the last line, once |
+| `phase` | deploy: `prepare` (the `--ref` checkout, a dependency install), `build` (only when there is a build), `stage`, `waiting` (another operation holds the app before upload), `upload`, `queued` (the activation waits on the server), `copy`, `preflight`, `release` (with a release command), `switch`, `verify`, `soak` (live), `done` (the activation ended). The others: `waiting` (only while the call waits for the app's lock: a soak, another operation), `running`, `done` | each phase once, in that order; a phase line means the step began or was passed. `running` comes once the call is known to run, which for a quick call is just before `done` |
+| `release` | a release id: `YYYYMMDD-HHMMSS`, optionally `-N` | deploy: the new release, once activate answered; rollback: the release now live |
+| `waiting_for` | 1 to 400 printable ASCII bytes | after `phase=waiting` or `phase=queued`: what it waits for |
+| `already_live` | `1` | deploy: the upload and settings are the live release's; nothing changed, nothing restarted |
+| `refused` | `busy` (deploy: another deploy runs from this folder, or another client's upload or activation holds the app), `not_on_host` (the app is not on the server), `app_too_large` (deploy: over the server's per-app size), `not_started` (any other stop before the server was asked to change anything: deploy before activate was sent, other than a failed build; the others before their call ran, or when ssh never connected) | at most once, just before `result` |
+| `result` | deploy: `verified` (the server said ok or verified), `superseded`, `failed`, `rolledback`, `bad`, `unknown` (the server said so, or the command stopped once activate had been sent: contact lost, its deadline, a signal), `live` (returned during the soak, without `--wait`), `already_live`, `build_failed` (the `--ref` checkout, the dependency install or the build failed), `refused` (after `refused=busy`, `not_on_host` or `app_too_large`), `not_started` (after `refused=not_started`), `ok` (exit 0 without one of these: `--dry-run`). Rollback, restart, stop, start: `ok`, `unhealthy` (done, but the health check through Caddy fails), `failed` (the call ran and failed), `refused` (after `refused=not_on_host`), `not_started` | the last line, exactly once |
+
+`result=` and `refused=not_started` go beyond the stream of the `tando mcp` specification (which
+reads the outcome from the server's history): both are advisory, as is every line (below).
 
 **Progress hints, not proof.** The descriptor is moved to 9 and closed for the programs tando
 runs that run other code (the build, dependency installs, the container engine, git, ssh, rsync,
