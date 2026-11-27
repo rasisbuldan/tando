@@ -66,6 +66,7 @@ type Config struct {
 	Log              io.Writer // stderr (the journal): start, stop, internal errors
 	Dial             func(ctx context.Context) (DB, error)
 	Now              func() time.Time
+	Agent            *Policy // agent mode (agent.go); nil: the dashboard's studio
 }
 
 // Studio is one session.
@@ -89,6 +90,7 @@ type Studio struct {
 	// connection closed (5 s; tests shorten it)
 	killAfter time.Duration
 	types     sync.Map // oid -> type name (format_type), filled as results need it
+	arate     rate     // agent mode: queries in the last minute
 }
 
 // startupParams: every studio connection's settings (source "client": they override the role's
@@ -226,6 +228,11 @@ func New(ctx context.Context, cfg Config) (*Studio, error) {
 	if cfg.Port < 1024 || cfg.Port > 65535 {
 		return nil, errors.New("bad port")
 	}
+	if cfg.Agent != nil {
+		if err := cfg.Agent.Check(); err != nil {
+			return nil, err
+		}
+	}
 	s := &Studio{cfg: cfg, token: rnd(32), code: rnd(32), probe: rnd(8), stop: make(chan string, 1),
 		hkey: HistoryKey(cfg.Password, cfg.App), killAfter: 5 * time.Second}
 	if cfg.ConnIdle == 0 {
@@ -326,7 +333,15 @@ func (s *Studio) End(reason string) {
 
 // Ready is the line the client waits for (stdout); the code is single-use (POST /api/session).
 func (s *Studio) Ready() string {
-	return fmt.Sprintf("ready code=%s probe=%s mode=ro pg=%s", s.code, s.probe, safeWord(s.pgver))
+	return fmt.Sprintf("ready code=%s probe=%s mode=%s pg=%s", s.code, s.probe, s.mode(), safeWord(s.pgver))
+}
+
+// mode: "agent" (agent.go) or "ro"
+func (s *Studio) mode() string {
+	if s.cfg.Agent != nil {
+		return "agent"
+	}
+	return "ro"
 }
 
 func safeWord(v string) string {

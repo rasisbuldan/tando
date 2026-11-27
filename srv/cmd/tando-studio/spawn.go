@@ -128,6 +128,9 @@ func (sp *Spawner) Spawn(h *studio.Helper) error {
 	}
 	args := []string{"--app", h.App, "--host", h.Host, "--admin", h.Admin, "--port", strconv.Itoa(h.Port)}
 	args = append(args, sp.knobs()...)
+	if h.Agent != nil { // (names only, checked by the front and again by the helper's ParseArgs)
+		args = append(args, "--mode", "agent", "--ext", studio.JoinList(h.Agent.Extensions), "--deny", studio.JoinList(h.Agent.Deny))
+	}
 	cmd := exec.Command(sp.Bin, "serve", "--fd")
 	cmd.Args = append(cmd.Args, args...)
 	cmd.ExtraFiles = []*os.File{f}

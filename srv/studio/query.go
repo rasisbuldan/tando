@@ -50,15 +50,20 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 400, "bad_request", "bad query id")
 		return
 	}
-	if len(q.SQL) > MaxSQL {
-		apiErr(w, 413, "too_large", "the SQL is longer than 256 KB")
+	agent := s.cfg.Agent != nil
+	maxSQL, defRows, maxRows, cellCap, respCap, maxNotices := MaxSQL, DefaultRows, MaxRows, CellBytes, RespBytes, 100
+	if agent {
+		maxSQL, defRows, maxRows, cellCap, respCap, maxNotices = AgentMaxSQL, AgentDefaultRows, AgentMaxRows, AgentCellBytes, AgentRespBytes, AgentNotices
+	}
+	if len(q.SQL) > maxSQL {
+		apiErr(w, 413, "too_large", "the SQL is longer than "+strconv.Itoa(maxSQL>>10)+" KB")
 		return
 	}
 	if q.MaxRows == 0 {
-		q.MaxRows = DefaultRows
+		q.MaxRows = defRows
 	}
-	if q.MaxRows < 1 || q.MaxRows > MaxRows {
-		apiErr(w, 400, "bad_request", "max_rows is 1 to 10000")
+	if q.MaxRows < 1 || q.MaxRows > maxRows {
+		apiErr(w, 400, "bad_request", "max_rows is 1 to "+strconv.Itoa(maxRows))
 		return
 	}
 	stmts := sqlsplit.Split(q.SQL)
@@ -66,14 +71,29 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 400, "bad_request", "more than 100 statements in one run")
 		return
 	}
+	if agent && len(stmts) != 1 {
+		apiErr(w, 400, "bad_request", "an agent's query is one statement")
+		return
+	}
+	if agent {
+		if ok, after := s.arate.take(s.cfg.Now(), AgentPerMinute); !ok {
+			retryAfter(w, after)
+			apiErr(w, 429, "rate_limited", "agents run at most 10 queries a minute")
+			return
+		}
+	}
+	readOnly, scope := sqlsplit.ReadOnly, sqlsplit.Scope
+	if agent {
+		readOnly, scope = sqlsplit.AgentReadOnly, sqlsplit.AgentScope
+	}
 	t0 := time.Now()
 	// the accident guard and the scope guard's names, before anything runs: one refused
 	// statement and nothing of the batch runs
 	for i, st := range stmts {
 		code, msg, pos := "", "", st.CP+1
-		if !sqlsplit.ReadOnly(st.Text) {
+		if !readOnly(st.Text) {
 			code, msg = "25006", readOnlyMsg
-		} else if name, why, at := sqlsplit.Scope(st.Text); name != "" {
+		} else if name, why, at := scope(st.Text); name != "" {
 			code, msg, pos = scopeCode, scopeMsg(name, why), st.CP+utf8.RuneCountInString(st.Text[:at])+1
 		}
 		if code != "" {
@@ -81,8 +101,11 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 			bw := bufio.NewWriter(w)
 			j := &jw{w: bw}
 			j.obj().k("id").s(q.ID).k("results").arr().aend().k("error").obj().k("stmt").i(int64(i)).
-				k("sqlstate").s(code).k("message").s(msg).k("position").i(int64(pos)).end().
-				k("ms").i(0).k("tx").s("read_only").end()
+				k("sqlstate").s(code).k("message").s(msg).k("position").i(int64(pos))
+			if agent {
+				j.k("code").s(agentCode(code, false))
+			}
+			j.end().k("ms").i(0).k("tx").s("read_only").end()
 			bw.Flush()
 			return
 		}
@@ -95,7 +118,7 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 		bw = bufio.NewWriterSize(w, 32<<10)
 		j := &jw{w: bw}
 		j.obj().k("id").s(q.ID).k("results").arr()
-		budget := RespBytes
+		budget := respCap
 		var notices []pgwire.Notice
 		var fail *pgwire.Error
 		failStmt := 0
@@ -104,6 +127,11 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 		for i, st := range stmts {
 			if x.db.TxStatus() != 'T' {
 				fail, failStmt = &pgwire.Error{Code: "25000", Message: errTxEnded.Error()}, i
+				break
+			}
+			// agent mode: a denied view, by name (its plan names only its base tables)
+			if name, at := x.deniedView(st.Text); name != "" {
+				fail, failStmt = scopeErr(scopeMsg(name, denyWhy), st.CP+utf8.RuneCountInString(st.Text[:at])+1), i
 				break
 			}
 			// the scope guard's plan half, in this transaction (after the batch's own SETs)
@@ -120,7 +148,7 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			sink := &resultSink{s: s, j: j, stmt: i, offset: st.CP, max: q.MaxRows, budget: &budget, onStop: x.cancel, unknown: unknown}
-			res, err := x.exec(st.Text, nil, int32(q.MaxRows+1), CellBytes, RowBytes, sink)
+			res, err := x.exec(st.Text, nil, int32(q.MaxRows+1), cellCap, RowBytes, sink)
 			s.stmts.Add(1)
 			notices = append(notices, res.Notices...)
 			if err != nil {
@@ -151,7 +179,7 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 		}
 		j.aend().k("notices").arr()
 		for i, n := range notices {
-			if i == 100 {
+			if i == maxNotices {
 				break
 			}
 			j.obj().k("severity").s(n.Severity).k("message").s(n.Message).end()
@@ -162,7 +190,14 @@ func (s *Studio) query(w http.ResponseWriter, r *http.Request) {
 			j.k("error").obj().k("stmt").i(int64(failStmt)).k("sqlstate").s("08006").k("message").s(broken.Error()).end()
 		case fail != nil:
 			j.k("error").obj().k("stmt").i(int64(failStmt)).k("sqlstate").s(fail.Code).k("message").s(fail.Message).
-				k("detail").s(fail.Detail).k("hint").s(fail.Hint).k("position").i(int64(fail.Position)).end()
+				k("detail").s(fail.Detail).k("hint").s(fail.Hint).k("position").i(int64(fail.Position))
+			if agent {
+				x.mu.Lock()
+				timed := x.timed
+				x.mu.Unlock()
+				j.k("code").s(agentCode(fail.Code, timed))
+			}
+			j.end()
 		}
 		if broken == nil && len(unknown) > 0 && x.db.TxStatus() == 'T' {
 			s.learnTypes(x, unknown)
