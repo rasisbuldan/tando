@@ -116,7 +116,7 @@ now() { printf '%(%s)T' -1; }
 # refused when that fails, except the recovery verbs, which must run to bring the apps back.
 if [[ -e $R/bin/.install.pending ]]; then
   case ${1:-} in
-    status|deploy-status|releases|history|busy|info|jobs|domain-ls|domain-check|env-ls|env-names|env-log|logs|log-stats|\
+    status|deploy-status|releases|history|busy|info|jobs|domain-ls|domain-check|env-ls|env-names|env-diff|env-log|logs|log-stats|\
     log-doctor|req-summary|req-tail|req-errors|audit-read|errors|doctor|"")
       [[ ${1:-} == doctor ]] ||
         echo "tando-agent: warning: an install on <host> was cut off between files, so some programs may be old and some new: tando host setup <host> finishes or undoes it" >&2;;
@@ -2111,6 +2111,7 @@ dsec() { local x=$1; [[ $x == *.* ]] || x=$x.0; echo $((10#${x%.*} * 10 + 10#${x
 hist() { # id kind result note; phase seconds come from P
   local d=$(( $(ds) - ${P[started_ds]:-$(ds)} + $(dsec "${P[t_build]:-0}") + $(dsec "${P[t_upload]:-0}") ))
   local total="$((d / 10)).$((d % 10))"
+  HIST_TOTAL=$total   # (deploy_notice reads it)
   # a line cut off by a crash or a full disk must not swallow this one
   [[ -s $D/history.tsv && $(tail -c1 "$D/history.tsv" | od -An -c | tr -d ' ') != '\n' ]] && echo >> "$D/history.tsv"
   # (a 13th field, the release command's seconds, only for a deploy that ran one)
@@ -2151,7 +2152,7 @@ op_trailer() {
   if [[ ${P[id]:-} == "$id" && ${P[result]:-} == running && ${P[started]:-0} == "$since" ]]; then
     pg phase done result "$res" message "${P[message]:-${S[outcome_note]:-}}"
   fi
-  hist_has "$id" "$kind" "$since" || { fp "$kind.hist" && hist "$id" "$kind" "$res" "${S[outcome_note]:-}"; } || return 1
+  hist_has "$id" "$kind" "$since" || { fp "$kind.hist" && hist "$id" "$kind" "$res" "${S[outcome_note]:-}" && deploy_notice "$id" "$kind" "$res"; } || return 1
   # (job units that could not be written: not done; recovery syncs them again, tando-watch asks)
   { fp "$kind.jobs" && jobs_follow; } || { echo "tando-agent: the job units of $A could not be updated yet: recovery retries" >&2; return 1; }
   [[ $kind == deploy && $res != ok && $res != superseded ]] && fp "$kind.drop" && drop_release "$id"
@@ -2715,6 +2716,29 @@ watch_notice() {
   f="$WATCH_INBOX/$(now).$A.$2"
   printf '%s\t%s\t%s\t%s\n' "$1" "$A" "$2" "$SAN" > "$f.tmp" 2> /dev/null && mv -f "$f.tmp" "$f"
   systemctl -q is-active tando-watch.timer 2> /dev/null && systemctl start --no-block tando-watch.service 2> /dev/null
+  return 0
+}
+
+# deploy_notice id kind result: opt-in (alerts set notify_deploys=on, or <app>.notify_deploys=on)
+# notice of how a deploy or a rollback ended, for tando-watch to send through the alert channels:
+# deployok, deployfail (failed, or rolled back by itself) or rollbackman (a rollback that went
+# through). The text is built here from ids, the branch, the duration and tando's own one-line
+# reason; never from the environment. Written once, with the history line; a failure here never
+# fails the operation. Not for a superseded deploy.
+deploy_notice() {
+  local id=$1 kind=$2 res=$3 pv=${S[git_$1]:-} br="" t ac=/opt/tando/alerts.conf
+  grep -qsE '^([a-z][a-z0-9-]*\.)?notify_deploys=on$' "$ac" || return 0
+  [[ $pv =~ ^([0-9a-f]{7})[0-9a-f]{33}:[0-9]+:(.+)$ ]] && br="${BASH_REMATCH[2]}@${BASH_REMATCH[1]}"
+  case $kind:$res in
+    deploy:ok) t="release $id live (${br:+$br, }${HIST_TOTAL:-?}s)"; watch_notice deployok "$id" "$t";;
+    deploy:failed|deploy:rolledback)
+      t="release $id failed${br:+ ($br)}: ${S[outcome_note]:-no reason recorded}"
+      watch_notice deployfail "$id" "${t:0:220}";;
+    rollback:ok) watch_notice rollbackman "$id" "now on $id${br:+ ($br)}";;
+    rollback:failed|rollback:rolledback)
+      watch_notice deployfail "$id" "rollback to $id failed: ${S[outcome_note]:-no reason recorded}"
+      ;;
+  esac
   return 0
 }
 
@@ -8944,6 +8968,56 @@ cmd_env_names() {
   done < "$f" | sort -u
 }
 
+# env-diff <left> <right>: how two environments differ, by NAME. Each side is an app, or "-" for
+# KEY=VALUE lines on stdin (the laptop's .env file; at most one side). Rows: `envdiff only-left
+# <KEY>`, `envdiff only-right <KEY>`, `envdiff differs <KEY>`, then same=<n> left=<n> right=<n>.
+# Whether a variable differs is decided here, by comparing the SHA-256 of each value; neither a
+# value nor a hash is ever printed, so the answer can go to a laptop or a dashboard. Read-only and
+# not audited as a reveal (like env-names).
+envdiff_side() { # side ARRAY: fills ARRAY[KEY]=sha256 of the value
+  local -n _h=$2
+  local -A _e=()
+  local line k v
+  _h=()
+  if [[ $1 == - ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      k=${line%%=*} v=${line#*=}
+      [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad line on stdin (KEY=VALUE)"
+      _e[$k]=$v
+    done
+  else
+    valid_app "$1" || die "invalid app name"
+    local D
+    if [[ ! -e $R/apps/$1 && -f $R/staged/$1/env ]]; then D=$R/staged/$1
+    else app "$1"; fi
+    declare -A E=()
+    [[ -f $D/env ]] && env_load E
+    for k in "${!E[@]}"; do _e[$k]=${E[$k]}; done
+  fi
+  for k in "${!_e[@]}"; do
+    _h[$k]=$(printf '%s' "${_e[$k]}" | sha256sum)
+    _h[$k]=${_h[$k]%% *}
+  done
+}
+cmd_env_diff() {
+  need_root
+  (($# == 2)) || die "env-diff: two sides (an app or - for stdin)"
+  [[ $1 != - || $2 != - ]] || die "env-diff: only one side can be stdin"
+  local -A HL=() HR=()
+  envdiff_side "$1" HL
+  envdiff_side "$2" HR
+  local k v same=0
+  {
+    for k in "${!HL[@]}"; do
+      if [[ -z ${HR[$k]+x} ]]; then echo "only-left $k"
+      elif [[ ${HL[$k]} != "${HR[$k]}" ]]; then echo "differs $k"; fi
+    done
+    for k in "${!HR[@]}"; do [[ -n ${HL[$k]+x} ]] || echo "only-right $k"; done
+  } | sort | while read -r k v; do row envdiff "$k" "$v"; done
+  for k in "${!HL[@]}"; do [[ -n ${HR[$k]+x} && ${HL[$k]} == "${HR[$k]}" ]] && same=$((same + 1)); done
+  echo "same=$same"; echo "left=${#HL[@]}"; echo "right=${#HR[@]}"
+}
+
 # env_edit op: apply stdin to E (set/unset), or list E (ls); returns 1 when there is nothing to save
 env_edit() {
   local line k
@@ -10178,6 +10252,7 @@ case $verb in
   env-unset) cmd_env unset "$@";;
   env-ls) cmd_env ls "$@";;
   env-names) cmd_env_names "$@";;
+  env-diff) cmd_env_diff "$@";;
   env-log) cmd_env_log "$@";;
   start|stop|restart) cmd_svc "$verb" "$@";;
   hold) cmd_hold "$@";;

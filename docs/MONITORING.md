@@ -291,6 +291,7 @@ app with `job=off` (or `<app>.job=off`).
 | `monitor_cost_days`, `monitor_cost_x`, `monitor_cost_cap_ms` | 7, 2, 600 | days of data before `monitor_cost` judges; times its normal CPU a minute; and the ceiling in ms a minute (1% of one core) |
 | `heartbeat_every` | 5 | minutes between heartbeat pings |
 | `notify_reboot` | yes | one notification when the host has restarted |
+| `notify_deploys` | off | `on`: a notification for each deploy and manual rollback (see "Deploy events"). Host-wide, or `<app>.notify_deploys=on` for one app |
 | `name` | hostname | host name in messages |
 
 ### Per app in tando.conf
@@ -412,6 +413,27 @@ copy-paste line per notifier type (ntfy first: a phone app, no account). The fir
 an app says so once. `tando alerts test` shows the message it sent and each receiver's answer
 (`HTTP 200`, or why not); a failing notifier is shown by `tando alerts` and by `tando doctor`
 (`notifier <name>  failing for 12m: HTTP 500; messages wait in its queue`).
+
+## Deploy events (opt-in)
+
+`tando alerts set notify_deploys=on` (every app) or `tando alerts set shop.notify_deploys=on` (one app;
+`shop.notify_deploys=off` excludes one from a host-wide `on`) sends these through the same notifiers,
+queue, backoff and silences as alerts:
+
+- `DEPLOYED shop: release 20261115-013512 live (main@0123abc, 12.3s)`: a deploy that went live and
+  passed its check (the commit and branch only when the release has git provenance; the time is the
+  deploy's, build and upload included). A deploy superseded by a newer one is not announced.
+- `DEPLOY FAILED shop: release ...: <reason>`: a deploy that failed or was rolled back by itself (high
+  priority). The reason is tando's own one-line message (the same text `tando history` keeps), at most
+  220 characters. A release that the always-on "ROLLED BACK" notice (the soak failed after the deploy
+  had returned) already reported is not told twice.
+- `ROLLED BACK shop (by hand): now on 20261114-091200`: `tando rollback` went through.
+
+They are notices, not checks: they have no state, never fire, resolve, flap or repeat, and so cannot
+hide or delay a real alert, which keeps its own dedupe. A notice waits in the agent's spool until the
+next run of the checks (started by the agent at once when the timer is on) and is dropped unsent after
+an hour. Nothing from the app's environment, its log or its files is ever put in them. Off by default;
+with it off the agent writes no notice.
 
 ## Notifiers
 
