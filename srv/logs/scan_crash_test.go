@@ -340,3 +340,29 @@ func TestScanWaitsForARebuildingIndex(t *testing.T) {
 		t.Fatalf("%q", o)
 	}
 }
+
+// Caddy gzips a rolled log: for one scan the plain file and its .gz both exist (same first line).
+// After the plain file is gone, a scan without the memory cache (tandod restarted) must not count
+// the .gz again.
+func TestScanDoesNotRecountGzippedRoll(t *testing.T) {
+	h, scan, add := scanHost(t)
+	scan()
+	add(10, 503)
+	scan()
+	dir := h.path("log/tando/big")
+	os.Rename(dir+"/access.log", dir+"/access-1.log")
+	b, _ := os.ReadFile(dir + "/access-1.log")
+	var z bytes.Buffer
+	w := gzip.NewWriter(&z)
+	w.Write(b)
+	w.Close()
+	os.WriteFile(dir+"/access-1.log.gz", z.Bytes(), 0o644)
+	h.write("log/tando/big/access.log", strings.Repeat(reqLine(float64(h.now), 500, "/z")+"\n", 3000))
+	h.l.Cache = NewScanCache()
+	scan() // plain roll and .gz coexist
+	os.Remove(dir + "/access-1.log")
+	h.l.Cache = nil
+	if o := scan(); !strings.Contains(o, "scan\tbig\t0\t0\t0\t0\t0\t") {
+		t.Errorf("the .gz was counted again: %q", o)
+	}
+}

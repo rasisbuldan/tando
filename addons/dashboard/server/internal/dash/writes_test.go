@@ -300,3 +300,26 @@ func TestWriteSurvivesClientGone(t *testing.T) {
 		t.Fatalf("output %v", m)
 	}
 }
+
+// G7: after a write of (host, app) ended, the app's reads are not answered from the cache
+func TestWriteForgetsCachedReads(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) {
+		c.OutcomePoll, c.OutcomeWait, c.ActionPoll = 50*time.Millisecond, 5*time.Second, 20*time.Millisecond
+	})
+	e.login()
+	e.fakeApp("a", "web", "running")
+	e.get("/api/envnames?host=a&app=web")
+	if _, m := e.get("/api/envnames?host=a&app=web"); m["cached"] != true {
+		t.Fatalf("not cached before the write: %v", m)
+	}
+	e.get("/api/snapshot?host=a&app=web")
+	if st, m := e.write("fgt-key-00001", "env-set", "a", "web", map[string]string{"key": "API_KEY", "value": "v"}); st != 202 {
+		t.Fatal(st, m)
+	}
+	e.waitEnd("fgt-key-00001")
+	for _, p := range []string{"/api/envnames?host=a&app=web", "/api/snapshot?host=a&app=web"} {
+		if _, m := e.get(p); m["cached"] != false {
+			t.Fatalf("%s answered from the cache after the write: %v", p, m)
+		}
+	}
+}

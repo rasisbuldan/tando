@@ -322,3 +322,65 @@ func TestLockFile(t *testing.T) {
 	}
 	l3.Release()
 }
+
+// G9: a crashed instance's info is not shown to a second tando-dash; it waits for the holder's own
+func TestLockStaleInfoIsNotShown(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "dash.lock")
+	stale := `{"pid":2147483646,"port":51234,"url":"http://127.0.0.1:51234/","key":"old"}` + "\n"
+	if err := os.WriteFile(p, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, other, err := AcquireLock(p) // the new instance: takes the lock, empties the old info
+	if err != nil || l == nil || other != nil {
+		t.Fatal(l, other, err)
+	}
+	defer l.Release()
+	if b, _ := os.ReadFile(p); len(b) != 0 {
+		t.Fatalf("the stale info is still there: %q", b)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = l.Write(LockInfo{Pid: os.Getpid(), Port: 4567, URL: "u", Key: "new"})
+	}()
+	old := LockWait
+	LockWait = 5 * time.Second
+	defer func() { LockWait = old }()
+	l2, other, err := AcquireLock(p)
+	if err != nil || l2 != nil || other == nil || other.Key != "new" {
+		t.Fatalf("second: %v %v %v", l2, other, err)
+	}
+}
+
+// G10: `tando --version` prints its own version and then may ssh to a server; a server that hangs
+// does not fail the guard
+func TestGuardSurvivesSlowVersionProbe(t *testing.T) {
+	old := versionProbe
+	versionProbe = 200 * time.Millisecond
+	defer func() { versionProbe = old }()
+	var argvs []string
+	g := &Guard{Min: "0.2.2", Stamp: func() string { return "s" },
+		Run: func(ctx context.Context, argv []string) (Result, error) {
+			argvs = append(argvs, strings.Join(argv, " "))
+			if argv[0] == "--version" {
+				<-ctx.Done() // (the ssh after the first line)
+				return Result{Stdout: []byte("tando 0.2.5+abc1234\n")}, &CLIError{Code: "timeout", Msg: "tando did not answer in time"}
+			}
+			return Result{}, nil
+		}}
+	start := time.Now()
+	if err := g.Check(context.Background()); err != nil || g.Version() != "0.2.5+abc1234" {
+		t.Fatalf("%v %q", err, g.Version())
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("waited for the server")
+	}
+	// nothing printed before the hang: still an error
+	g2 := &Guard{Min: "0.2.2", Stamp: func() string { return "s" },
+		Run: func(ctx context.Context, argv []string) (Result, error) {
+			<-ctx.Done()
+			return Result{}, &CLIError{Code: "timeout", Msg: "x"}
+		}}
+	if err := g2.Check(context.Background()); err == nil {
+		t.Fatal("no version, no error")
+	}
+}

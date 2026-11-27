@@ -37,6 +37,14 @@ var actions = map[string]bool{"noop": true, "deploy": true, "rollback": true, "s
 // hostWide: the writes of a host as a whole (no app): they lock the host, not an app
 func hostWide(action string) bool { return action == "host-rename" }
 
+// writeApp: the app a write touched; "" for a host-wide one
+func writeApp(rec *idemRec) string {
+	if hostWide(rec.Action) {
+		return ""
+	}
+	return rec.App
+}
+
 // writeLockKey: one write per (host, app); a host-wide write takes "<host>/" and waits for, and holds
 // off, every write on the host (writeLocks.tryLock)
 func writeLockKey(host, app string) string { return host + "/" + app }
@@ -239,6 +247,7 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runWrite(rec *idemRec, lockKey string, pl *plan, host string) {
 	defer s.wg.Done()
 	defer s.writes.unlock(lockKey)
+	defer s.forgetWrites(rec.Host, writeApp(rec)) // (the page reloads right after the end: it must not read the old state)
 	defer func() {
 		if v := recover(); v != nil {
 			s.logf("panic in a write: %v", v)
@@ -265,6 +274,7 @@ func (s *Server) runWrite(rec *idemRec, lockKey string, pl *plan, host string) {
 		exit = -1 // (killed, or never started)
 	}
 	s.idem.childEnded(rec, exit)
+	s.forgetWrites(rec.Host, writeApp(rec))
 	if rec.Action == "noop" || hostWide(rec.Action) {
 		// (no app state tells how it ended: the CLI's status does)
 		status, msg := "done", ""

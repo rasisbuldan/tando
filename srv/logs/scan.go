@@ -440,8 +440,10 @@ func (a *app) scanRequests(ctx context.Context, w *out.Writer) (tot, e5, p95, sk
 	}
 	var b strings.Builder
 	b.WriteString(posVersion + "\n")
+	written := map[string]bool{}
 	for _, s := range x.segs {
-		if s.FP != "-" && fps[s.FP] == 1 {
+		if s.FP != "-" && !written[s.FP] { // (a duplicated first line is stored too: the same data as as.pos)
+			written[s.FP] = true
 			fmt.Fprintf(&b, "%s %d\n", s.FP, cur[s.FP])
 		}
 	}

@@ -377,3 +377,30 @@ func TestReviewPrincipals(t *testing.T) {
 		t.Errorf("the spec outlives the app: %+v", r)
 	}
 }
+
+// a header size near MaxInt64 must not wrap the byte count negative (Dir "": no statfs guard)
+func TestUnpackSizeOverflow(t *testing.T) {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, h := range []*tar.Header{
+		{Name: ManifestName, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(goodManifest))},
+		{Name: "release/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "release/a", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1},
+	} {
+		tw.WriteHeader(h)
+		if h.Size > 0 {
+			body := "x"
+			if h.Name == ManifestName {
+				body = goodManifest
+			}
+			tw.Write([]byte(body))
+		}
+	}
+	tw.WriteHeader(&tar.Header{Name: "release/big", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1<<63 - 1})
+	tw.Flush()
+	dst := filepath.Join(t.TempDir(), "t")
+	_, err := Unpack(context.Background(), bytes.NewReader(b.Bytes()), dst, Limits{MaxEntries: 100, MaxBytes: 1 << 20})
+	if err == nil || !strings.Contains(err.Error(), "bytes unpacked") {
+		t.Errorf("want the size cap, got %v", err)
+	}
+}

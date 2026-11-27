@@ -495,3 +495,25 @@ func TestStoreCapCounted(t *testing.T) {
 		t.Errorf("after the recount: %+v", x)
 	}
 }
+
+// a request that cannot be written leaves the namespace's record count as it was
+func TestStoreCountSurvivesWriteFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ctl")
+	s := &Store{Dir: dir, NS: "write", Cap: 3}
+	ok := func() Response { return Response{OK: true} }
+	if x := s.Do(req("first-000001", "app.restart", "shop", ""), time.Minute, ok); !x.OK {
+		t.Fatal(x)
+	}
+	n0, _, _ := s.counter("write")
+	if err := os.WriteFile(filepath.Join(dir, "queue", "bad"), nil, 0o600); err != nil { // a file where the app's queue dir goes
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if x := s.Do(req(fmt.Sprintf("bad-%08d", i), "app.restart", "bad", ""), time.Minute, ok); x.Error == nil || x.Error.Code != "internal" {
+			t.Fatalf("want a write failure: %+v", x)
+		}
+	}
+	if n, _, _ := s.counter("write"); n != n0 {
+		t.Errorf("count %d after failed writes, was %d", n, n0)
+	}
+}
