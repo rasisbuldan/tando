@@ -40,6 +40,7 @@ type fakeDB struct {
 	// explains: the statements it was asked for (not in calls: the tests compare batches)
 	plan     func(stmt string) step
 	explains []string
+	scsOff   bool // the server reports standard_conforming_strings = off
 }
 
 func newFake(script func(string) step) *fakeDB {
@@ -150,8 +151,14 @@ func planStep(js string) step {
 
 func (f *fakeDB) TxStatus() byte { f.mu.Lock(); defer f.mu.Unlock(); return f.tx }
 func (f *fakeDB) Param(k string) string {
-	if k == "server_version" {
+	switch k {
+	case "server_version":
 		return "16.4 (Ubuntu)"
+	case "standard_conforming_strings":
+		if f.scsOff {
+			return "off"
+		}
+		return "on"
 	}
 	return ""
 }

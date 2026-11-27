@@ -435,3 +435,22 @@ func TestPolicyCheckAndArgs(t *testing.T) {
 		t.Error("agent mode without --mode")
 	}
 }
+
+// Review S1: the session pins standard_conforming_strings (and backslash_quote) and is refused
+// when the server does not report it on (a role's or database's setting would make \' an escape)
+func TestStandardStringsPinned(t *testing.T) {
+	ps := map[string]string{}
+	for _, p := range startupParams(Config{StmtLimit: time.Second}) {
+		ps[p[0]] = p[1]
+	}
+	if ps["standard_conforming_strings"] != "on" || ps["backslash_quote"] != "safe_encoding" {
+		t.Fatalf("%v", ps)
+	}
+	f := newFake(nil)
+	f.scsOff = true
+	_, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+		Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil }})
+	if err == nil || !strings.Contains(err.Error(), "standard_conforming_strings") {
+		t.Fatalf("connected with it off: %v", err)
+	}
+}

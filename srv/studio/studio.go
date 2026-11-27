@@ -116,6 +116,12 @@ func startupParams(c Config) [][2]string {
 		{"temp_buffers", "1MB"},
 		{"jit", "off"},
 		{"client_encoding", "UTF8"},
+		// how '...' is read: the studio's scans (sqlsplit) read a backslash as a plain character;
+		// a role or database set to standard_conforming_strings = off would make the server read
+		// \' as an escaped quote and the scans see code as a string. dial refuses a session where
+		// the server does not report it on
+		{"standard_conforming_strings", "on"},
+		{"backslash_quote", "safe_encoding"},
 		{"DateStyle", "ISO"},
 		{"IntervalStyle", "postgres"},
 		{"extra_float_digits", "3"},
@@ -302,6 +308,10 @@ func (s *Studio) dial(ctx context.Context) (DB, error) {
 	db, err := s.cfg.Dial(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if db.Param("standard_conforming_strings") != "on" {
+		db.Kill()
+		return nil, errors.New("PostgreSQL did not take standard_conforming_strings = on for the studio's session: the studio does not run without it")
 	}
 	c := &collect{}
 	r, err := db.Exec(slotsSQL, nil, 0, 100, 1000, c)
