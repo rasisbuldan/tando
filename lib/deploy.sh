@@ -224,7 +224,7 @@ aw_running() {
 # from the caller instead of a pipe makes the /proc reopen fail: tando mcp's side.)
 # bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
 # { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
-PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW=""
+PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL=""
 pg_open() { # N command
   case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
   ( : >&"$1" ) 2> /dev/null || usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
@@ -322,8 +322,9 @@ pg_act() {
   case $K_result in ok|failed|rolledback|bad|verified|superseded|unknown) pg_phase done;; esac
   return 0
 }
-# pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed, or a
-# stop before anything reached the server (refused=not_started); after release=: unknown
+# pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed (only
+# where PG_FAIL=build was set: the --ref checkout, the dependency install, the build), or a stop
+# before anything reached the server (refused=not_started); after release=: unknown
 pg_end() {
   [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
   if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
@@ -333,7 +334,7 @@ pg_end() {
   else
     case $1:$PG_LAST in
       130:*|143:*) ;;   # (interrupted, cancelled: not a failed build)
-      *:prepare|*:build) pg_result build_failed; return 0;;
+      *) [ "$PG_FAIL" = build ] && { pg_result build_failed; return 0; };;
     esac
     pg_emit refused not_started; pg_result not_started
   fi
@@ -808,7 +809,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
         "run it yourself to see why, then deploy again"
       strip < "$TMPD/build.log" | grep . | tail -10 | while IFS= read -r l; do ui_box_line "  $l"; done
       ui_box_close "dependencies could not be installed; nothing was uploaded"
-      exit 1
+      PG_FAIL=build; exit 1
     fi
     local where=here why="node_modules was missing"; [ -z "$NODE_INSTALL_DIR" ] || where="in $NODE_INSTALL_DIR"
     [ -z "${REF_D:-}" ] || why="a clean checkout of $REF has none"
@@ -833,7 +834,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
       box_say "" "all of it: .tando/build.log"
     fi
     ui_box_close "build failed; nothing was uploaded"
-    exit 1
+    PG_FAIL=build; exit 1
   fi
 
   local t files stage_secs kb

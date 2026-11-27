@@ -652,7 +652,15 @@ check "U19k a write to a closed reader does not kill the command; the stream end
 # pg_end: the result of a run that ended without one
 pge() { pgs "$1" "$2; pg_end $3"; }
 check "U19l pg_end: a refusal" eq "$(pge deploy 'pg_phase upload; PG_REFUSE=busy' 1)" "phase=upload refused=busy result=refused "
-check "U19m pg_end: in build or prepare it is build_failed" eq "$(pge deploy 'pg_phase prepare' 1)" "phase=prepare result=build_failed "
+check "U19m pg_end: build_failed only where a build failure was flagged" eq "$(pge deploy 'pg_phase build; PG_FAIL=build' 1)" "phase=build result=build_failed "
+check "U19m2 pg_end: prepare, then any other stop (a host, the server's configure check) is not_started" eq "$(pge deploy 'pg_phase prepare' 1)" "phase=prepare refused=not_started result=not_started "
+# the real command: deploy --ref, then an unknown host (not the build), or a ref that does not exist (the checkout)
+mkdir -p "$T/pg/repo" "$T/pg/cfg"
+(cd "$T/pg/repo" && printf 'app = demo\nhost = nohost\nrecipe = static\n' > tando.conf && echo hi > index.html &&
+  git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1) > /dev/null 2>&1
+pgr() { (cd "$T/pg/repo" && TANDO_CONFIG_DIR=$T/pg/cfg TMPDIR=$T/pg "$ROOT/bin/tando" deploy --ref "$1" --progress-fd 3 3> "$T/pg/out") > /dev/null 2>&1; tr '\n' ' ' < "$T/pg/out"; }
+check "U19m3 deploy --ref with an unknown host: not_started, not build_failed" eq "$(pgr main)" "phase=prepare refused=not_started result=not_started "
+check "U19m4 deploy --ref of a ref that does not exist: the checkout failed, build_failed" eq "$(pgr nosuch)" "phase=prepare result=build_failed "
 check "U19n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_phase stage' 1)" "phase=stage refused=not_started result=not_started "
 check "U19o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
 check "U19p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "

@@ -331,7 +331,7 @@ cmd_up() {
   fi
 }
 cmd_deploy() {
-  if [ -n "$REF" ]; then pg_phase prepare; ref_checkout; fi   # (cd into a clean checkout of the ref: its tando.conf is read)
+  if [ -n "$REF" ]; then pg_phase prepare; PG_FAIL=build; ref_checkout; PG_FAIL=""; fi   # (cd into a clean checkout of the ref: its tando.conf is read)
   conf_load || no_conf
   [ -z "$REF" ] || ref_build_files
   resolve 1
