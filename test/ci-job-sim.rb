@@ -39,7 +39,7 @@ def dx(cont, cmd)
   [o, st.success?]
 end
 
-dx(cont, "rm -rf /tmp/rt /tmp/ws /tmp/gh_path; mkdir -p /tmp/rt /tmp/h")
+dx(cont, "rm -rf /tmp/rt /tmp/ws /tmp/gh_path; mkdir -p /tmp/rt /tmp/h /tmp/ws")
 failed = false
 outcomes = {}
 n = 0
@@ -64,7 +64,7 @@ j["steps"].each do |s|
   ok = true
   if s["uses"].to_s.start_with?("actions/checkout@")
     ref = interp(s.dig("with", "ref"), ctx)
-    out, ok = dx(cont, "git clone -q /e/app.git /tmp/ws && git -C /tmp/ws checkout -q --detach #{ref.shellescape}")
+    out, ok = dx(cont, "rmdir /tmp/ws; git clone -q /e/app.git /tmp/ws && git -C /tmp/ws checkout -q --detach #{ref.shellescape}")
   elsif s["uses"].to_s.start_with?("actions/setup-node@")
     out, ok = dx(cont, "node --version")
   elsif s["run"]

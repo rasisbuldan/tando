@@ -1005,7 +1005,7 @@ check "11b1 ci github --previews writes .github/workflows/preview.yml (environme
   eval 'test -f "$PWF" && grep -q "environment: tando-preview" "$PWF"'
 refused_by "11b2 ... and does not replace it without --force" "exists" "$R" ci github --previews --repo file:///e/tando.git --ref "$RSHA"
 ruby -ryaml -e '
-  w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; j = w["jobs"]["preview"]; s = j["steps"]; txt = File.read(ARGV[0])
+  w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; j = w["jobs"]["preview"]; s = j["steps"]; txt = File.readlines(ARGV[0]).reject { |l| l =~ /^\s*#/ }.join
   ok = {}
   ok["triggers: pull_request only (never pull_request_target)"] = on.keys == ["pull_request"] && !txt.include?("pull_request_target")
   ok["types opened, synchronize, closed"] = (%w[opened synchronize closed] - on["pull_request"]["types"]).empty?
@@ -1017,7 +1017,7 @@ ruby -ryaml -e '
     s.select { |x| x.to_s.include?("secrets.") }.map { |x| x["name"] }.sort == ["Check access", "Deploy the preview", "Remove the preview"] &&
     !g["env"].values.any? { |v| v.to_s =~ /secrets\.TANDO_(HOST|PORT|KNOWN)/ } && g["env"]["HAS_KEY"].include?("!=")
   ok["every step after the gate waits for it"] = s.reject { |x| x["id"] == "gate" }.all? { |x| x["if"].to_s.include?("steps.gate.outputs.go == ") }
-  ok["pull request head checked out, no persisted credentials"] = s.any? { |x| x["uses"].to_s =~ /^actions\/checkout@\d/ && x["with"]["persist-credentials"] == false && x["with"]["ref"].include?("head.sha") }
+  ok["pull request head checked out, no persisted credentials"] = s.any? { |x| x["uses"].to_s =~ /^actions\/checkout@v\d/ && x["with"]["persist-credentials"] == false && x["with"]["ref"].include?("head.sha") }
   ok["every action pinned to an exact version"] = s.select { |x| x["uses"] }.all? { |x| x["uses"] =~ /@v?\d+\.\d+\.\d+$/ }
   d = s.find { |x| x["id"] == "deploy" }
   ok["deploy: tando preview up --ref <head sha>, provenance through --ref"] = d && d["run"].include?("tando preview up --ref \"$PR_SHA\"") && d["env"]["PR_SHA"].include?("head.sha")
