@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# help: addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] | uninstall dashboard | status   the dashboard add-on (tando-dash)
+# help: addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--allow-downgrade] | uninstall dashboard | status   the dashboard add-on (tando-dash)
 #
 # lib/cmd-addon.sh: `tando addon`. Installs the dashboard add-on, which ships as its own release
 # asset (tando-dash-<v>-<darwin-universal|linux-amd64|linux-arm64>.tar.gz of the same GitHub
@@ -15,7 +15,7 @@ AD_LIB=$HOME/.local/lib/tando-dash
 AD_BIN=$HOME/.local/bin/tando-dash
 
 cmd_addon() {
-  local sub=${1:-status} name="" ver="" from="" sum="" insecure=0
+  local sub=${1:-status} name="" ver="" from="" sum="" insecure=0 down=0
   [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do
     case $1 in
@@ -23,6 +23,7 @@ cmd_addon() {
       --from) [ $# -ge 2 ] || die "addon: --from needs a path or URL"; from=$2; shift;;
       --sha256) [ $# -ge 2 ] || die "addon: --sha256 needs a checksum"; sum=$2; shift;;
       --insecure) insecure=1;;
+      --allow-downgrade) down=1;;
       -*) die "addon: unknown argument: $1 (tando help addon)";;
       *) [ -z "$name" ] || die "addon: one add-on at a time"; name=$1;;
     esac
@@ -35,7 +36,7 @@ cmd_addon() {
   [ -z "$name" ] || [ "$name" = dashboard ] || die "addon: no add-on called $name (there is: dashboard)"
   [ "$sub" = status ] || [ -n "$name" ] || die "addon: $sub which add-on? (tando addon $sub dashboard)"
   case $sub in
-    install) ad_install "$ver" "$from" "$sum" "$insecure";;
+    install) ad_install "$ver" "$from" "$sum" "$insecure" "$down";;
     uninstall) ad_uninstall;;
     status) ad_status;;
   esac
@@ -95,6 +96,13 @@ ad_lock_free() {
   else ! ad_isdash "$1"; fi
 }
 
+# ad_older A B: both X.Y.Z (a +<sha> ignored) and A is older than B
+ad_older() {
+  case ${1%%+*}/${2%%+*} in *[!0-9./]*|*..*|/*|*/) return 1;; esac
+  printf '%s %s\n' "${1%%+*}" "${2%%+*}" | awk '{ split($1, a, "."); split($2, b, ".")
+    for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) exit !(a[i] + 0 < b[i] + 0); exit 1 }'
+}
+
 # ad_verify <file> <sig>: signed by a tando release key (lib/release-keys; TANDO_RELEASE_KEYS
 # replaces it), else stop
 ad_verify() {
@@ -124,7 +132,7 @@ ad_stop() {
 }
 
 ad_install() {
-  local ver=$1 from=$2 sum=$3 insecure=$4 plat client asset tmp got d v f proto="=https,file" pinned=0 signed=0 isfile=0 b
+  local ver=$1 from=$2 sum=$3 insecure=$4 down=${5:-0} plat client asset tmp got d v f proto="=https,file" pinned=0 signed=0 isfile=0 b
   client=$(ad_client)
   plat=$(ad_platform)
   case $ver in v*) ver=${ver#v};; esac
@@ -193,6 +201,12 @@ ad_install() {
   esac
   [ -n "$v" ] || die "addon: the archive's VERSION is not X.Y.Z"
   [ "$pinned" = 0 ] || [ "$v" = "$ver" ] || die "addon: the archive holds version $v, not $ver (nothing was installed)"
+  # no downgrade by surprise: an older X.Y.Z than the installed binary only when a version was named
+  # (--version, or this client's own) or --allow-downgrade
+  f=$(ad_binver)
+  if [ "$pinned" = 0 ] && [ "$down" = 0 ] && ad_older "$v" "$f"; then
+    die "addon: refusing to replace the dashboard $f with the older $v (nothing was installed); --allow-downgrade does it"
+  fi
   chmod 755 "$d/tando-dash"
   "$d/tando-dash" --version > "$tmp/ver" 2>&1 || die "addon: the downloaded tando-dash does not run on this machine ($(head -1 "$tmp/ver")); nothing was installed"
   grep -q "tando-dash $v\$" "$tmp/ver" || die "addon: tando-dash says '$(head -1 "$tmp/ver")', the archive says $v (nothing was installed)"

@@ -166,6 +166,16 @@ check "d5 a signature by a key that is not a release key is refused (rc=$rc)" \
 TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/gone.tar.gz" --sha256 "$sum" > "$E/d4.out" 2>&1; rc=$?
 check "d4 an unsigned URL installs with the --sha256 given (rc=$rc)" eval 'test $rc = 0 && grep -q "checksum ok" "$E/d4.out"'
 
+# no downgrade by surprise from a URL (re-review R5): the installed binary says 9.9.9
+fresh
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/dg0.out" 2>&1
+printf '#!/bin/sh\necho tando-dash 9.9.9\n' > "$E/h2/.local/lib/tando-dash/current/tando-dash"
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/rel/$ASSET" > "$E/dg1.out" 2>&1; rc=$?
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/rel/$ASSET" --allow-downgrade > "$E/dg2.out" 2>&1; rc2=$?
+check "d6 an older add-on from a URL is refused over 9.9.9 (rc=$rc); --allow-downgrade installs it (rc=$rc2)" \
+  eval '[ $rc != 0 ] && grep -q "refusing to replace the dashboard 9.9.9 with the older $V" "$E/dg1.out" && [ $rc2 = 0 ] &&
+        [ "$("$E/h2/.local/bin/tando-dash" --version)" = "tando-dash $V" ]'
+
 # a checkout's own build (install.sh makes one when the add-on is stale): X.Y.Z+<sha>, from a path
 fresh
 "$ROOT/scripts/release-dashboard.sh" --unsigned --skip-web --only "$PLAT" --version "$V+abc1234" --out "$E/co" > "$E/co.out" 2>&1
