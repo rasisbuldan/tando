@@ -423,3 +423,59 @@ func TestReviewNits(t *testing.T) {
 		t.Fatalf("N9: %v", e)
 	}
 }
+
+// R1 (re-review): an alternation with the mask's own text cannot decide a match either
+func TestReviewR1Alternation(t *testing.T) {
+	e := newEnv(t, confOne)
+	line := logJSON(1795490000*1e6, "login password=hunter2 ok")
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		if argv[0] != "logs" {
+			return nil, false
+		}
+		q := ""
+		for i, a := range argv {
+			if a == "--grep" {
+				q = argv[i+1]
+			}
+		}
+		if regexpMust(q).MatchString("login password=hunter2 ok") { // the server: unmasked text
+			return []byte(line + "\n"), true
+		}
+		return []byte(""), true
+	}
+	var got []string
+	for _, q := range []string{"password=[a-m]|masked", "password=[n-z]|masked", "hunter|secret", "h[a-z]nter2"} {
+		env, _, _ := e.call("logs_search", map[string]any{"app": "shop", "query": q, "regex": true})
+		got = append(got, fmt.Sprint(env["data"].(map[string]any)["matched"]))
+		e.s.limits = newLimiter(func() time.Time { return testNow })
+	}
+	if strings.Join(got, ",") != "0,0,0,0" {
+		t.Fatalf("matched per probe: %v", got)
+	}
+	// a match outside the masks still finds the line (shown masked)
+	env, raw, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "login"})
+	if env["data"].(map[string]any)["matched"] != float64(1) || strings.Contains(string(raw), "hunter2") {
+		t.Fatalf("%s", raw)
+	}
+}
+
+// R2 (re-review): a key's body line with a prefix is masked, also in a search
+func TestReviewR2Prefixed(t *testing.T) {
+	e := newEnv(t, confOne)
+	var all []string
+	for i, l := range pemLines() {
+		if i > 0 && i < 21 {
+			l = "key| " + l
+		}
+		all = append(all, logJSON(int64(1795490000+i)*1e6, l))
+	}
+	e.f.dyn = logServer(all)
+	_, raw, _ := e.call("logs_search", map[string]any{"app": "shop", "query": "key|"})
+	noKeyBody(t, "a prefixed body line", raw)
+	_, raw, _ = e.call("logs_fetch", map[string]any{"app": "shop", "n": 3})
+	noKeyBody(t, "logs_fetch prefixed", raw)
+	_, raw, _ = e.call("logs_search", map[string]any{"app": "shop", "query": "MIIE"})
+	if strings.Contains(string(raw), `"matched":1`) || strings.Contains(string(raw), "MIIE") {
+		t.Fatalf("a search on key text: %.300s", raw)
+	}
+}

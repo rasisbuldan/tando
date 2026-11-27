@@ -134,6 +134,8 @@ type rawLine struct {
 	src   string
 	level string
 	text  string
+	raw   string // the sanitised text before masking (logs_search matches it)
+	whole bool   // masked whole as part of a PEM block
 }
 
 // readLogLines: the CLI's JSON lines (oldest first); a line that is not JSON is dropped and counted
@@ -173,6 +175,7 @@ func maskLines(ls []rawLine, rd *Redactor) int {
 	pem := make([]bool, len(ls)) // masked whole as part of a block
 	for i := range ls {
 		ls[i].text = sanitize(ls[i].text)
+		ls[i].raw = ls[i].text
 	}
 	open := map[string]int{} // source -> lines left of an open block
 	label := map[string]string{}
@@ -231,11 +234,82 @@ func maskLines(ls []rawLine, rd *Redactor) int {
 			ls[i].text, pem[i] = maskTok("pem"), true
 			n++
 		}
+		ls[i].whole = pem[i]
+		if !pem[i] { // a key's body inside a line (a prefix before it: "key| MIIE...", review R2)
+			ls[i].text = reB64.ReplaceAllStringFunc(ls[i].text, func(t string) string {
+				if !mixedCase(t) {
+					return t
+				}
+				n++
+				return maskTok("pem")
+			})
+		}
 		var k int
 		ls[i].text, k = rd.Mask(ls[i].text)
 		n += k
 	}
 	return n
+}
+
+// reB64: a run of base64 long enough to be a key's line (40 or more); mixedCase tells it from a
+// hex digest or a word
+var reB64 = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
+
+func mixedCase(t string) bool {
+	up, low := false, false
+	for i := 0; i < len(t); i++ {
+		up = up || t[i] >= 'A' && t[i] <= 'Z'
+		low = low || t[i] >= 'a' && t[i] <= 'z'
+	}
+	return up && low
+}
+
+// maskedSpans: the spans of raw a mask covers, each rule on the raw text (a superset of what
+// Mask replaces in turn): logs_search decides a match only outside them (review R1)
+func (rd *Redactor) maskedSpans(l rawLine) [][2]int {
+	if l.whole {
+		return [][2]int{{0, len(l.raw)}}
+	}
+	s := l.raw
+	var sp [][2]int
+	add := func(idx [][]int, g int) {
+		for _, m := range idx {
+			if m[2*g] >= 0 {
+				sp = append(sp, [2]int{m[2*g], m[2*g+1]})
+			}
+		}
+	}
+	add(rePEM.FindAllStringIndex(s, -1), 0)
+	for _, m := range reB64.FindAllStringIndex(s, -1) {
+		if mixedCase(s[m[0]:m[1]]) {
+			sp = append(sp, [2]int{m[0], m[1]})
+		}
+	}
+	for _, r := range maskRules {
+		add(r.re.FindAllStringSubmatchIndex(s, -1), r.group)
+	}
+	if rd != nil && rd.extra != nil {
+		add(rd.extra.FindAllStringIndex(s, -1), 0)
+	}
+	for _, m := range reScheme.FindAllStringIndex(s, -1) { // userinfo, as maskUserinfo finds it
+		end := m[1]
+		for end < len(s) && !strings.ContainsRune(" \t\r\n\"<>", rune(s[end])) {
+			end++
+		}
+		if at := strings.LastIndexByte(s[m[1]:end], '@'); at > 0 {
+			sp = append(sp, [2]int{m[1], m[1] + at})
+		}
+	}
+	return sp
+}
+
+func overlaps(a, b int, sp [][2]int) bool {
+	for _, x := range sp {
+		if a < x[1] && x[0] < b || a == b && a >= x[0] && a < x[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // countMasks: the masks in the lines shown (a line folded with repeats counts once)
@@ -556,26 +630,31 @@ func runLogsSearch(c *Call) *Out {
 		return fail(e)
 	}
 	maskLines(ls, c.rd) // (masks are counted on what is shown)
-	// a line whose only match was inside a masked span no longer matches its masked text: it is
-	// neither shown nor counted (the search ran against the unmasked text on the server)
-	still := func(s string) bool {
-		if re != nil {
-			return re.MatchString(s)
-		}
+	// the match is decided here, on the line's raw text, and a match that overlaps what a mask
+	// covers does not count: masked content can never decide whether a line matches (review S1,
+	// R1: not even through an alternation that matches the mask's own text). A line without a
+	// match outside the masks is dropped without a trace: no flag, no count, and matched_more and
+	// the cursor are computed from what is kept.
+	if re == nil {
+		q := regexp.QuoteMeta(a.Query)
 		if a.IgnoreCase {
-			return strings.Contains(strings.ToLower(s), strings.ToLower(a.Query))
+			q = "(?i)" + q
 		}
-		return strings.Contains(s, a.Query)
+		re = regexp.MustCompile(q)
 	}
-	// such a line is dropped without a trace (review S1): no flag, no count, and matched_more
-	// and the cursor are computed from what is kept, so a probe cannot tell a hidden match from
-	// no match at all
 	kept := ls[:0]
 	for _, l := range ls {
-		if strings.Contains(l.text, maskPrefix) && !still(l.text) {
-			continue
+		sp := c.rd.maskedSpans(l)
+		ok := false
+		for _, m := range re.FindAllStringIndex(l.raw, -1) {
+			if !overlaps(m[0], m[1], sp) {
+				ok = true
+				break
+			}
 		}
-		kept = append(kept, l)
+		if ok {
+			kept = append(kept, l)
+		}
 	}
 	ls = kept
 	d := &searchData{Matched: len(ls), MatchedMore: len(ls) >= searchMax, PerHour: []perHour{}}
