@@ -619,9 +619,10 @@ Example: `tando requests errors --since 1h --4xx`
 ### audit
 `tando audit [app] [-n N] [-H host]`. Flags also `-a`. Arguments: 0-1.
 Who changed what on the server: one row per mutating action, with the sudo login and address.
-A change made from the tando dashboard says `dashboard` instead of the address: tando-dash runs the
-CLI with `TANDO_FROM=dashboard` (that value only), and the CLI puts it in front of `sudo` in its ssh
-command; a deploy key's gate refuses such a command.
+A change made from the tando dashboard says `dashboard`, and one made by `tando mcp` says `mcp`,
+instead of the address: they run the CLI with `TANDO_FROM=dashboard` or `TANDO_FROM=mcp` (those two
+values only), and the CLI puts it in front of `sudo` in its ssh command; a deploy key's gate
+refuses such a command.
 Example: `tando audit -n 20`
 
 ## Servers
