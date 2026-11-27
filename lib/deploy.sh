@@ -531,7 +531,7 @@ target_guard() {
   local dir=${REF_ORIG:-$PWD}   # (a --ref deploy builds elsewhere: the project is where it was started)
   local last="" want="$HOST $APP $dir" a
   [ -n "${DEPLOY_KEY:-}${PREVIEW_DEPLOY:-}" ] && return 0
-  [ -f "$dir/.tando/target" ] && last=$(cat "$dir/.tando/target" 2> /dev/null)
+  [ -f "$dir/.tando/target" ] && [ ! -L "$dir/.tando/target" ] && [ ! -L "$dir/.tando" ] && last=$(cat "$dir/.tando/target" 2> /dev/null)
   # (the server renamed since: tando host rename left its old name as an alias of this one)
   case $last in "$HOST "*|"") ;; *) [ ! -f "$CFG/hosts/${last%% *}" ] && [ "$(host_alias "${last%% *}")" = "$HOST" ] && last="$HOST ${last#* }";; esac
   # (a copy of the directory elsewhere is a new project: only the same path counts)
@@ -875,7 +875,9 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     # whole lines, wrapped (the reason is often at the end of a long one), and the full output
     # kept where it can be read after this command has gone
     strip < "$TMPD/build.log" | grep . | tail -15 | while IFS= read -r l; do ui_box_wrap "  $l"; done
-    if mkdir -p .tando 2> /dev/null && strip < "$TMPD/build.log" > .tando/build.log 2> /dev/null; then
+    # (never through a symlink: .tando or the log made one by the build points anywhere)
+    if [ ! -L .tando ] && mkdir -p .tando 2> /dev/null && rm -f .tando/build.log &&
+       strip < "$TMPD/build.log" > .tando/build.log 2> /dev/null; then
       BUILD_LOG_OURS=1
       box_say "" "all of it: .tando/build.log"
     fi
@@ -1192,6 +1194,12 @@ ref_checkout() {
   fi
   REF_SHA=$sha REF_BRANCH=$br
   cd "$REF_D/w/$pre" 2> /dev/null || { ref_cleanup; die "--ref $REF: this directory ($pre) does not exist at that commit"; }
+  # a .tando committed at the ref (a stage, a cache, a build.log, a symlink anywhere) is not
+  # tando's: it goes before anything reads or writes there
+  if [ -e .tando ] || [ -L .tando ]; then
+    rm -rf .tando || { ref_cleanup; die "--ref $REF: could not remove the .tando committed at that commit"; }
+    note "tando: .tando is committed at $REF: not used (it is tando's working directory)"
+  fi
   if [ ! -f tando.conf ]; then
     if [ -f "$REF_ORIG/tando.conf" ] && ! git -C "$REF_ORIG" ls-files --error-unmatch tando.conf > /dev/null 2>&1; then
       cp "$REF_ORIG/tando.conf" tando.conf || die "--ref: could not copy tando.conf"
@@ -1239,7 +1247,10 @@ ref_cleanup() {
   local d=$REF_D
   REF_D=""
   # (only the log this run wrote: a .tando/build.log committed at the ref is not this build's)
-  if [ -n "${BUILD_LOG_OURS:-}" ] && [ -f .tando/build.log ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
+  # (regular files only, at both ends: a symlink would copy another file in, or write through it)
+  if [ -n "${BUILD_LOG_OURS:-}" ] && [ ! -L .tando ] && [ -f .tando/build.log ] && [ ! -L .tando/build.log ] &&
+     [ ! -L "$REF_ORIG/.tando" ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
+    rm -f "$REF_ORIG/.tando/build.log"
     cp .tando/build.log "$REF_ORIG/.tando/build.log" 2> /dev/null
   fi
   cd "$REF_ORIG" 2> /dev/null || cd /

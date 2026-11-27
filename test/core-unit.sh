@@ -730,6 +730,25 @@ rcl() { # ours(1|"") -> what the project's .tando/build.log holds afterwards (no
     _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig" "$1") > /dev/null 2>&1
   cat "$T/pg/rc/orig/.tando/build.log" 2> /dev/null || echo -
 }
+# symlinks in .tando: a commit (or a build) that makes .tando/build.log point at another file
+echo secret > "$T/pg/secret"
+check "U19n4 a checkout's .tando/build.log that is a symlink is not copied back (not shown as build output)" eval '
+  rm -rf "$T/pg/rc"; mkdir -p "$T/pg/rc/orig" "$T/pg/rc/ref/w/.tando"; ln -s "$T/pg/secret" "$T/pg/rc/ref/w/.tando/build.log"
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; git() { :; }; REF_D=\$2 REF_ORIG=\$3 BUILD_LOG_OURS=1; ref_cleanup" \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig") > /dev/null 2>&1
+  [ ! -e "$T/pg/rc/orig/.tando/build.log" ]'
+check "U19n5 ... nor written through a symlink in the project: the link is replaced, its target untouched" eval '
+  rm -rf "$T/pg/rc"; mkdir -p "$T/pg/rc/orig/.tando" "$T/pg/rc/ref/w/.tando"; echo log > "$T/pg/rc/ref/w/.tando/build.log"
+  ln -s "$T/pg/secret" "$T/pg/rc/orig/.tando/build.log"
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; git() { :; }; REF_D=\$2 REF_ORIG=\$3 BUILD_LOG_OURS=1; ref_cleanup" \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig") > /dev/null 2>&1
+  [ "$(cat "$T/pg/secret")" = secret ] && [ ! -L "$T/pg/rc/orig/.tando/build.log" ] && [ "$(cat "$T/pg/rc/orig/.tando/build.log")" = log ]'
+check "U19n6 deploy --ref: a .tando committed at the ref (here a build.log symlink) is removed from the checkout first" eval '
+  rm -rf "$T/pg/rr"; mkdir -p "$T/pg/rr/.tando" && cd "$T/pg/rr" && echo x > a && ln -s "$T/pg/secret" .tando/build.log &&
+  git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1 &&
+  printf "app = demo\nhost = h\n" > tando.conf &&
+  "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; TMPD=\$2; TMPDIR=\$2; REF=main; ref_checkout > /dev/null 2>&1
+    [ ! -e .tando ] && [ ! -L .tando ]; r=\$?; ref_cleanup; exit \$r" _ "$ROOT" "$T/pg"; r=$?; cd "$T"; [ $r = 0 ]'
 check "U19g5 PG_GIVEN or BUILD_LOG_OURS from the environment changes nothing (no stream, no copy)" eval '
   (cd "$T" && PG_GIVEN=1 TANDO_CONFIG_DIR=$T/pg/cfg "$ROOT/bin/tando" recipes > /dev/null 2>&1) &&
   [ "$(BUILD_LOG_OURS=1 "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; echo \"[\$BUILD_LOG_OURS]\"")" = "[]" ]'
