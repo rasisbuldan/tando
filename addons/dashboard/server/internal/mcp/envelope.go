@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"strings"
 )
@@ -103,8 +104,19 @@ func cleanUntrusted(v reflect.Value, rd *Redactor, maxCut int, done map[string]b
 	walk = func(v reflect.Value, cutAt int) {
 		switch v.Kind() {
 		case reflect.Pointer, reflect.Interface:
-			if !v.IsNil() {
-				walk(v.Elem(), cutAt)
+			if v.IsNil() {
+				return
+			}
+			if e := v.Elem(); e.Kind() == reflect.Float64 || e.Kind() == reflect.Float32 {
+				if f := e.Float(); (math.IsInf(f, 0) || math.IsNaN(f)) && v.CanSet() {
+					v.Set(reflect.Zero(v.Type())) // a number that is not finite is left out (review S8)
+				}
+				return
+			}
+			walk(v.Elem(), cutAt)
+		case reflect.Float64, reflect.Float32:
+			if f := v.Float(); (math.IsInf(f, 0) || math.IsNaN(f)) && v.CanSet() {
+				v.SetFloat(0)
 			}
 		case reflect.Struct:
 			t := v.Type()
@@ -163,7 +175,13 @@ func atoiDef(s string, d int) int {
 // fit: the envelope serialised within budget bytes: the data's trimmer drops items until it fits;
 // then the data goes. Overflow is never an error: truncated is set and summary says what was cut.
 func fit(env *Envelope, budget int) []byte {
-	b, _ := json.Marshal(env)
+	b, err := json.Marshal(env)
+	if err != nil { // never an empty answer that says it is fine (review S8)
+		env.OK, env.Data, env.NextCursor, env.Truncated = false, nil, "", false
+		env.Error = newErr(ecInternal, "the result could not be encoded", "a person runs `tando mcp audit -n 5`", false)
+		env.Summary = env.Error.Message
+		b, _ = json.Marshal(env)
+	}
 	if len(b) <= budget {
 		return b
 	}

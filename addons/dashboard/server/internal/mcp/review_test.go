@@ -307,3 +307,26 @@ func TestReviewS7Apps(t *testing.T) {
 		t.Fatal("no tools")
 	}
 }
+
+// S8: a host's numbers that overflow never blank the result; the other hosts stay
+func TestReviewS8Inf(t *testing.T) {
+	e := newEnv(t, "host.web-1 = status\nhost.web-2 = status\n")
+	e.f.out["snapshot --json -H web-2"] = []byte(`{"reachable":true,"system":{"memory_used_bytes":1e308,"memory_total_bytes":1e-300,"disk_used_bytes":1e308,"disk_total_bytes":1e-308},"apps":[]}`)
+	env, raw, isErr := e.call("fleet_status", map[string]any{})
+	if isErr || len(env["data"].(map[string]any)["hosts"].([]any)) != 2 {
+		t.Fatalf("%s", raw)
+	}
+	// series whose sums overflow
+	var pts []string
+	for i := 0; i < 10; i++ {
+		pts = append(pts, fmt.Sprintf(`{"t":%d,"load":1e308,"cpu_percent":1e308,"memory_used_bytes":1e308,"disk_used_bytes":1e308}`, 1795480000+i*600))
+	}
+	e.f.out["snapshot --json -H web-1 --range 24h"] = []byte(`{"reachable":true,"system":{},"apps":[],"host_metrics":{"range":"24h","bucket_s":600,"series":[` + strings.Join(pts, ",") + `]}}`)
+	env, raw, isErr = e.call("metrics", map[string]any{"host": "web-1", "detail": "series"})
+	if isErr && errCode(env) != ecInternal || len(raw) == 0 {
+		t.Fatalf("%s", raw)
+	}
+	if !isErr && strings.Contains(string(raw), "Inf") {
+		t.Fatalf("%s", raw)
+	}
+}
