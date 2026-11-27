@@ -3830,6 +3830,8 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       pg_restart=yes) PG_RESTART_OK=1;;   # tando host setup --pg-restart (asked first): pg_tune may restart
       pg_max_connections=auto) unset 'H[pg_max_connections]';;
       pg_overcommit=on|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit: opt-in)
+      studio_mem_high=*) [[ ${kv#*=} =~ ^[1-9][0-9]{1,5}[MG]$ ]] && H[studio_mem_high]=${kv#*=} && studio_mem_high > /dev/null ||
+        die "bad studio_mem_high: 64M to 64G (an agent session's database process, MemoryHigh)";;
       data_pool_max=*|data_conn_per_node=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       data_temp_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}[MG]$ ]] || die "bad data_temp_max (like 8G)"; H[data_temp_max]=${kv#*=};;
       data_timeout_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}[smh]$ ]] || die "bad data_timeout_max (like 1h)"; H[data_timeout_max]=${kv#*=};;
@@ -8171,13 +8173,16 @@ EOF
 # from the studio (application_name). Then it is moved into a scope of its own at the top of the
 # cgroup tree with CPUWeight=1 and IOWeight=1 (against 100 for system.slice, where PostgreSQL and
 # the app's backends are, and for tando.slice, where the apps are): on a busy CPU it gets about 1%,
-# on an idle one all of it. No memory limit on it: an OOM kill of a backend makes the postmaster
-# restart every session of every app; its memory is bounded by its settings (srv/studio). Nice 19
+# on an idle one all of it. No hard memory limit on it (MemoryMax): an OOM kill of a backend makes
+# the postmaster restart every session of every app. An agent session's backend (mem=1, the front's
+# <app>.<pid>.m) gets MemoryHigh (host setup studio_mem_high=, default 256M): above it the kernel
+# reclaims and throttles the backend's allocations instead of killing it, and the studio's clock
+# cancels the statement (srv/studio/agent.go hardened checks that memory.high is set). Nice 19
 # and the idle I/O class besides (the I/O class only counts with BFQ; PostgreSQL 18's io workers
 # do most reads anyway). The scope goes when the backend exits; checked again for every new
 # connection. The studio itself runs at Nice=10, CPUWeight=50.
 studio_lower() {
-  local pid=$1 r=$DB_ROLE v=${H[postgres_version]:-} pm t
+  local pid=$1 mem=${2:-0} r=$DB_ROLE v=${H[postgres_version]:-} pm t high n=5 memp=()
   [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
   pm=$(head -1 "/run/postgresql/$v-main.pid" 2> /dev/null)
   [[ $pm =~ ^[0-9]+$ && $(stat -c %U "/proc/$pid" 2> /dev/null) == postgres ]] || return 1
@@ -8185,10 +8190,30 @@ studio_lower() {
   t=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null)
   [[ $t == "postgres: $v/main: $r $r 127.0.0.1("* ]] || return 1
   [[ $(pgsql -c "SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND usename = '$r' AND datname = '$r' AND application_name LIKE 'tando studio (%'") == 1 ]] || return 1
+  if [[ $mem == 1 ]]; then
+    high=$(studio_mem_high) || return 1
+    n=6 memp=(MemoryHigh t "$high")
+  fi
+  # (no memory controller: the scope without MemoryHigh, so the priority holds; the studio then
+  # finds no memory.high and refuses the agent's queries, host_not_hardened)
   busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail "$n" PIDs au 1 "$pid" Slice s -.slice \
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" "${memp[@]}" 0 > /dev/null 2>&1 ||
+  { ((n == 6)) && busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail 5 PIDs au 1 "$pid" Slice s -.slice \
-    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 || return 1
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 &&
+    echo "tando-agent: no MemoryHigh for the studio's database process $pid ($A): agents' queries stay refused" >&2; } || return 1
   renice -n 19 -p "$pid" > /dev/null 2>&1 && ionice -c 3 -p "$pid" > /dev/null 2>&1
+}
+# studio_mem_high: an agent session's backend's MemoryHigh in bytes (host setup studio_mem_high=,
+# 64M to 64G, default 256M)
+studio_mem_high() {
+  local v=${H[studio_mem_high]:-256M}
+  [[ $v =~ ^([1-9][0-9]{1,5})([MG])$ ]] || return 1
+  local n=${BASH_REMATCH[1]}
+  [[ ${BASH_REMATCH[2]} == G ]] && n=$((n * 1024))
+  ((n >= 64 && n <= 65536)) || return 1
+  echo $((n * 1048576))
 }
 # db-studio: the per-session verb of older clients
 cmd_db_studio() {
@@ -8218,12 +8243,14 @@ cmd_db_studio_code() {
 # db-studio-lower: (tando-studio-lower.service) every <app>.<pid> the front dropped in lower/
 cmd_db_studio_lower() {
   need_root
-  local f n a pid
+  local f n a pid mem
   for f in "$STUDIO_RUN"/lower/*; do
     [[ -f $f ]] || continue
-    n=${f##*/}; rm -f "$f"; a=${n%.*} pid=${n##*.}
+    n=${f##*/}; rm -f "$f"; mem=0
+    [[ $n == *.m ]] && { mem=1; n=${n%.m}; }   # (an agent session's backend: MemoryHigh too)
+    a=${n%.*} pid=${n##*.}
     valid_app "$a" && [[ -f $R/apps/$a/app.conf ]] || continue
-    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" ) ||
+    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" "$mem" ) ||
       echo "tando-agent: warning: could not lower the priority of the studio's database process $pid ($a)" >&2
   done
   return 0
