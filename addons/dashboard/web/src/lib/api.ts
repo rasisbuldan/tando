@@ -15,7 +15,10 @@ export const sessionStore = {
   reset() { sessionEnded = false; subs.forEach((f) => f()); },
 };
 
-export const REQUEST_TIMEOUT_MS = 15000; // as the CLI's --watch
+// The page must outlast tando-dash's whole read budget (ReadTimeout 30 s) and the CLI's 15 s
+// per-host watchdog; aborting earlier turns one slow host into a stale overview.
+export const SERVER_READ_TIMEOUT_MS = 30000;
+export const REQUEST_TIMEOUT_MS = SERVER_READ_TIMEOUT_MS + 5000;
 
 export interface Fetcher { (url: string, init: { signal: AbortSignal; credentials: "same-origin"; headers: Record<string, string> }): Promise<Pick<Response, "ok" | "status" | "json">> }
 
@@ -27,7 +30,7 @@ export async function apiGet<T>(path: string, fetcher: Fetcher = fetch as Fetche
     res = await fetcher(path, { signal: ctl.signal, credentials: "same-origin", headers: { Accept: "application/json" } });
   } catch {
     throw new ApiError(ctl.signal.aborted ? "timeout" : "network",
-      ctl.signal.aborted ? "tando-dash did not answer in 15 s. Retrying." : "Could not reach tando-dash. Check that it is still running.");
+      ctl.signal.aborted ? `tando-dash did not answer in ${Math.round(timeoutMs / 1000)} s. Retrying.` : "Could not reach tando-dash. Check that it is still running.");
   } finally { clearTimeout(timer); }
   let body: unknown = null;
   try { body = await res.json(); } catch { /* not JSON */ }

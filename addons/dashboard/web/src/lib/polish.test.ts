@@ -70,6 +70,15 @@ describe("4. rollback target", () => {
     expect(rollbackTarget([r("c", 3, "verified", true), r("b", 2, "failed")])).toBeNull();
     expect(rollbackTarget([])).toBeNull();
   });
+  it("mirrors the agent: after a rollback (live in the middle) it is the older release, not a newer one", () => {
+    const r = (id: string, at: number, status: string, current = false) => ({ id, deployed_at: at, status, current, last_good: current });
+    expect(rollbackTarget([r("r3", 3, "verified"), r("r2", 2, "verified", true), r("r1", 1, "verified")])).toBe("r1");
+    expect(rollbackTarget([r("r3", 3, "verified"), r("r2", 2, "verified"), r("r1", 1, "verified", true)])).toBeNull(); // live is the oldest
+  });
+  it("the dialog sends the release it shows", () => {
+    const t = readFileSync(new URL("../components/actions.tsx", import.meta.url), "utf8");
+    expect(t).toContain('d.action === "rollback" && target ? { release: target }');
+  });
 });
 
 describe("5. phase legend and hover", () => {

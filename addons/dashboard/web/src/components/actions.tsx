@@ -106,7 +106,7 @@ export function ActionDialog({ ctx, slot }: { ctx: AppCtx; slot: Slot }) {
   const env = d.action === "env-set";
   const ren = d.action === "host-rename";
   const kErr = env ? envKeyError(key) : ren ? hostNameError(key.trim(), ctx.host) : null;
-  const cmd = commandFor(d.action, ctx.host, ctx.app, { ...d.params, release: d.action === "rollback" ? d.params.release : undefined, key: env ? key : undefined, newHost: ren ? key.trim() : undefined });
+  const cmd = commandFor(d.action, ctx.host, ctx.app, { ...d.params, release: d.action === "rollback" ? target ?? undefined : undefined, key: env ? key : undefined, newHost: ren ? key.trim() : undefined });
   const cancel = () => a.cancel(ctx.host, ctx.app);
   const submit = () => {
     if (env) {
@@ -125,7 +125,8 @@ export function ActionDialog({ ctx, slot }: { ctx: AppCtx; slot: Slot }) {
       void a.send(ctx.host, ctx.app, undefined, { newHost: key.trim() });
       return;
     }
-    void a.send(ctx.host, ctx.app);
+    // a rollback sends the release the dialog names: the CLI does exactly what was confirmed
+    void a.send(ctx.host, ctx.app, undefined, d.action === "rollback" && target ? { release: target } : {});
   };
   const label = d.sendFailed && !d.sending ? "Retry" : d.preparing && !d.sending ? "Preparing…" : copy.button;
   const off = d.sending || (d.preparing && !d.sendFailed) || (!d.token && !d.sendFailed);

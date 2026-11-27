@@ -74,6 +74,14 @@ describe("the action state machine", () => {
     expect(f.posts("/api/action")).toHaveLength(0);
   });
 
+  it("a rollback sends the confirmed release as params.release", async () => {
+    const f = fake(server(() => json(202, rec({ action: "rollback" }))));
+    const a = new Actions(f.env);
+    a.open(H, A, "rollback"); await flush();
+    await a.send(H, A, undefined, { release: "20261113-171103" });
+    expect(JSON.parse(f.posts("/api/action")[0].body!).params).toEqual({ release: "20261113-171103" });
+  });
+
   it("a double click sends once", async () => {
     const f = fake(server(() => json(202, rec())));
     const a = new Actions(f.env);
