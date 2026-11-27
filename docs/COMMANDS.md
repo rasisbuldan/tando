@@ -691,8 +691,9 @@ reserves far more memory than it uses (Node, Go, the JVM) or the fork of a large
 with "cannot allocate memory", so it is not a default. Not set when more than 80% of the limit is
 committed already, nor in a container. `pg_overcommit=off` removes it; without either, setup
 leaves the file as it is. The studio's agent mode (`tando mcp`'s database tools) needs it or its
-own per-backend memory cap (docs/STUDIO.md "Agent mode"); for a data node it needs it, and
-`tando host link` records the data node's mode on the app node.
+own per-backend memory cap, `MemoryHigh` on an agent session's database process
+(`studio_mem_high=`, 64M to 64G, default 256M; docs/HOSTCARE.md "Memory and PostgreSQL"); for a
+data node it needs `pg_overcommit=on`, and `tando host link` records the data node's mode.
 Example: `tando host setup vps apps_domain=apps.example.com tls=auto`
 
 `tando host status [name] [--json] [--watch N]` · `tando host care [name]` ·
