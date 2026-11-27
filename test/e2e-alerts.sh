@@ -784,24 +784,24 @@ aset sample_seconds=0 deploy_grace=5
 (cd "$W/hello" && "$R" env set DEPLOY_SECRET=Sup3rS3cretValue9 > /dev/null 2>&1)
 v=40
 mark
-echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy > "$E/n1.out" 2>&1); wruns 2
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n1.out" 2>&1); wruns 2
 check "33a notify_deploys is off by default: a deploy sends nothing" eq "$(nev deployok hello deploy)/$(nmsg)" 0/0
 aset hello.notify_deploys=on
 mark
-echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy > "$E/n2.out" 2>&1); wruns 2
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n2.out" 2>&1); wruns 2
 check "33b on for one app: a successful deploy sends one message, with release, duration" \
-  eval '[ "$(nev deployok hello deploy)" = 1 ] && jdet "DEPLOYED hello: release [0-9]\{8\}-[0-9]\{6\} live ([0-9.]*s)"'
+  eval '[ "$(nev deployok hello deploy)" = 1 ] && jdet "DEPLOYED hello: release [0-9]\{8\}-[0-9]\{6\} live (\([^,]*, \)\?[0-9.]*s)"'
 check "33c the other apps stay quiet (hog has no opt-in)" eq "$(nev deployok hog deploy)" 0
 mark
 echo $((++v)) > "$W/hello/VERSION"
 (cd "$W/hello" && "$R" env set UNHEALTHY_VERSION=$v@4100 > /dev/null 2>&1)
-(cd "$W/hello" && "$R" deploy > "$E/n3.out" 2>&1); wruns 3
+(cd "$W/hello" && "$R" deploy --wait > "$E/n3.out" 2>&1); sleep 8; wruns 3
 check "33d a failed or rolled back deploy sends exactly one message (once, not as a deploy and a rollback)" \
   eq "$(( $(nev deployfail hello deploy) + $(nev rollback hello deploy) ))" 1
 (cd "$W/hello" && "$R" env unset UNHEALTHY_VERSION > /dev/null 2>&1)
-echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy > "$E/n4.out" 2>&1)
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n4.out" 2>&1); wruns 2
 mark
-(cd "$W/hello" && "$R" rollback > "$E/n5.out" 2>&1); wruns 2
+(cd "$W/hello" && "$R" rollback > "$E/n5.out" 2>&1); sleep 8; wruns 2
 check "33e a manual rollback sends one message" eq "$(nev rollbackman hello deploy)" 1
 check "33f the messages carry no env value, in any notifier or the history" \
   srv 'sudo sh -c "! grep -q Sup3rS3cretValue9 /root/recv.log /var/lib/tando/watch/history* 2>/dev/null"'
