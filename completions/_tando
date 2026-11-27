@@ -126,7 +126,7 @@ _tando() {
         dashboard) subs="" flags="--no-open --idle --port" args="" ;;
         go) subs="" flags="--port --key --domain --dns --yes --forget" args="" ;;
         link) subs="" flags="" args="apps" ;;
-        mcp) subs="init check grant audit" flags="--hosts --apps --read-only --force -n" args="hosts" ;;
+        mcp) subs="init check grant audit approve unlock" flags="--hosts --apps --read-only --force -n" args="hosts" ;;
         menubar) subs="install uninstall status build" flags="--dry-run --out" args="" ;;
         next) subs="" flags="-H" args="apps" ;;
         open) subs="" flags="" args="apps" ;;

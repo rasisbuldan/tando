@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # help: mcp [--hosts a,b] [--apps host/app,...] [--read-only]   the MCP server for AI agents, on stdio (the add-on: tando addon install mcp)
 # help: mcp init [--force] | check | grant <host>[/<app>] <grant>[,...] | audit [-n N]   what an agent may read and do (~/.config/tando/mcp.conf)
+# help: mcp approve | unlock <host>/<app>   approve a write an agent asked for; lift a lock after failed deploys
 #
 # lib/cmd-mcp.sh: `tando mcp` runs tando-mcp (the add-on) with this tando as its CLI. An MCP
 # client starts it as {"command": "tando", "args": ["mcp"]}: stdout is the protocol from the first

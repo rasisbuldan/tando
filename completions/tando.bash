@@ -102,7 +102,7 @@ _tando() {
     dashboard) subs="" flags="$flags --no-open --idle --port" args="";;
     go) subs="" flags="$flags --port --key --domain --dns --yes --forget" args="";;
     link) subs="" flags="$flags " args="apps";;
-    mcp) subs="init check grant audit" flags="$flags --hosts --apps --read-only --force -n" args="hosts";;
+    mcp) subs="init check grant audit approve unlock" flags="$flags --hosts --apps --read-only --force -n" args="hosts";;
     menubar) subs="install uninstall status build" flags="$flags --dry-run --out" args="";;
     next) subs="" flags="$flags -H" args="apps";;
     open) subs="" flags="$flags " args="apps";;

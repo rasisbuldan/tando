@@ -4,6 +4,7 @@
 //
 //	tando-mcp [--tando PATH] [--hosts a,b] [--apps host/app,...] [--read-only]   serve on stdio
 //	tando-mcp check | init [--force] | grant <host>[/<app>] <grant>[,...] | audit [-n N]
+//	tando-mcp approve | unlock <host>/<app>        (at a terminal)
 package main
 
 import (
@@ -86,6 +87,26 @@ func run() int {
 			return 2
 		}
 		return adm.AuditTail(*n)
+	case "approve", "unlock":
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tando mcp "+sub+": needs a terminal (a person approves, not a program)")
+			return 1
+		}
+		defer tty.Close()
+		adm.In, adm.Out = tty, tty
+		if sub == "approve" {
+			if fs.NArg() != 0 {
+				fmt.Fprintln(os.Stderr, "usage: tando mcp approve")
+				return 2
+			}
+			return adm.Approve()
+		}
+		if fs.NArg() != 1 {
+			fmt.Fprintln(os.Stderr, "usage: tando mcp unlock <host>/<app>")
+			return 2
+		}
+		return adm.Unlock(fs.Arg(0))
 	case "grant":
 		rest := fs.Args()
 		if len(rest) != 2 {
@@ -101,7 +122,7 @@ func run() int {
 		adm.In, adm.Out = tty, tty
 		return adm.Grant(rest[0], rest[1])
 	default:
-		fmt.Fprintln(os.Stderr, "tando-mcp: unknown subcommand "+strconv.Quote(sub)+" (check, init, grant, audit; none: serve)")
+		fmt.Fprintln(os.Stderr, "tando-mcp: unknown subcommand "+strconv.Quote(sub)+" (check, init, grant, audit, approve, unlock; none: serve)")
 		return 2
 	}
 	if fs.NArg() > 0 {

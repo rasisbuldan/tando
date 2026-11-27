@@ -1435,6 +1435,13 @@ still selects the hosts), and is refused when it is a symlink, not yours, or rea
   and `deploy` for the project folder and the branch (proposed from the server's records).
 - `check`: the file as it counts, each inactive grant with the line it needs (exit 1 then), what the
   `db` grant means for each app that has it, and when the grants last changed.
+- `approve`: at a terminal: lists the writes that wait in every running `tando mcp` of this user,
+  prints the plan as it is now (host, app, folder, branch, from, to, commits, warnings; the commit
+  subject and branch names labelled as written by others) and approves one when you type the app's
+  name. Writes wait for it with `confirm = approve`, and in `client` mode whenever they are not
+  routine (another branch, changed build settings, another origin, a stop, a further app...).
+- `unlock <host>/<app>`: after two deploys that failed after their release command or were rolled
+  back, writes to the app are locked; this lifts the lock (the next write waits for `approve`).
 - `audit [-n N]`: the last lines of `~/.config/tando/mcp-audit.log` (every call, its result code and
   size, the grant digest at each start; the raw error lines of failed commands, which never reach
   the agent).
