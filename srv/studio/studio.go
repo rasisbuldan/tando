@@ -76,6 +76,7 @@ type Config struct {
 	// MemoryHigh (default /sys/fs/cgroup), and how long to wait for it after a connection
 	CgroupRoot string
 	MemWait    time.Duration
+	BusyWait   time.Duration // how long another agent backend of the app may take to end (2 s)
 }
 
 // Studio is one session.

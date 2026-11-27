@@ -302,10 +302,7 @@ func (s *Studio) hardened(pid uint32) error {
 // memHigh: the backend pid is in the root agent's scope for this app's studio with a MemoryHigh
 // (studio_lower), waiting up to MemWait for the scope to appear
 func (s *Studio) memHigh(pid uint32) bool {
-	root := s.cfg.CgroupRoot
-	if root == "" {
-		root = "/sys/fs/cgroup"
-	}
+	root := s.cgroupRoot()
 	wait := s.cfg.MemWait
 	if wait == 0 {
 		wait = 3 * time.Second
@@ -329,10 +326,84 @@ func (s *Studio) memHigh(pid uint32) bool {
 	}
 }
 
-// agentPrelude: the memory gate, the extension gate and db_deny, before anything of the request
-// runs. A refusal or an error refuses the request (the caller rolls the transaction back).
+// cgroupRoot: where the root agent's scopes are
+func (s *Studio) cgroupRoot() string {
+	if s.cfg.CgroupRoot != "" {
+		return s.cfg.CgroupRoot
+	}
+	return "/sys/fs/cgroup"
+}
+
+// otherAgentBackends: the processes still in this app's other agent scopes (the root agent's
+// tando-<app>-studiodb-<pid>.scope with a numeric memory.high), not the one of pid mine
+func (s *Studio) otherAgentBackends(mine uint32) []string {
+	ds, _ := filepath.Glob(filepath.Join(s.cgroupRoot(), "tando-"+s.cfg.App+"-studiodb-*.scope"))
+	own := "tando-" + s.cfg.App + "-studiodb-" + strconv.FormatUint(uint64(mine), 10) + ".scope"
+	var out []string
+	for _, d := range ds {
+		if filepath.Base(d) == own {
+			continue
+		}
+		hb, err := os.ReadFile(filepath.Join(d, "memory.high"))
+		if err != nil {
+			continue
+		}
+		if _, err := strconv.ParseUint(strings.TrimSpace(string(hb)), 10, 64); err != nil {
+			continue // (a dashboard backend's scope: no memory.high)
+		}
+		pb, _ := os.ReadFile(filepath.Join(d, "cgroup.procs"))
+		for _, p := range strings.Fields(string(pb)) {
+			if _, err := strconv.ParseUint(p, 10, 32); err == nil {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+const termSQL = `SELECT pg_catalog.pg_terminate_backend($1::pg_catalog.int4)::pg_catalog.text`
+
+// oneBackend: one live agent backend per app (review RB1). A query stuck in a loop that never
+// looks at a cancel (throttled above MemoryHigh) outlives the studio's connection, which the
+// studio then closes and dials again: each stuck backend would hold its memory and a connection
+// slot, ten a minute. So while another agent backend of the app is alive, it is asked to end
+// (pg_terminate_backend, as the same role: an idle or interruptible one goes at once), and if it
+// is still there after AgentBusyWait the request is refused (busy): a stuck backend costs the
+// agent, not the app.
+func (x *txn) oneBackend() error {
+	others := x.s.otherAgentBackends(x.db.PID())
+	if len(others) == 0 {
+		return nil
+	}
+	for _, p := range others {
+		x.query(1, termSQL, p) // (best effort: another role's process, or one gone already, errors)
+		if x.broken {
+			return errors.New("the studio's connection broke")
+		}
+	}
+	for end := time.Now().Add(x.s.busyWait()); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if len(x.s.otherAgentBackends(x.db.PID())) == 0 {
+			return nil
+		}
+	}
+	return &agentRefusal{code: "busy", msg: "an earlier agent query of this app is still running in PostgreSQL and does not stop (it is throttled at its memory cap); agents' queries wait until it ends"}
+}
+
+func (s *Studio) busyWait() time.Duration {
+	if s.cfg.BusyWait > 0 {
+		return s.cfg.BusyWait
+	}
+	return 2 * time.Second
+}
+
+// agentPrelude: the memory gate, one backend per app, the extension gate and db_deny, before
+// anything of the request runs. A refusal or an error refuses the request (the caller rolls the
+// transaction back).
 func (x *txn) agentPrelude() error {
 	if err := x.s.hardened(x.db.PID()); err != nil {
+		return err
+	}
+	if err := x.oneBackend(); err != nil {
 		return err
 	}
 	var bad string

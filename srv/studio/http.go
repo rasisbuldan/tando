@@ -227,7 +227,11 @@ func (s *Studio) dbFail(w http.ResponseWriter, err error) {
 	}
 	var ar *agentRefusal
 	if errors.As(err, &ar) {
-		agentErr(w, 403, ar.code, ar.msg, ar.ext)
+		st := 403
+		if ar.code == "busy" {
+			st = 409
+		}
+		agentErr(w, st, ar.code, ar.msg, ar.ext)
 		return
 	}
 	fmt.Fprintf(s.cfg.Log, "tando-studio: %v\n", err)

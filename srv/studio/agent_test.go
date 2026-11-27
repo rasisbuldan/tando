@@ -664,3 +664,44 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		t.Errorf("scope made late: %s", body)
 	}
 }
+
+// Review RB1: one live agent backend per app. Another agent scope with processes is asked to end
+// (pg_terminate_backend); still there after the wait: busy (409), nothing of the request runs; a
+// dashboard backend's scope (no memory.high) does not count
+func TestAgentOneBackendPerApp(t *testing.T) {
+	dir := t.TempDir()
+	scope := func(pid, high, procs string) string {
+		d := dir + "/tando-shop-studiodb-" + pid + ".scope"
+		os.MkdirAll(d, 0o755)
+		if high != "" {
+			os.WriteFile(d+"/memory.high", []byte(high+"\n"), 0o644)
+		}
+		os.WriteFile(d+"/cgroup.procs", []byte(procs), 0o644)
+		return d
+	}
+	scope("4242", "268435456", "4242\n") // this session's own backend
+	run := func() (*fakeDB, int, string) {
+		f := (&agentFake{exts: []string{"plpgsql"}}).db()
+		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
+			Agent: &Policy{}, OvercommitFile: dir + "/none", CgroupRoot: dir, MemWait: 50 * time.Millisecond, BusyWait: 300 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _, body := agentQuery(t, s, map[string]any{"sql": "SELECT 1"})
+		return f, code, body
+	}
+	scope("5000", "max", "5000\n") // a dashboard backend: not counted
+	if _, code, body := run(); code != 200 {
+		t.Fatalf("a dashboard backend counted: %d %s", code, body)
+	}
+	stuck := scope("777", "268435456", "777\n")
+	f, code, body := run()
+	if code != 409 || !strings.Contains(body, `"busy"`) || userRan(f, "SELECT 1") || !strings.Contains(strings.Join(f.Calls(), "\n"), termSQL) {
+		t.Fatalf("a stuck agent backend: %d %s\n%v", code, body, f.Calls())
+	}
+	go func() { time.Sleep(100 * time.Millisecond); os.WriteFile(stuck+"/cgroup.procs", nil, 0o644) }()
+	if _, code, body := run(); code != 200 {
+		t.Fatalf("it ended within the wait: %d %s", code, body)
+	}
+}
