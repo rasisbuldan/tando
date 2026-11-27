@@ -25,6 +25,10 @@ import (
 //     current_setting(), a regclass cast). Fail closed: no plan, a plan too large, an unknown
 //     node type, a relation without a schema: refused.
 //
+// Expressions EXPLAIN does not print (a Limit node's count, the quals of a subplan pruned at
+// startup) are seen by the lexical half only; with standard_conforming_strings pinned on
+// (studio.go), they can hide only inside a view of the app's.
+//
 // It is a guard that keeps the studio to the app's tables, not a sandbox: a function the app
 // defined that reads a catalog inside its body shows in a plan only by its own name (documented).
 

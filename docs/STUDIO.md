@@ -66,22 +66,42 @@ could start a helper as any app's user, which the admin who reaches it (a sudoer
 
 ## Agent mode (tando mcp)
 
-A session opened with `{"code": ..., "mode": "agent", "db_extensions": [...], "db_deny": [...]}` at
-`POST /api/session` is an agent's (the MCP's `db_query` and `db_schema`, values from `mcp.conf`).
-Its helpers run with `--mode agent`; the dashboard's sessions never do. On top of everything
-above, in the same read-only transaction and before anything else of the request runs: every
-installed extension must be on a compiled allow-list (no network, file or dynamic-SQL function)
-or in `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension`
-refuses too); `db_deny` is expanded to partitions, inheritance children and the views and
-materialised views built on them, and a plan or statement naming one is refused (`scope`); a
-plan with Foreign Scan, LockRows or ModifyTable is refused; `pg_sleep*` and `pg_advisory*`
-are refused. Caps: one statement of 16 KB, 50 rows by default and 200 at most, 4,000-character
-cells, 10 queries a minute, no table browsing, its own app only. `GET /api/policy` lists the
-extensions (allowed or not) and the expanded `db_deny`. A call of any function the app defined (outside the system schemas and the allowed
-extensions) is refused, in the text and in the plan: what runs inside it cannot be checked. Not
-covered: operators, casts and types the app defined, tables copied from a denied one, a denied
-table's column names (a cast to its row type). `db_deny` narrows what a well-meaning agent
-reads; it is not a boundary. srv/studio/agent.go.
+The front's `POST /api/session` needs a mode: `{"code": ..., "mode": "ro"}` (the page) or
+`{"code": ..., "mode": "agent", "db_extensions": [...], "db_deny": [...]}` (the MCP's `db_query`
+and `db_schema`, values from `mcp.conf`); without one it is a 400, never the dashboard's mode by
+default. An agent session's helpers run with `--mode agent`; the dashboard's never do. On top of
+everything above, in the same read-only transaction and before anything else of the request:
+
+- the database's server must run with strict memory overcommit (`vm.overcommit_memory = 2`, which
+  `tando host setup` sets with PostgreSQL; a data node's mode as `tando host link` recorded it),
+  else `host_not_hardened`: PostgreSQL has no per-backend memory cap, and without it one query
+  can get a backend OOM-killed and every app's connections reset;
+- every installed extension must be on a compiled allow-list (no network, file or dynamic-SQL
+  function; not pgcrypto, whose `crypt` with a huge cost runs past the clock) or in
+  `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension` refuses);
+- `db_deny` is expanded on every request to partitions, inheritance children and the views and
+  materialised views built on them; a plan or statement naming one is refused (`scope`);
+- a call of any function the app defined (outside the system schemas and the allowed
+  extensions, any language) is refused: what runs inside it cannot be checked;
+- a plan with Foreign Scan, Custom Scan, LockRows or ModifyTable, and `pg_sleep*`,
+  `pg_advisory*`, `repeat`, `lpad`, `rpad`, `array_fill`, `generate_series` with literal bounds
+  over 1,000,000 rows, `version()` and the server's address are refused; an EXPLAIN only of a
+  query, without SETTINGS; no `INTO`.
+
+The guard queries are schema-qualified and run with `search_path` pinned to `pg_catalog`; every
+session pins `standard_conforming_strings = on`. Caps: one statement of 16 KB, 50 rows by default
+and 200 at most, 4,000-character cells, a 10 s clock and a 1 s lock wait, 10 queries and 30 schema
+requests a minute per admin and app (at the front, across sessions), no table browsing, its own
+app only. `GET /api/policy` lists the extensions (allowed or not), whether the host is hardened,
+and the expanded `db_deny`.
+
+Not covered: operators, casts and types the app defined (a plan shows an operator by its
+symbol); memory built by aggregation (`string_agg` over a large series: strict overcommit is the
+control); tables copied from a denied one; a denied table's column names (a cast to its row
+type, an error's hint); a partition attached between the expansion and the statement, or one
+pruned in the check's plan but not in the run's when the key depends on `statement_timestamp()`;
+expressions a plan does not print (a LIMIT's count) are seen by the text check only. `db_deny`
+narrows what a well-meaning agent reads; it is not a boundary. srv/studio/agent.go.
 
 ## Compatibility
 
