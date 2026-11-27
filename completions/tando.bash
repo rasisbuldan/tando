@@ -62,8 +62,8 @@ _tando() {
   case $cmd in
     init) subs="" flags="$flags -H --yes" args="";;
     up) subs="" flags="$flags -H --yes --force --wait --clean" args="";;
-    deploy) subs="" flags="$flags -a -H --force --yes --wait --dry-run --ref --clean" args="";;
-    rollback) subs="" flags="$flags -H --yes -a" args="apps";;
+    deploy) subs="" flags="$flags -a -H --force --yes --wait --dry-run --ref --clean --progress-fd" args="";;
+    rollback) subs="" flags="$flags -H --yes --progress-fd -a" args="apps";;
     releases) subs="" flags="$flags -H --json -a" args="apps";;
     assets) subs="purge" flags="$flags -a -H" args="";;
     history) subs="" flags="$flags -n -H --json -a" args="apps";;
@@ -71,9 +71,9 @@ _tando() {
     ls) subs="" flags="$flags -H --all --all-rows --watch --follow --json --check" args="";;
     snapshot) subs="" flags="$flags --json -H --all --app --range -a --follow" args="";;
     logs) subs="pull" flags="$flags -f -n --since --until --grep -i --regex -E -a -H --level --release --deploy --worker --json" args="apps";;
-    start) subs="" flags="$flags -H -a" args="apps";;
-    stop) subs="" flags="$flags -H -a" args="apps";;
-    restart) subs="" flags="$flags -H -a" args="apps";;
+    start) subs="" flags="$flags -H --progress-fd -a" args="apps";;
+    stop) subs="" flags="$flags -H --progress-fd -a" args="apps";;
+    restart) subs="" flags="$flags -H --progress-fd -a" args="apps";;
     top) subs="" flags="$flags --watch --read-only -H" args="hosts";;
     env) subs="ls set unset import log" flags="$flags --show --names --json -a -H --note" args="apps";;
     jobs) subs="run log pause resume ls" flags="$flags -H --json -a -n" args="apps";;

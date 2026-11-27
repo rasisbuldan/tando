@@ -137,6 +137,7 @@ configure_wait() {
     t0=$(now)
     busy_text
     box_say "$UI_DIM" "        waiting for $BUSY_WHAT"
+    pg_phase waiting; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"
     wait $pid || rc=$?
     [ $rc = 0 ] && box_say "$UI_DIM" "        waited $(ui_dur $(( $(now) - t0 + 1 ))); deploying"
   else
@@ -156,6 +157,7 @@ agent_wait() {
   local pid wpid rc=0 v=$1
   [ "$v" = sudo ] && v=$2
   cat > "$TMPD/aw.in"
+  PG_RUN=1; pg_phase running
   agent_raw "$@" < "$TMPD/aw.in" > "$TMPD/aw.out" &
   pid=$!
   aw_watch "$v" < /dev/null > /dev/null &
@@ -166,7 +168,7 @@ agent_wait() {
   trap 'echo >&2; exit 130' INT
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
-  [ $rc = 0 ] || bail 1
+  [ $rc = 0 ] || { pg_why "${ERRF:-$TMPD/err}"; bail 1; }
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
 # lock: only a call that waits says so (busy_waiting=1; an agent without that field: any holder),
@@ -185,11 +187,151 @@ aw_watch() {
         BUSY_BY=$(printf '%s' "$K_busy_by" | tr -cd 'a-z -')
         busy_text
         note "tando: waiting for $BUSY_WHAT; then $1 runs"
+        [ -n "$PG_ON" ] || return 0
+        pg_emit phase waiting; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"
+        aw_running
         return 0
       fi
     fi
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
   done
+}
+# aw_running (--progress-fd): asks every 2 s until the call no longer waits for the lock, then
+# writes phase=running (the server holds a lock at most 300 s; agent_wait kills this at the end)
+aw_running() {
+  local q=0
+  while [ $q -lt 200 ]; do
+    q=$((q + 1))
+    sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
+    ERRF=$TMPD/aw.err agent_raw sudo busy "$APP" < /dev/null > "$TMPD/aw.busy" 2> /dev/null || continue
+    kv_read "$TMPD/aw.busy" busy busy_waiting
+    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then pg_emit phase running; return 0; fi
+  done
+}
+
+# ---- --progress-fd N: the machine-readable progress stream (docs/COMMANDS.md, "Progress stream")
+# deploy, rollback, restart, stop and start write one key=value line per event for tando mcp.
+# Only lines pg_ok accepts are ever written: printable ASCII, a closed set of keys, each value
+# with its own grammar, at most 512 bytes. The caller's descriptor is moved to 9 (its own number
+# closed). No program that can run code other than tando's may hold it, so a build script cannot
+# write a line: 9 is closed for the build, the dependency install and the container engine at
+# their call sites, and for ssh, rsync, git and node by the wrappers pg_open defines.
+# bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
+# { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
+PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW=""
+pg_open() { # N command
+  case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
+  ( : >&"$1" ) 2> /dev/null || usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
+  # lint: allow RL03 $1 is one digit (checked above); the wrapper's path is quoted with %q
+  if [ "$1" != 9 ]; then exec 9>&"$1"; eval "exec $1>&-"; fi
+  PG_ON=1 PG_CMD=$2
+  local c p
+  for c in ssh rsync git node; do
+    p=$(type -P "$c") || continue
+    # lint: allow RL03 a local program's path, quoted with %q
+    eval "$c() { $(printf '%q' "$p") \"\$@\" 9>&-; }"
+  done
+  return 0
+}
+# pg_ok key value: the grammar of a line (both must hold, else the line is not written)
+pg_ok() {
+  local LC_ALL=C
+  case $1 in
+    phase)
+      case $PG_CMD:$2 in
+        deploy:prepare|deploy:build|deploy:stage|deploy:waiting|deploy:upload|deploy:queued|deploy:copy) ;;
+        deploy:preflight|deploy:release|deploy:switch|deploy:verify|deploy:soak|deploy:done) ;;
+        rollback:waiting|rollback:running|rollback:done) ;;
+        restart:waiting|restart:running|restart:done|stop:waiting|stop:running|stop:done) ;;
+        start:waiting|start:running|start:done) ;;
+        *) return 1;;
+      esac;;
+    release) valid_id "$2" || return 1;;
+    waiting_for) [ -n "$2" ] && [ ${#2} -le 400 ] || return 1
+                 case $2 in *[!\ -~]*) return 1;; esac;;
+    already_live) [ "$2" = 1 ] || return 1;;
+    refused) case $2 in busy|not_on_host|app_too_large|not_started) ;; *) return 1;; esac;;
+    result)
+      case $2 in verified|superseded|live|already_live|failed|rolledback|bad|unknown) ;;
+        build_failed|not_started|refused|ok|unhealthy) ;; *) return 1;; esac;;
+    *) return 1;;
+  esac
+  return 0
+}
+# pg_text text: printable ASCII only, at most 400 bytes (for waiting_for)
+pg_text() { local LC_ALL=C v; v=${1//[^ -~]/}; printf '%s' "${v:0:400}"; }
+# pg_emit key value: one line. A reader that has gone (tando mcp exited) ends the stream, never
+# this command: the write is in a subshell with SIGPIPE ignored there only (children of tando
+# keep the default), and the descriptor is closed after a failed write
+pg_emit() {
+  [ -n "$PG_ON" ] || return 0
+  pg_ok "$1" "$2" || return 0
+  # (the whole subshell on 9: bash 3.2's printf keeps what a failed write left in its buffer and
+  # writes it to the subshell's stdout at its exit, which must not be the command's own)
+  ( trap '' PIPE; printf '%s=%s\n' "$1" "$2" ) >&9 2> /dev/null && return 0
+  PG_ON=""; exec 9>&-
+  return 0
+}
+# pg_phase phase: phase=<phase>, once per phase
+pg_phase() {
+  [ -n "$PG_ON" ] || return 0
+  case $PG_SEEN in *" $1 "*) return 0;; esac
+  PG_SEEN="$PG_SEEN$1 " PG_LAST=$1
+  pg_emit phase "$1"
+}
+# pg_result result: the last line, once
+pg_result() {
+  [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
+  PG_END=1
+  pg_emit result "$1"
+}
+# pg_why errfile: a refusal of the agent's that the stream names (PG_REFUSE); others say nothing
+pg_why() {
+  [ -n "$PG_ON" ] && [ -f "$1" ] || return 0
+  if grep -q "over this server's limit" "$1"; then PG_REFUSE=app_too_large
+  elif grep -q 'another deploy .*\(is activating\|is uploading\)' "$1"; then PG_REFUSE=busy
+  elif grep -q 'no such app' "$1"; then PG_REFUSE=not_on_host
+  fi
+  return 0
+}
+# pg_act: after each deploy-status answer (K_*), the phases the activation reached, in order and
+# once each (a phase that began and ended between two answers is still a line), and done
+pg_act() {
+  [ -n "$PG_ON" ] || return 0
+  if [ "$K_phase" = queued ]; then
+    pg_phase queued
+    if [ -n "$K_waiting_phase" ] && [ -z "$PG_QW" ]; then PG_QW=1; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"; fi
+    return 0
+  fi
+  local p t reach=""
+  for p in $PHASES; do
+    case $p in copy) t=$K_t_copy;; preflight) t=$K_t_preflight;; release) t=$K_t_release;;
+      switch) t=$K_t_switch;; verify) t=$K_t_verify;; *) t="";; esac
+    { [ -z "$t" ] && [ "$K_phase" != "$p" ]; } || reach=$p
+  done
+  case $K_phase:$K_result in soak:*|*:ok|*:verified|*:superseded) reach=soak;; esac
+  if [ -n "$reach" ]; then
+    for p in $PHASES soak; do pg_phase "$p"; [ "$p" = "$reach" ] && break; done
+  fi
+  case $K_result in ok|failed|rolledback|bad|verified|superseded|unknown) pg_phase done;; esac
+  return 0
+}
+# pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed, or a
+# stop before anything reached the server (refused=not_started); after release=: unknown
+pg_end() {
+  [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
+  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
+  elif [ "$1" = 0 ]; then pg_result ok
+  elif [ -n "$PG_REL" ]; then pg_result unknown
+  elif [ -n "$PG_RUN" ]; then pg_result failed
+  else
+    case $1:$PG_LAST in
+      130:*|143:*) ;;   # (interrupted, cancelled: not a failed build)
+      *:prepare|*:build) pg_result build_failed; return 0;;
+    esac
+    pg_emit refused not_started; pg_result not_started
+  fi
+  return 0
 }
 
 # node_major: the Node.js major this project asks for: node = in tando.conf, .nvmrc, or
@@ -269,7 +411,7 @@ upload() { # sets UPLOAD_SECS, UPLOAD_FILES, UPLOAD_BYTES, TOKEN
   local kb=""; [ -n "${DEPLOY_KEY:-}" ] || kb=$(du -sk "$STAGE" 2> /dev/null | awk '{ print $1 }')
   # (a begin that failed after it printed the token may have written the lease: given back)
   if ! agent_raw sudo begin "$APP" "$(client_name)" ${kb:+"$kb"} > "$TMPD/lease"; then
-    lease_giveback "$TMPD/lease"; bail 1
+    lease_giveback "$TMPD/lease"; pg_why "${ERRF:-$TMPD/err}"; bail 1
   fi
   kv_read "$TMPD/lease" token upload_as
   TOKEN=$K_token
@@ -385,6 +527,7 @@ dir_lock() {
     if is_num "$p"; then
       [ "$p" = $$ ] && break
       if kill -0 "$p" 2> /dev/null; then
+        PG_REFUSE=busy
         die "another tando deploy is running in this directory (pid $p); wait for it, or run this one from another checkout"
       fi
       dir_unstale "$l" "$p"
@@ -636,8 +779,10 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     if [ -n "${DRY_RUN:-}" ] && [ "$existed" != 1 ]; then
       note "dry run: $APP is not on $HOST yet (tando up creates it); building and staging it here, creating nothing there"
     fi
-    [ "$existed" = 1 ] || [ -n "${UP:-}" ] || [ -n "${DRY_RUN:-}" ] ||
+    if [ "$existed" != 1 ] && [ -z "${UP:-}" ] && [ -z "${DRY_RUN:-}" ]; then
+      PG_REFUSE=not_on_host
       die "$APP is not on $HOST (never created, or destroyed): tando up creates it"
+    fi
   fi
   [ -n "${DRY_RUN:-}" ] || target_guard   # (a dry run deploys nowhere: the last target stays)
   dir_lock
@@ -650,7 +795,8 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   if [ -n "$NODE_INSTALL" ]; then
     local ti lock=""; ti=$(clock)
     [ -f package-lock.json ] || [ "$NODE_INSTALL" != "npm install" ] || lock=", created package-lock.json"
-    if ! (cd "${NODE_INSTALL_DIR:-.}" && $NODE_INSTALL) > "$TMPD/build.log" 2>&1; then
+    pg_phase prepare
+    if ! (cd "${NODE_INSTALL_DIR:-.}" && $NODE_INSTALL) > "$TMPD/build.log" 2>&1 9>&-; then
       phase_line 1 build fail "$(since "$ti")"
       box_say "$UI_RED" "node_modules was missing and $NODE_INSTALL failed here:" \
         "run it yourself to see why, then deploy again"
@@ -663,6 +809,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     box_say "" "        installed dependencies: $NODE_INSTALL, $where" \
       "($why$lock; $(ui_dur "$(since "$ti")"))"
   fi
+  needs_build && pg_phase build
   needs_build && step_start "build: running ${C_build:-$ENGINE build} here"
   ref_cache restore
   if ! needs_build; then
@@ -684,6 +831,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   fi
 
   local t files stage_secs kb
+  pg_phase stage
   step_start "stage: copying the release into $STAGE, then the checks"
   t=$(clock)
   stage
@@ -705,6 +853,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     [ "$K_created" = 1 ] && : > "$TMPD/created"
   fi
 
+  pg_phase upload
   step_start "upload: sending the changes to $HOST"
   upload
   phase_line 3 upload ok "$UPLOAD_SECS" "$(plural "${UPLOAD_FILES:-0}" file) changed, $(ui_bytes "${UPLOAD_BYTES:-0}") sent"
@@ -727,9 +876,11 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     phase_line 5 preflight skip ""; phase_line 6 switch skip ""; phase_line 7 verify skip ""
     ui_box_close "already live  $(sed -n 's/^link=//p' "$TMPD/cfg" 2> /dev/null)"
     note "nothing was restarted; to restart it anyway: tando restart"
+    pg_emit already_live 1; pg_result already_live
     return 0
   fi
   ui_box_line "        release $id"
+  PG_REL=$id; pg_emit release "$id"
   [ -z "$PROV" ] || ui_box_line "        commit  $(prov_label)"
   phase_start copy
 
@@ -742,6 +893,9 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     case " $SHOWN " in *" $ph "*) ;; *) phase_line $n $ph skip "";; esac
     n=$((n + 1))
   done
+  case $K_result in
+    ok|verified) pg_result verified;; superseded|failed|rolledback|bad) pg_result "$K_result";; *) pg_result unknown;;
+  esac
   case $K_result in
     ok|verified)
       ui_box_close "live in $(ui_dur "$(since "$t0")")  $K_link"
@@ -800,6 +954,7 @@ act_follow() {
     fi
     if [ -n "$K_venv" ] && [ -z "${VENV_SHOWN:-}" ]; then ui_box_line "        venv: $K_venv"; VENV_SHOWN=1; fi
     show_phases
+    pg_act
     if [ "$K_phase" = soak ] && [ -z "$SOAKING" ]; then
       SOAKING=1
       # live: the server keeps watching it (and rolls back if it falls over); --wait stays for that
@@ -809,6 +964,7 @@ act_follow() {
         ui_box_close "live in $(ui_dur "$(since "$t0")")  $K_link"
         note "if it falls over within those ${K_soak:-30} s, the server rolls back by itself" \
           "(tando status; --wait waits)"
+        pg_result live
         after_live
         return 3
       fi

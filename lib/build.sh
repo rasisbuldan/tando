@@ -456,10 +456,11 @@ cmd_recipes() {
 # the build command: tando.conf's build, then for containers the image build for the server's
 # platform with docker or podman, whichever exists
 needs_build() { [ -n "$C_build" ] || { [ "$C_recipe" = container ] && [ -z "$C_image" ]; }; }
+# (9>&-: the --progress-fd stream is closed for them, lib/deploy.sh pg_open)
 run_build_cmd() {
-  if [ -n "$C_build" ]; then /bin/sh -c "$C_build" || return 1; fi
+  if [ -n "$C_build" ]; then /bin/sh -c "$C_build" 9>&- || return 1; fi
   [ "$C_recipe" = container ] && [ -z "$C_image" ] || return 0
-  "$ENGINE" build --platform "linux/$(server_cpu)" -t "tando-build/$APP:latest" -f "${C_dockerfile:-Dockerfile}" .
+  "$ENGINE" build --platform "linux/$(server_cpu)" -t "tando-build/$APP:latest" -f "${C_dockerfile:-Dockerfile}" . 9>&-
 }
 server_cpu() { case $K_arch in x86_64) echo amd64;; aarch64|arm64) echo arm64;; *) echo "$K_arch";; esac; }
 
@@ -592,7 +593,7 @@ stage_container() {
   if [ -n "$C_image" ]; then
     printf '%s\n' "$C_image" > "$TMPD/img/image-ref"
   else
-    "$ENGINE" save "tando-build/$APP:latest" | tar -x -C "$TMPD/img" || sfail "$ENGINE save failed"
+    "$ENGINE" save "tando-build/$APP:latest" 9>&- | tar -x -C "$TMPD/img" || sfail "$ENGINE save failed"
   fi
   sync_dir "$TMPD/img" "$STAGE"
   SWAPPED=""
