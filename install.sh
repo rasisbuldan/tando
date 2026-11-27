@@ -16,6 +16,7 @@
 #                                        with --sha256 HEX taken from a place you trust; a .sha256
 #                                        next to the archive is not read
 #   --insecure                           allow a plain http:// --from (refused otherwise)
+#   --allow-downgrade                    install an older X.Y.Z over a newer one (refused otherwise)
 #   --no-completions                     skip the bash and zsh completion files
 #
 # Needs only what tando needs: /bin/bash (3.2 or newer), ssh, rsync, and curl for downloads;
@@ -43,7 +44,7 @@ BASE=${TANDO_RELEASE_URL:-https://github.com/$REPO/releases/download}
 # TANDO_RELEASE_KEYS=<file> replaces them (tests, forks).
 RELEASE_KEYS='
 '
-prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file"
+prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file" downgrade=0
 self=${BASH_SOURCE[0]:-}   # empty when the script comes on stdin (curl ... | bash)
 
 die() { echo "install: $*" >&2; exit 1; }
@@ -58,6 +59,7 @@ while [ $# -gt 0 ]; do
     --sha256) sum=${2:-}; shift;;
     --no-completions) comps=0;;
     --insecure) insecure=1;;
+    --allow-downgrade) downgrade=1;;
     -h|--help) [ -f "$self" ] && sed -n '2,/^set -u/p' "$self" | sed '$d; s/^# \{0,1\}//'
                [ -f "$self" ] || echo "see https://github.com/$REPO/blob/main/install.sh"; exit 0;;
     *) die "unknown argument: $1 (see --help)";;
@@ -85,6 +87,13 @@ sha256() {
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tando-install.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
+
+# ver_older A B: both X.Y.Z (a +<sha> ignored), and A is older than B
+ver_older() {
+  case ${1%%+*}/${2%%+*} in *[!0-9./]*|*..*|/*|*/) return 1;; esac
+  printf '%s %s\n' "${1%%+*}" "${2%%+*}" | awk '{ split($1, a, "."); split($2, b, ".")
+    for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) exit !(a[i] + 0 < b[i] + 0); exit 1 }'
+}
 
 # verify <file> <sig> <name>: the signature is good and made by a release key, else stop. SSHSIG
 # (ssh-keygen -Y): no tool beyond OpenSSH, which tando needs anyway.
@@ -187,8 +196,18 @@ fi
   die "$src does not look like tando (bin/tando, lib/common.sh, server/)"
 ver=$(tr -d ' \n' < "$src/VERSION" 2> /dev/null)
 [ -n "$ver" ] || ver=unknown
-# the signature covers the bytes, not the file name: an older signed archive renamed is refused
+# the signature covers the bytes, not the file name: an older signed archive renamed is refused,
+# whether the version was asked for or is only in the name of a downloaded tando-X.Y.Z.tar.gz
 [ -z "$version" ] || [ "$ver" = "$version" ] || die "the archive holds tando $ver, not $version; nothing was installed"
+case $from in
+  *://*/tando-[0-9]*.tar.gz) n=${from##*/tando-}; n=${n%.tar.gz}
+    [ "$n" = "$ver" ] || die "${from##*/} holds tando $ver, not $n; nothing was installed";;
+esac
+# no downgrade by surprise (an older signed release served as the latest one, say)
+cur=$(tr -d ' \n' < "$prefix/lib/tando/VERSION" 2> /dev/null)
+if [ "$downgrade" = 0 ] && ver_older "$ver" "$cur"; then
+  die "refusing to replace tando $cur with the older $ver (nothing was installed); --allow-downgrade does it"
+fi
 
 # ---- install -----------------------------------------------------------------------------------
 

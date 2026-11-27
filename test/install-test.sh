@@ -160,6 +160,18 @@ check "I7 install.sh cut off at 5 places and piped into bash changes nothing${ba
   < install.sh > "$E/pipe.out" 2>&1; rc=$?
 check "I7b the whole install.sh piped into bash installs (rc=$rc)" eval '[ $rc = 0 ] && [ -x "$E/p-pipe/bin/tando" ]'
 
+# no downgrade by surprise, and a downloaded tando-X.Y.Z.tar.gz must hold X.Y.Z (review S1)
+echo 99.0.0 > "$P1/lib/tando/VERSION"
+/bin/bash install.sh --prefix "$P1" --from "$E/dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/down.out" 2>&1; rc=$?
+check "I8 installing $v over 99.0.0 is refused, the install stays (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "refusing to replace tando 99.0.0 with the older" "$E/down.out" && [ "$(cat "$P1/lib/tando/VERSION")" = 99.0.0 ]'
+/bin/bash install.sh --prefix "$P1" --from "$E/dist/tando-$v.tar.gz" --sha256 "$RSUM" --allow-downgrade > "$E/down2.out" 2>&1; rc=$?
+check "I8b --allow-downgrade installs it (rc=$rc)" eval '[ $rc = 0 ] && [ "$(cat "$P1/lib/tando/VERSION")" = "$v" ]'
+mkdir -p "$E/ren"; cp "$E/dist/tando-$v.tar.gz" "$E/ren/tando-9.9.9.tar.gz"
+/bin/bash install.sh --prefix "$E/p-ren" --from "file://$E/ren/tando-9.9.9.tar.gz" --sha256 "$RSUM" > "$E/ren.out" 2>&1; rc=$?
+check "I8c a downloaded tando-9.9.9.tar.gz that holds $v is refused (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "holds tando $v, not 9.9.9" "$E/ren.out" && [ ! -e "$E/p-ren/lib/tando" ]'
+
 # signatures (a throwaway key stands in for the release key): a signed archive installs, a changed
 # one is refused before anything is unpacked; install.sh carries the keys of lib/release-keys
 ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null

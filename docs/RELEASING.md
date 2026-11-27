@@ -119,7 +119,9 @@ curl -fsSL .../install.sh | TANDO_VERSION=0.2.3 bash -s -- --prefix DIR         
   nothing installed. A download without a `.sig` is refused unless `--sha256 HEX` is given (that is
   how 0.2.2 and older, which are unsigned, still install): a checksum from the same page as the
   archive proves nothing the attacker could not change too. The archive's VERSION must be the
-  version asked for, so an older signed archive renamed is refused.
+  version asked for, or the one in a downloaded `tando-X.Y.Z.tar.gz`'s name, so an older signed
+  archive renamed is refused. An older X.Y.Z than the one installed is refused too (an old signed
+  release served as the latest); `--allow-downgrade` installs it.
 - A local archive (`--from PATH`) is checked against `<archive>.sig` next to it; without one it needs
   `--sha256 HEX` (your own `scripts/release.sh` build: the hex in its `.sha256`). A `.sha256` file
   next to an archive is never read: whoever swapped the archive could swap it too.
