@@ -80,11 +80,12 @@ type agentFake struct {
 	extErr  bool
 	deny    [][3]string // schema, name, kind
 	denyErr bool
-	plan    string   // the EXPLAIN answer (default: a Result)
-	funcs   []string // the app's own functions
-	strict  string   // tando.memory_strict as the server records it
-	tamper  bool     // a role or database setting names tando.*
-	block   bool     // the user's statement runs until cancelled
+	plan    string    // the EXPLAIN answer (default: a Result)
+	funcs   []string  // the app's own functions
+	strict  string    // tando.memory_strict as the server records it
+	code    [2]string // an app operator, cast or domain check running an app function (kind, name)
+	tamper  bool      // a role or database setting names tando.*
+	block   bool      // the user's statement runs until cancelled
 }
 
 func (a *agentFake) db() *fakeDB {
@@ -98,6 +99,12 @@ func (a *agentFake) db() *fakeDB {
 				n = "1"
 			}
 			return step{cols: []string{"strict", "n"}, rows: [][]*string{{sp(a.strict), n2p(n)}}}
+		case sql == codeSQL:
+			st := step{cols: []string{"k", "nm"}, res: pgwire.Result{Tag: "SELECT"}}
+			if a.code[0] != "" {
+				st.rows = [][]*string{{sp(a.code[0]), sp(a.code[1])}}
+			}
+			return st
 		case sql == funcSQL:
 			st := step{cols: []string{"proname"}, res: pgwire.Result{Tag: "SELECT"}}
 			for _, fn := range a.funcs {
@@ -191,7 +198,7 @@ func TestAgentSequence(t *testing.T) {
 	if code != 200 || r.Error != nil {
 		t.Fatalf("%d %s", code, body)
 	}
-	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + pinSQL, "exec " + extSQL, "exec " + denySQL, "exec " + funcSQL, "exec " + unpinSQL,
+	want := []string{"simple BEGIN READ ONLY; SELECT 1", "exec " + pinSQL, "exec " + extSQL, "exec " + denySQL, "exec " + codeSQL, "exec " + funcSQL, "exec " + unpinSQL,
 		"exec SELECT 1", "simple ROLLBACK", "simple DISCARD ALL"}
 	if got := f.Calls(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -340,7 +347,7 @@ func TestAgentCapsAndCodes(t *testing.T) {
 		}
 	}
 	for _, c := range f.Calls() {
-		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL && c != "exec "+pinSQL && c != "exec "+unpinSQL && c != "exec "+funcSQL {
+		if strings.HasPrefix(c, "exec ") && c != "exec "+extSQL && c != "exec "+pinSQL && c != "exec "+unpinSQL && c != "exec "+funcSQL && c != "exec "+codeSQL {
 			t.Errorf("a refused statement reached the server: %s", c)
 		}
 	}
@@ -480,10 +487,10 @@ func TestGuardSQLQualified(t *testing.T) {
 	call := regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.]*)\s*\(`)
 	cast := regexp.MustCompile(`::\s*([A-Za-z_][A-Za-z0-9_.]*)`)
 	bareOp := regexp.MustCompile(`(^|[^(.])(=|<>|\|\||!~|~)\s`)
-	for name, q := range map[string]string{"pin": pinSQL, "unpin": unpinSQL, "ext": extSQL, "deny": denySQL} {
+	for name, q := range map[string]string{"pin": pinSQL, "unpin": unpinSQL, "ext": extSQL, "deny": denySQL, "func": funcSQL, "code": codeSQL, "mem": memSQL, "term": termSQL} {
 		for _, m := range call.FindAllStringSubmatch(q, -1) {
 			switch f := strings.ToLower(m[1]); {
-			case strings.HasPrefix(f, "pg_catalog."), f == "any", f == "lateral", f == "d", f == "operator", f == "as":
+			case strings.HasPrefix(f, "pg_catalog."), f == "any", f == "lateral", f == "d", f == "operator", f == "as", f == "exists", f == "not":
 			default:
 				t.Errorf("%s: unqualified call %s(", name, m[1])
 			}
@@ -508,7 +515,7 @@ func TestAgentAppFunctions(t *testing.T) {
 	for _, c := range []struct{ sql, plan string }{
 		{"SELECT * FROM recent_tokens()", ""},
 		{`SELECT * FROM public."Recent_Tokens"()`, ""},
-		{"SELECT i.recent_tokens FROM items i", ""},
+		{"SELECT i.recent_tokens FROM items i", plan(`{"Node Type": "Seq Scan", "Relation Name": "items", "Schema": "public", "Alias": "i", "Output": ["recent_tokens(i.*)"]}`)},
 		{"SELECT 1 LIMIT naps()::int", ""},
 		{"SELECT * FROM v_with_fn", plan(`{"Node Type": "Seq Scan", "Relation Name": "items", "Schema": "public", "Alias": "items", "Output": ["naps()"]}`)},
 		{"SELECT * FROM v_srf", plan(`{"Node Type": "Function Scan", "Function Name": "recent_tokens", "Schema": "public", "Alias": "r", "Output": ["r.r"]}`)},
@@ -722,3 +729,36 @@ func TestAgentOneBackendPerApp(t *testing.T) {
 }
 
 func n2p(s string) *string { return &s }
+
+// Re-review RS4: while the app defines an operator, a cast or a domain check that runs one of its
+// own functions (no name shows), every agent query is refused; RN5: a column named like an app
+// function is fine, a call of it is not
+func TestAgentAppCode(t *testing.T) {
+	for _, k := range [][2]string{{"operator", "###"}, {"cast", "text to app_type"}, {"domain", "app_domain"}} {
+		f := (&agentFake{exts: []string{"plpgsql"}, code: k}).db()
+		s := newAgent(t, f, &Policy{}, 30*time.Second)
+		code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT 1 ### 2"})
+		if code != 403 || r.Error == nil || r.Error.Code != "scope" || !strings.Contains(body, k[0]) || len(f.explains) != 0 {
+			t.Errorf("%v: %d %s", k, code, body)
+		}
+	}
+	f := (&agentFake{exts: []string{"plpgsql"}, funcs: []string{"status"}}).db()
+	s := newAgent(t, f, &Policy{}, 30*time.Second)
+	if code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT status, count(*) FROM orders GROUP BY status"}); code != 200 || r.Error != nil {
+		t.Errorf("a column named like an app function: %d %s", code, body)
+	}
+	if code, r, body := agentQuery(t, s, map[string]any{"sql": "SELECT status(o) FROM orders o"}); code != 200 || r.Error == nil || r.Error.Code != "scope" {
+		t.Errorf("a call of it: %d %s", code, body)
+	}
+}
+
+// Re-review RN3: the app-function condition counts an extension's member as allowed only when a
+// superuser owns it (ALTER EXTENSION ... ADD FUNCTION by the app does not make it so)
+func TestAppFuncsCondition(t *testing.T) {
+	if !strings.Contains(appFuncs, "rolsuper") || !strings.Contains(appFuncs, "'e'") {
+		t.Fatal(appFuncs)
+	}
+	if !strings.Contains(funcSQL, appFuncs) || !strings.Contains(codeSQL, appFuncs) {
+		t.Fatal("funcSQL and codeSQL must share appFuncs")
+	}
+}

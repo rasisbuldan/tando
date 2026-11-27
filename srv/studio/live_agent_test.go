@@ -129,6 +129,28 @@ func TestLiveAgent(t *testing.T) {
 			t.Errorf("app function %q: %s", q, body)
 		}
 	}
+	// re-review RN3: an app function made an extension's member is still the app's
+	sql(`CREATE EXTENSION IF NOT EXISTS hstore; ALTER EXTENSION hstore ADD FUNCTION nap_pl(float8)`)
+	if _, got, body := run(s, "SELECT nap_pl(0.01)"); got != "scope" {
+		t.Errorf("a member by ALTER EXTENSION: %s", body)
+	}
+	sql(`ALTER EXTENSION hstore DROP FUNCTION nap_pl(float8); DROP EXTENSION hstore`)
+	// re-review RS4: an operator, a cast or a domain check running an app function refuses every query
+	for _, c := range [][2]string{
+		{`CREATE FUNCTION app_add(int, int) RETURNS int LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.01); RETURN $1 + $2; END';
+		  CREATE OPERATOR ### (LEFTARG = int, RIGHTARG = int, FUNCTION = app_add)`, `DROP OPERATOR ### (int, int); DROP FUNCTION app_add(int, int)`},
+		{`CREATE DOMAIN app_dom AS text; CREATE FUNCTION app_cast(text) RETURNS app_dom LANGUAGE sql AS 'SELECT $1::app_dom';
+		  CREATE TYPE app_t AS (v text); CREATE FUNCTION app_tcast(text) RETURNS app_t LANGUAGE sql AS 'SELECT ROW($1)::app_t';
+		  CREATE CAST (text AS app_t) WITH FUNCTION app_tcast(text)`, `DROP CAST (text AS app_t); DROP FUNCTION app_tcast(text); DROP TYPE app_t; DROP FUNCTION app_cast(text); DROP DOMAIN app_dom`},
+		{`CREATE FUNCTION app_ok(text) RETURNS bool LANGUAGE sql AS 'SELECT true'; CREATE DOMAIN app_d2 AS text CHECK (app_ok(VALUE))`,
+			`DROP DOMAIN app_d2; DROP FUNCTION app_ok(text)`},
+	} {
+		sql(c[0])
+		if _, got, body := run(s, "SELECT 1"); got != "scope" {
+			t.Errorf("app code %.40q: %s", c[0], body)
+		}
+		sql(c[1])
+	}
 	// a timeout
 	if _, got, body := run(s, "SELECT count(*) FROM generate_series(1, 1e9)"); got != "statement_timeout" {
 		t.Errorf("timeout: %s", body)

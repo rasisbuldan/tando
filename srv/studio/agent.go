@@ -26,9 +26,11 @@ package studio
 //  4. in the plan: Foreign Scan, Custom Scan, LockRows and ModifyTable nodes, and the names of
 //     sqlsplit.AgentName / AgentCall (pg_sleep*, pg_advisory*, SQL-text functions, value
 //     amplifiers) in every expression; in the text: the same names, and only a SELECT / WITH /
-//     VALUES / TABLE or an EXPLAIN of one, no INTO. Not covered: operators, casts and types the
-//     app defined (a plan shows an operator by its symbol), and a value built by aggregation
-//     (string_agg over a large series): the host's strict overcommit is the control for memory.
+//     VALUES / TABLE or an EXPLAIN of one, no INTO. While the app defines an operator, a cast or a
+//     domain check that runs one of its functions (codeSQL), every agent query is refused. Not
+//     covered: a value built by aggregation (string_agg over a large series) or a series whose
+//     bound is not a literal (a cross join of two, a subquery's): the 10 s clock and the memory
+//     gate are the control (re-review RN7).
 //
 // Tighter caps: one statement of at most 16 KB, 50 rows by default and 200 at most, 16,000
 // bytes a cell (4,000 characters), 1 MB a response, 20 notices, 10 queries a minute, no table
@@ -124,6 +126,16 @@ type agentRefusal struct {
 
 func (e *agentRefusal) Error() string { return e.msg }
 
+// appFuncs: the condition on pg_proc p (and its pg_namespace n) for a function of the app's own:
+// outside the system schemas, and not an extension's member owned by a superuser (an allowed
+// extension's functions are a superuser's, even when the app's role created the extension; re-
+// review RN3: one the app made a member with ALTER EXTENSION ... ADD FUNCTION, or detached from
+// its extension, is the app's)
+const appFuncs = `n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'pg_catalog' AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'information_schema'
+  AND NOT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+      AND d.objid OPERATOR(pg_catalog.=) p.oid AND d.deptype OPERATOR(pg_catalog.=) 'e'::pg_catalog.char)
+    AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid OPERATOR(pg_catalog.=) p.proowner AND r.rolsuper))`
+
 const (
 	// The guard queries name every function, operator and type with its schema (and run with
 	// search_path pinned to pg_catalog, pinSQL): an app's public.lower(name) or a type called text
@@ -152,15 +164,31 @@ SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_cat
 FROM d JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.oid
   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
 ORDER BY 1, 2 LIMIT 10001`
-	// funcSQL: the app's own functions, procedures and aggregates (every schema but the system
-	// ones; not an extension's member: an allowed extension's functions are allowed with it, and
-	// one an app detached from its extension is the app's again), by lowercased name
+	// funcSQL: the app's own functions, procedures and aggregates (appFuncs), by lowercased name
 	funcSQL = `SELECT DISTINCT pg_catalog.lower(p.proname::pg_catalog.text) FROM pg_catalog.pg_proc p
   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
-WHERE n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'pg_catalog' AND n.nspname::pg_catalog.text OPERATOR(pg_catalog.<>) 'information_schema'
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
-    AND d.objid OPERATOR(pg_catalog.=) p.oid AND d.deptype OPERATOR(pg_catalog.=) 'e'::pg_catalog.char)
+WHERE ` + appFuncs + `
 ORDER BY 1 LIMIT 20001`
+	// codeSQL: the first operator, cast or domain check of the app's that runs one of its own
+	// functions without that function's name in a statement (re-review RS4): SELECT 1 ### 2, a
+	// cast WITH FUNCTION, a domain whose CHECK calls one
+	codeSQL = `WITH f AS (SELECT p.oid FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+  WHERE ` + appFuncs + `),
+fa AS (SELECT pg_catalog.array_agg(f.oid) AS a FROM f)
+SELECT x.k, x.nm FROM fa, LATERAL (
+  SELECT 'operator'::pg_catalog.text AS k, o.oprname::pg_catalog.text AS nm FROM pg_catalog.pg_operator o
+  WHERE o.oprcode::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (fa.a) OR o.oprrest::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (fa.a)
+    OR o.oprjoin::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (fa.a)
+  UNION ALL
+  SELECT 'cast'::pg_catalog.text, pg_catalog.textcat(pg_catalog.textcat(pg_catalog.format_type(c.castsource, NULL), ' to '), pg_catalog.format_type(c.casttarget, NULL))
+  FROM pg_catalog.pg_cast c WHERE c.castfunc OPERATOR(pg_catalog.=) ANY (fa.a)
+  UNION ALL
+  SELECT 'domain'::pg_catalog.text, t.typname::pg_catalog.text FROM pg_catalog.pg_constraint con
+    JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) con.contypid
+    JOIN pg_catalog.pg_depend d ON d.objid OPERATOR(pg_catalog.=) con.oid
+  WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass
+    AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.refobjid OPERATOR(pg_catalog.=) ANY (fa.a)
+) x LIMIT 1`
 )
 
 // extState: the database's extensions, and the first one agent mode does not allow ("" none)
@@ -428,6 +456,10 @@ func (x *txn) agentPrelude() error {
 		return &agentRefusal{code: "extension_not_allowed", ext: bad, msg: "the database has the extension " + bad +
 			", which agents may not use while it is installed: a person checks who installed it and what it can do, then adds it to db_extensions in mcp.conf"}
 	}
+	var ar *agentRefusal
+	if errors.As(derr, &ar) {
+		return derr
+	}
 	if derr != nil {
 		return &agentRefusal{code: "scope", msg: "the studio could not read db_deny or the app's functions, so an agent's query is not run (" + cut(derr.Error(), 200) + ")"}
 	}
@@ -449,6 +481,14 @@ func (x *txn) agentPrelude() error {
 // is invisible to both halves. A function the planner inlines would show its body in the plan,
 // but the text check cannot tell which: all are refused.
 func (x *txn) appFunctions() error {
+	code, err := x.query(2, codeSQL)
+	if err != nil {
+		return err
+	}
+	if len(code) > 0 { // (fail closed: their functions run where no name shows)
+		return &agentRefusal{code: "scope", msg: "the app defines a " + str(code[0][0]) + " (" + cut(str(code[0][1]), 80) +
+			") that runs one of its own functions where no function's name shows: agents' queries are refused while it exists"}
+	}
 	rows, err := x.query(1, funcSQL)
 	if err != nil {
 		return err
@@ -466,14 +506,15 @@ func (x *txn) appFunctions() error {
 	return nil
 }
 
-// appFunc: the first of the app's functions stmt names (any identifier of that name: a call,
-// or attribute notation t.f, which calls f(t)) and its byte offset; "" when none
+// appFunc: the first call of one of the app's functions in stmt (name followed by '(') and its
+// byte offset; "" when none. A column of the same name is fine (re-review RN5). Attribute
+// notation (t.f, which calls f(t)) is seen in the plan, which prints it as the call f(t.*).
 func appFunc(funcs map[string]bool, stmt string) (string, int) {
 	if len(funcs) == 0 {
 		return "", 0
 	}
 	name, at := "", 0
-	sqlsplit.NameAt(stmt, func(w string, i int) bool {
+	sqlsplit.CallAt(stmt, func(w string, i int) bool {
 		if funcs[w] {
 			name, at = w, i
 			return false

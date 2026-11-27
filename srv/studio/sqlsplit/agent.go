@@ -325,6 +325,17 @@ func NameAt(stmt string, fn func(word string, at int) bool) {
 	idents(stmt, func(w string, i int) bool { return fn(Ident63(strings.ToLower(w)), i) })
 }
 
+// CallAt calls fn with each identifier of stmt that is called (followed by '('), lowercased and
+// cut to 63 bytes as NameAt, and its byte offset, until fn returns false.
+func CallAt(stmt string, fn func(word string, at int) bool) {
+	idents(stmt, func(w string, i int) bool {
+		if !isCall(stmt, i) {
+			return true
+		}
+		return fn(Ident63(strings.ToLower(w)), i)
+	})
+}
+
 // Ident63: a name as PostgreSQL keeps it, at most 63 bytes, cut on a character boundary
 func Ident63(w string) string {
 	if len(w) <= 63 {

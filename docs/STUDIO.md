@@ -96,8 +96,10 @@ everything above, in the same read-only transaction and before anything else of 
   `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension` refuses);
 - `db_deny` is expanded on every request to partitions, inheritance children and the views and
   materialised views built on them; a plan or statement naming one is refused (`scope`);
-- a call of any function the app defined (outside the system schemas and the allowed
-  extensions, any language) is refused: what runs inside it cannot be checked;
+- a call of any function the app defined (outside the system schemas, unless a superuser owns it
+  as an extension's member; any language) is refused: what runs inside it cannot be checked. A
+  column of the same name is fine. While the app defines an operator, a cast or a domain check
+  that runs one of its functions (no name shows in a statement), every agent query is refused;
 - a plan with Foreign Scan, Custom Scan, LockRows or ModifyTable, and `pg_sleep*`,
   `pg_advisory*`, `repeat`, `lpad`, `rpad`, `array_fill`, `generate_series` with literal bounds
   over 1,000,000 rows, `version()` and the server's address are refused; an EXPLAIN only of a
@@ -110,8 +112,7 @@ requests a minute per admin and app (at the front, across sessions), no table br
 app only. `GET /api/policy` lists the extensions (allowed or not), whether the host is hardened,
 and the expanded `db_deny`.
 
-Not covered: operators, casts and types the app defined (a plan shows an operator by its
-symbol); memory built by aggregation (`string_agg` over a large series: strict overcommit is the
+Not covered: memory built by aggregation (`string_agg` over a large series: strict overcommit is the
 control); tables copied from a denied one; a denied table's column names (a cast to its row
 type, an error's hint); a partition attached between the expansion and the statement, or one
 pruned in the check's plan but not in the run's when the key depends on `statement_timestamp()`;
