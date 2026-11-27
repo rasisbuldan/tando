@@ -1135,7 +1135,7 @@ plural() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "
 
 # ---- provenance: which code a release is made from; deploy --ref ---------------------------------
 
-REF_D="" REF_ORIG="" REF_SHA="" REF_BRANCH=""
+REF_D="" REF_ORIG="" REF_SHA="" REF_BRANCH="" BUILD_LOG_OURS=""
 PROV="" PROV_N=0
 
 # prov_detect: PROV = "<40 hex sha>:<changed files>:<branch>" when the app directory is in a git

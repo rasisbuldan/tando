@@ -28,7 +28,7 @@ ui_init
 . "$TANDO_HOME/lib/args.sh"
 
 # the flags every command shares (lib/args.sh has already refused the ones a command does not take)
-WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN="" PROGRESS_FD=""
+WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN="" PROGRESS_FD="" PG_GIVEN=""
 parse() {
   while [ $# -gt 0 ]; do
     case $1 in

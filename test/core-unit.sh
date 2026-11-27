@@ -730,6 +730,9 @@ rcl() { # ours(1|"") -> what the project's .tando/build.log holds afterwards (no
     _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig" "$1") > /dev/null 2>&1
   cat "$T/pg/rc/orig/.tando/build.log" 2> /dev/null || echo -
 }
+check "U19g5 PG_GIVEN or BUILD_LOG_OURS from the environment changes nothing (no stream, no copy)" eval '
+  (cd "$T" && PG_GIVEN=1 TANDO_CONFIG_DIR=$T/pg/cfg "$ROOT/bin/tando" recipes > /dev/null 2>&1) &&
+  [ "$(BUILD_LOG_OURS=1 "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; echo \"[\$BUILD_LOG_OURS]\"")" = "[]" ]'
 check "U19n2 a .tando/build.log committed at the ref is not copied back as this build's log" eq "$(rcl "")" -
 check "U19n3 ... the one this run wrote is" eq "$(rcl 1)" committed
 # dir_lock and refused=busy: a --ref deploy locks the folder it was started in; the lock is held
