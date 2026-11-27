@@ -6266,7 +6266,9 @@ backup_take() { # kind -> prints the backup id (and sets BK_ID); the caller hold
   { printf 'kind=%s\ncreated=%s\nseq=%s\n' "$kind" "$(now)" "$(bk_seq)" && { [[ -z ${BK_WARN:-} ]] || printf 'warning=%s\n' "$BK_WARN"; } &&
       { [[ -z ${BK_RELEASE:-} ]] || printf 'release=%s\n' "$BK_RELEASE"; }; } > "$tmp/meta" &&
     sync -f "$tmp/meta" && mv "$tmp" "$dir" || { rm -rf "$tmp"; echo "could not write the backup (disk full?)" >&2; return 1; }
-  st last_backup "$(now)"
+  # (an interval backup does not count: last_backup is the daily's, so the "no backup for 50 h" alert
+  # and doctor still see a broken daily run)
+  [[ $kind == interval ]] || st last_backup "$(now)"
   backup_prune "$id"
   offsite_kick "$id"
   BK_ID=$id
