@@ -1261,10 +1261,10 @@ func runBackups(c *Call) *Out {
 
 type previewItem struct {
 	UntrustedApp Untrusted `json:"untrusted_app,omitempty" cut:"40"` // (made from a branch name: class 3, review S11)
-	State   Enum    `json:"state,omitempty"`
-	Release Release `json:"release,omitempty"`
-	Link    Link    `json:"link,omitempty"`
-	Expires Stamp   `json:"expires,omitempty"`
+	State        Enum      `json:"state,omitempty"`
+	Release      Release   `json:"release,omitempty"`
+	Link         Link      `json:"link,omitempty"`
+	Expires      Stamp     `json:"expires,omitempty"`
 }
 
 type previewsData struct {

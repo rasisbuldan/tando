@@ -59,7 +59,7 @@ type Server struct {
 	outMu   sync.Mutex
 	mu      sync.Mutex
 	client  string
-	inited  bool // initialize was answered
+	inited  bool                          // initialize was answered
 	calls   map[string]context.CancelFunc // in-flight requests by id
 	seen    map[string]map[string]bool    // host -> apps a snapshot listed (ambiguous_target)
 	down    map[string]downState          // host -> backoff after an ssh failure
