@@ -556,7 +556,7 @@ dir_lock() {
     p=$(cat "$l/pid" 2> /dev/null)
     if is_num "$p"; then
       [ "$p" = $$ ] && break
-      if kill -0 "$p" 2> /dev/null && ps -p "$p" -o command= 2> /dev/null | grep -q tando; then
+      if kill -0 "$p" 2> /dev/null && ps -p "$p" -o command= 2> /dev/null | grepq tando; then
         PG_REFUSE=busy
         die "another tando deploy is running in this directory (pid $p); wait for it, or run this one from another checkout"
       fi

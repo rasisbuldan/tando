@@ -5,7 +5,7 @@
 #       the build writes forged lines to every descriptor from 3 to 30: none reaches the stream
 #   G2  the same upload again: already_live
 #   G3  a failed build: build, build_failed
-#   G4  another client's upload lease: refused=busy, nothing deployed
+#   G4  another client's upload lease, and another deploy from the folder: refused=busy, nothing deployed
 #   G5  rollback: running, the release rolled back to, done, ok; restart: running, done, ok
 #   G6  the reader goes away after its first line (tando mcp exited): the deploy still goes live
 #   G7  the usual output has no stream line
@@ -87,6 +87,14 @@ check "G4a deploy while another client uploads (rc=$rc): refused=busy" \
   eval '[ $rc != 0 ] && [ -n "$tok" ] && seq_is g4 "phase=prepare phase=build phase=stage phase=upload refused=busy result=refused"'
 check "G4b nothing was deployed" eval '[ "$(newest)" = "$R2" ] && [ "$(get /index.html)" = v2 ]'
 [ -z "$tok" ] || srv "sudo /opt/tando/bin/tando-agent end pgdemo $tok" > /dev/null
+
+# another deploy from this folder (a running tando holds its lock): a --ref deploy is refused too
+bash -c 'sleep 30; :' tando-holder & hp=$!
+mkdir -p "$A/.tando/deploy.lock"; echo "$hp" > "$A/.tando/deploy.lock/pid"
+run g4c deploy --ref main; rc=$?
+kill $hp 2> /dev/null; wait $hp 2> /dev/null
+check "G4c deploy --ref while another deploy runs from the folder (rc=$rc): refused=busy" \
+  eval '[ $rc != 0 ] && seq_is g4c "phase=prepare refused=busy result=refused"'
 
 # ---- G5 rollback and restart
 run g5 rollback; rc=$?

@@ -697,6 +697,7 @@ check "U19r pg_end: nothing after a result" eq "$(pge deploy 'pg_result live' 1)
 pwy() {
   local m=$1; shift
   printf '%s\n' "$@" > "$T/pg/e"
+  # lint: allow RL03 the checkout's own lib/
   # shellcheck disable=SC2016
   "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; PG_ON=1 APP=shop PG_REFUSE=-; pg_why "$2" "$3"; echo "$PG_REFUSE"' _ "$ROOT" "$m" "$T/pg/e"
 }
