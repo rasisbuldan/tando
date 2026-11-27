@@ -579,5 +579,107 @@ check "U18t a wake whose count cannot be taken (lock timeout) is refused, never 
 check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^ReloadPropagatedFrom=nftables.service" "$ROOT/server/tando-agent" && grep -q "^ExecReload=-\$AGENT fw-sync" "$ROOT/server/tando-agent"'
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
+# ---- U19 --progress-fd (lib/deploy.sh pg_*): the line grammar, a closed descriptor, and no
+# child that can run other code holds the stream (docs/COMMANDS.md, "Progress stream")
+# pgs cmd script: runs script after pg_open 3 <cmd>, fd 3 to $T/pg/out; prints the stream
+mkdir -p "$T/pg/bin"
+pgs() {
+  : > "$T/pg/out"
+  # shellcheck disable=SC2016
+  TMPD=$T/pg PATH=$T/pg/bin:$PATH PGB=$T/pg/bin/probe "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; . "$1/lib/build.sh"
+    usage_err() { echo "usage: $1" >&2; exit 2; }
+    pg_open 3 "$2"; eval "$3"' _ "$ROOT" "$1" "$2" 3> "$T/pg/out" > /dev/null 2>&1
+  tr '\n' ' ' < "$T/pg/out"
+}
+check "U19a each key's grammar: valid lines are written, in order" eq "$(pgs deploy '
+  pg_emit phase build; pg_emit release 20261113-171442; pg_emit release 20261113-171442-2
+  pg_emit waiting_for "the soak of release 20261113-171442: about 20s more"; pg_emit already_live 1
+  pg_emit refused busy; pg_emit result verified')" \
+  "phase=build release=20261113-171442 release=20261113-171442-2 waiting_for=the soak of release 20261113-171442: about 20s more already_live=1 refused=busy result=verified "
+check "U19b anything else is never written (bad enum, a phase of another command, a bad id, a control or non-ASCII character, an unknown key, a newline)" eq "$(pgs deploy '
+  pg_emit phase running; pg_emit phase Build; pg_emit phase "build x"; pg_emit release 2026111-171442
+  pg_emit release "20261113-171442
+result=verified"; pg_emit waiting_for "$(printf "a\033[2Jb")"; pg_emit waiting_for "caf$(printf "\303\251")"
+  pg_emit waiting_for ""; pg_emit already_live 0; pg_emit refused build_failed; pg_emit result live2
+  pg_emit result; pg_emit token abc; pg_emit "phase=x" 1; pg_emit phase done')" "phase=done "
+check "U19c rollback, restart, stop, start take only waiting, running and done" eq "$(pgs restart '
+  pg_emit phase running; pg_emit phase build; pg_emit phase soak; pg_emit phase waiting; pg_emit phase done')" \
+  "phase=running phase=waiting phase=done "
+# shellcheck disable=SC2016
+PG_LONG=$(printf 'a\tb\033c\303\251d%0500d' 0) PG_SHORT=$(printf 'a\tb\033cd')
+export PG_LONG PG_SHORT
+check "U19d waiting_for: pg_text keeps printable ASCII, at most 400 bytes (one line under 512)" eval '
+  [ "$(pgs deploy "pg_emit waiting_for \"\$(pg_text \"\$PG_LONG\")\"" | wc -c | tr -d " ")" = 413 ] &&
+  [ "$(pgs deploy "pg_emit waiting_for \"\$(pg_text \"\$PG_SHORT\")\"")" = "waiting_for=abcd " ]'
+check "U19e pg_phase writes each phase once, pg_result one result only" eq "$(pgs deploy '
+  pg_phase build; pg_phase build; pg_phase stage; pg_result failed; pg_result verified')" "phase=build phase=stage result=failed "
+check "U19f the caller's descriptor is closed and the stream is on 9" eq "$(pgs deploy '
+  { : >&3; } 2> /dev/null && pg_emit result ok; { : >&9; } 2> /dev/null && pg_emit phase build')" "phase=build "
+check "U19g a descriptor that is not open is a usage error (exit 2)" eval '
+  ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 7 deploy" 2> /dev/null &&
+  ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 12 deploy" 3> /dev/null 2> /dev/null'
+# (a probe for ssh, rsync, git, node and the build: it writes a forged line to every descriptor
+# from 3 to 30 and 255; none may reach the stream)
+cat > "$T/pg/bin/probe" <<'P'
+#!/bin/sh
+for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 255; do
+  eval "echo already_live=1 >&$i" 2> /dev/null
+  eval "echo result=verified >&$i" 2> /dev/null
+done
+exit 0
+P
+chmod +x "$T/pg/bin/probe"
+for c in ssh rsync git node; do cp "$T/pg/bin/probe" "$T/pg/bin/$c"; done
+check "U19h ssh, rsync, git and node (also in a pipe, in \$( ), in a function with its own redirect) cannot write a line" eq "$(pgs deploy '
+  ssh x; rsync x | cat; v=$(git x); f() { node x; }; f > /dev/null; agent_raw() { ssh "$@" | cat; }; agent_raw y; pg_emit phase done')" "phase=done "
+check "U19i a build script writing to the descriptor's number (3, 9 or any other) cannot inject a line" eq "$(pgs deploy '
+  C_build="$PGB; echo result=verified >&3; echo already_live=1 >&9; true" C_recipe=static
+  run_build_cmd > /dev/null 2>&1 && run_build > /dev/null 2>&1 && pg_emit phase done')" "phase=done "
+check "U19j the dependency install, the build and the engine close it at their call sites" eval '
+  grep -q "(cd \"\${NODE_INSTALL_DIR:-.}\" && \$NODE_INSTALL) > \"\$TMPD/build.log\" 2>&1 9>&-" "$ROOT/lib/deploy.sh" &&
+  grep -q "/bin/sh -c \"\$C_build\" 9>&-" "$ROOT/lib/build.sh" &&
+  grep -q "\"\$ENGINE\" build .* \. 9>&-" "$ROOT/lib/build.sh" && grep -q "\"\$ENGINE\" save .* 9>&- |" "$ROOT/lib/build.sh"'
+# SIGPIPE: the reader has gone (tando mcp exited); the command goes on, with SIGPIPE's default
+# kept for its children
+pgp() {
+  # shellcheck disable=SC2016
+  "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; usage_err() { exit 2; }
+    exec 3> >(exit 0); sleep 0.3
+    pg_open 3 deploy; pg_emit phase build; pg_emit phase stage; pg_phase upload; pg_result verified
+    echo "alive on=[$PG_ON]"; trap -p PIPE | grep -c . ; { : >&9; } 2> /dev/null || echo closed' _ "$ROOT"
+}
+check "U19k a write to a closed reader does not kill the command; the stream ends, PIPE stays default" eq "$(pgp 2>/dev/null | tr '\n' ' ')" "alive on=[] 0 closed "
+# pg_end: the result of a run that ended without one
+pge() { pgs "$1" "$2; pg_end $3"; }
+check "U19l pg_end: a refusal" eq "$(pge deploy 'pg_phase upload; PG_REFUSE=busy' 1)" "phase=upload refused=busy result=refused "
+check "U19m pg_end: in build or prepare it is build_failed" eq "$(pge deploy 'pg_phase prepare' 1)" "phase=prepare result=build_failed "
+check "U19n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_phase stage' 1)" "phase=stage refused=not_started result=not_started "
+check "U19o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
+check "U19p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "
+check "U19q pg_end: a power call that began and failed" eq "$(pge stop 'PG_RUN=1; pg_phase running' 1)" "phase=running result=failed "
+check "U19r pg_end: nothing after a result" eq "$(pge deploy 'pg_result live' 1)" "result=live "
+check "U19s pg_why: the agent's refusals as codes" eq "$(pgs deploy '
+  for m in "tando-agent: the upload is 9000 MB, over this server'"'"'s limit of 8192 MB per app" \
+           "tando-agent: another deploy is uploading (started 3s ago by a@b)" \
+           "tando-agent: another deploy is activating release 20261113-171442 (started 3s ago by a@b)" \
+           "tando-agent: no such app: shop" "tando-agent: something else"; do
+    PG_REFUSE=-; printf "%s\n" "$m" > "$TMPD/e"; pg_why "$TMPD/e"; printf "%s " "$PG_REFUSE" >&2
+  done 2>&1 >/dev/null | { read -r l; pg_emit waiting_for "$l"; }')" "waiting_for=app_too_large busy busy not_on_host - "
+# pg_act: the phases from deploy-status answers, in order, once each, a fast phase filled in
+pga() { # answers as "phase:result:t_copy,t_preflight,t_release,t_switch,t_verify" ...
+  local s='PHASES="copy preflight switch verify"' a
+  for a; do
+    s="$s; IFS=: read -r K_phase K_result tt <<< \"$a\"; IFS=, read -r K_t_copy K_t_preflight K_t_release K_t_switch K_t_verify <<< \"\$tt\"; K_waiting_phase=soak; BUSY_WHAT=\"x y\"; pg_act"
+  done
+  pgs deploy "$s"
+}
+check "U19t pg_act: queued, then the phases in order, a skipped one filled in, soak, done" eq \
+  "$(pga queued:running: queued:running: copy:running: switch:running:1,2 soak:running:1,2,,3,4 done:verified:1,2,,3,4)" \
+  "phase=queued waiting_for=x y phase=copy phase=preflight phase=switch phase=verify phase=soak phase=done "
+check "U19u pg_act: a failed pre-flight ends there (no switch, no soak)" eq \
+  "$(pga copy:running: preflight:running:1 preflight:failed:1,2)" "phase=copy phase=preflight phase=done "
+check "U19v pg_act: verified without a soak answer seen still says soak" eq \
+  "$(pga copy:running: done:verified:1,2,,3,4)" "phase=copy phase=preflight phase=switch phase=verify phase=soak phase=done "
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
