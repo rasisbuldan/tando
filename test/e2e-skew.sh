@@ -292,5 +292,14 @@ out2=$(cd "$SV" && cp "$E/bad.conf" tando.conf && "$R" deploy 2>&1; cp "$E/good.
 check "K26 skew_window = 2x and 91d are refused with what it takes" \
   eval 'echo "$out" | grep -q "skew_window is a time like 24h" && echo "$out2" | grep -q "skew_window is at most 90d"'
 
+# a deploy whose switch fails before the link moved (disk full: fault point link.mv) has linked its
+# changed same-name files into the shared directory already: the live release's own are put back
+live=$(body sv / | sed -n 's/.*<h1>sv \([0-9]*\)<.*/\1/p')
+"$SSH" 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/fault > /dev/null'
+sv_release 9; deploy sv "$SV" svfail; rc=$?
+"$SSH" 'sudo rm -rf /run/tando-test /etc/tando-test-server'
+check "K31 a deploy that fails to switch (rc=$rc) leaves the live release v$live's same-name file in the shared assets, not the failed release's" \
+  eval '[ $rc != 0 ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
+
 for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done

@@ -5304,6 +5304,11 @@ cmd_run_activation() {
     S[status_$id]=bad
     # the live release's settings: never this release's (applied at the switch: put back)
     conf_copy LC C
+    # (a failed switch_to linked this release's changed files into the shared assets before the link
+    # moved: the live release's own files are put back, as revert does)
+    if [[ ${ASSETS_DONE:-} == "$id" && -n $prev && $prev != "$id" ]]; then
+      ASSETS_DONE=""; assets_link "$prev" || rm -f "$D/assetlog/$prev.spec"
+    fi
     { fp fail.start_back && start_back "$prev" && { ((!CONF_PUT)) || conf_put; }; } ||
       echo "tando-agent: could not put back the live release's settings (disk full?)" >&2
     db_follow   # (the role's limits: the live release's again, when the release command had this one's)
