@@ -809,29 +809,31 @@ ST_PID=$!
 exec 6> "$E/s17.in"
 T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/s17.out" || ! kill -0 $ST_PID 2> /dev/null'
 ST_PORT=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/s17.out"); c=$(sed -n '1s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
-# the memory gate (review B1): this container's kernel is not its own to set, so host setup left
-# vm.overcommit_memory alone and an agent's query is refused; studio.test's overcommit=2 then
-# stands in for a server that host setup hardened
-kmode=$(srv cat /proc/sys/vm/overcommit_memory)
-ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"agent\"}" \
-  "http://127.0.0.1:$ST_PORT/api/session" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
-q "SELECT 1" 5
-check "S17n a server without strict overcommit (kernel mode $kmode): agent queries refused, host_not_hardened ($CODE $(jx '%->{error}{code}'))" \
-  eval '[ "$kmode" = 2 ] || { [ "$CODE" = 403 ] && [ "$(jx "%->{error}{code}")" = host_not_hardened ]; }'
+# the memory gate (review B1): host setup did not set strict overcommit (opt-in, pg_overcommit=on),
+# so what makes this server safe for agents is the MemoryHigh the root agent puts on an agent
+# session's own database process (studio_lower), checked by the studio on the scope itself
+srv "test -f /etc/sysctl.d/60-tando-postgres.conf" && s17p=written || s17p=none
+check "S17p without pg_overcommit=on host setup writes no sysctl ($s17p)" test "$s17p" = none
 api /api/session '{"code":"x"}'
 check "S17o a session without mode is refused (400), never the dashboard's by default" test "$CODE" = 400
-srv "test -f /etc/sysctl.d/60-tando-postgres.conf" && s17p=written || s17p=none
-check "S17p host setup in a container writes no sysctl of the shared kernel ($s17p)" test "$s17p" = none
-knobs "timeout=4 idle-s=8 overcommit=2"
-printf 'mint shop\n' >&6
-T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
-c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
 ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' \
   --data "{\"code\":\"$c\",\"mode\":\"agent\",\"db_deny\":[\"public.sess\"]}" "http://127.0.0.1:$ST_PORT/api/session" |
   sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*"mode":"agent".*/\1/p')
 check "S17a an agent session opens on the app (mode agent; the app's role reads pg_extension: open question 1)" \
   eval '[ -n "$ST_TOKEN" ] && q "SELECT count(*) FROM items" 5 && [ "$CODE" = 200 ] && [ -z "$(qerr)" ] && srv "pgrep -af \"tando-studio serve --fd.*--mode agent\"" > /dev/null'
 acode() { jx '%->{error}{code}'; }
+s17scope=$(srv "systemctl list-units --plain --no-legend 'tando-shop-studiodb-*.scope' | awk '{ print \$1 }' | head -1")
+s17high=$([ -n "$s17scope" ] && srv "systemctl show -P MemoryHigh $s17scope")   # lint: allow RL04 a unit name from systemctl
+check "S17n the agent session's database process has MemoryHigh 256M on its scope ($s17scope: $s17high), and the gate passes" \
+  eval '[ "$s17high" = 268435456 ] && api /api/policy && [ "$(jx "%->{hardened}")" = 1 ]'
+# a query that would build about 500 MB in its backend: throttled at MemoryHigh, stopped by the
+# clock, and PostgreSQL's other sessions untouched (no OOM kill, no postmaster restart)
+pm0=$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)
+q "SELECT length(string_agg(md5(a::text || b::text), '')) FROM generate_series(1, 4000) a, generate_series(1, 4000) b" 5
+s17t=$(acode)
+s17ev=$([ -n "$s17scope" ] && srv "cat /sys/fs/cgroup/$s17scope/memory.events 2> /dev/null" | awk '$1 == "high" { print $2 }')   # lint: allow RL04 a unit name from systemctl
+check "S17q a 500 MB query is throttled at MemoryHigh (high events: $s17ev) and stopped ($s17t); the postmaster did not restart" \
+  eval '{ [ "$s17t" = statement_timeout ] || [ "$s17t" = sql ]; } && [ "${s17ev:-0}" -gt 0 ] && [ "$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)" = "$pm0" ] && [ "$(datasum)" = "$SUM17" ]' 
 q "DELETE FROM items" 5; a1=$(acode); q "WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d" 5; a2=$(acode)
 q "COPY items TO STDOUT" 5; a3=$(acode); q "SET statement_timeout = 0" 5; a4=$(acode)
 check "S17b read-only enforced: DELETE, a writing CTE, COPY, SET ($a1 $a2 $a3 $a4)" \
@@ -855,8 +857,8 @@ check "S17g an agent session reads its own app only ($CODE)" test "$CODE" = 403
 echo "DROP EXTENSION dblink" | pgsu tando_shop > /dev/null
 # the dashboard's session on the same app is unchanged: a code minted on the same forward, mode ro
 printf 'mint shop\n' >&6
-T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 3 ]'
-c=$(sed -n '3s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
+c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
 ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"ro\"}" "http://127.0.0.1:$ST_PORT/api/session" |
   sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
 q "SELECT token FROM sess" 5

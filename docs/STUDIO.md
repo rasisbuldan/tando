@@ -72,10 +72,23 @@ and `db_schema`, values from `mcp.conf`); without one it is a 400, never the das
 default. An agent session's helpers run with `--mode agent`; the dashboard's never do. On top of
 everything above, in the same read-only transaction and before anything else of the request:
 
-- the database's server must run with strict memory overcommit (`vm.overcommit_memory = 2`, which
-  `tando host setup` sets with PostgreSQL; a data node's mode as `tando host link` recorded it),
-  else `host_not_hardened`: PostgreSQL has no per-backend memory cap, and without it one query
-  can get a backend OOM-killed and every app's connections reset;
+- one query must not be able to get the database's backend OOM-killed, which makes PostgreSQL
+  end every app's connections (it has no per-backend memory cap). Either of two, else
+  `host_not_hardened` naming both:
+  - **MemoryHigh on the session's own backend** (the default, nothing to set): the root agent
+    puts an agent session's database process in its scope with `MemoryHigh` (host setup
+    `studio_mem_high=`, default 256M; 64M to 64G). Above it the kernel reclaims and throttles
+    that process instead of killing it, and the 10 s clock cancels the statement. It touches
+    nothing else on the host. Trade-offs: a throttled backend inside a C loop that does not check
+    for a cancel (one huge value being built) stays throttled until it finishes, holding its
+    memory and one connection; the studio closes its connection after 5 s more. It needs the
+    kernel's cgroup memory controller, and it can only be put on a backend of this server:
+    **a data node's database process cannot get it**.
+  - **Strict overcommit** where the database is (`tando host setup <host> pg_overcommit=on`,
+    opt-in): the allocation fails in that backend with "out of memory". Host-wide: a process
+    that reserves far more memory than it uses (Node, Go, the JVM) or the fork of a large one
+    can fail with "cannot allocate memory" too, so it is not a default. **The only way for a
+    data node**; `tando host link` records the data node's mode on the app node.
 - every installed extension must be on a compiled allow-list (no network, file or dynamic-SQL
   function; not pgcrypto, whose `crypt` with a huge cost runs past the clock) or in
   `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension` refuses);

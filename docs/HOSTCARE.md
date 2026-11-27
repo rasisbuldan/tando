@@ -55,6 +55,27 @@ ones tando does for you (`tando host update`, `tando host reboot`, `tando host c
 
 Certificates are not checked here: tando alerts' `tls` check covers them (`tando status <app>`).
 
+### Memory and PostgreSQL: the two settings for the studio's agent mode
+
+PostgreSQL has no cap on one backend's memory. When the kernel's OOM killer kills a backend, the
+postmaster ends every session of every app and runs crash recovery: a few seconds of database
+errors for all of them (the "out of memory" row above counts such kills). For a person at the
+studio that risk was accepted; `tando mcp`'s database tools (the studio's agent mode) refuse to
+run (`host_not_hardened`) unless one of these holds:
+
+| | MemoryHigh on the studio's backend | Strict overcommit (`pg_overcommit=on`) |
+|---|---|---|
+| Set by | host setup, always (`studio_mem_high=`, default 256M) | host setup `pg_overcommit=on` (opt-in; `off` removes it) |
+| Covers | the agent session's own database process | every allocation on the host |
+| On a huge query | the process is throttled, the 10 s clock cancels it | the allocation fails in that backend ("out of memory") |
+| Elsewhere on the host | nothing changes | a process that reserves far more than it uses (Node, Go, the JVM), or the fork of a large one, can fail with "cannot allocate memory" |
+| Data node | not possible (the process is on the other server) | the only way: set it on the data node, then `tando host link` again |
+| Needs | the cgroup memory controller | not a container (the kernel is the host's) |
+
+Strict overcommit writes `/etc/sysctl.d/60-tando-postgres.conf` (`vm.overcommit_ratio = 100`,
+then `vm.overcommit_memory = 2`: the limit is swap + all of RAM) and is not set when more than 80%
+of that is committed already. Without either value setup leaves the file as it is.
+
 ## Alerts
 
 Host care feeds the alert pipeline (notifiers, silences, the state machine of
