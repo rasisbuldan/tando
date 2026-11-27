@@ -72,6 +72,10 @@ type Config struct {
 	// /opt/tando/host.conf); Overcommit, when set, is the mode instead (the test servers, which
 	// are containers: --overcommit from root's studio.test)
 	OvercommitFile, HostConf, Overcommit string
+	// and the cgroup tree where the root agent puts an agent session's backend in a scope with
+	// MemoryHigh (default /sys/fs/cgroup), and how long to wait for it after a connection
+	CgroupRoot string
+	MemWait    time.Duration
 }
 
 // Studio is one session.

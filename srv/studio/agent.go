@@ -39,6 +39,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -248,14 +249,23 @@ func (x *txn) pinned(fn func() error) error {
 	return ferr
 }
 
-// hardened: the database's server has strict memory overcommit (review B1). PostgreSQL has no
-// cap on a backend's memory; with the kernel's default an agent's one query (repeat, string_agg
-// over a series) can grow a backend until the OOM killer kills it, and the postmaster then ends
-// every connection of every app. With vm.overcommit_memory = 2 (tando host setup sets it:
-// pg_overcommit in tando-agent) the allocation fails in that backend instead. A local database:
-// this kernel's mode; one on a data node: the mode host link read there (host.conf
-// db_overcommit). Unreadable: not hardened.
-func (s *Studio) hardened() error {
+// hardened: one agent query cannot get the database's backend OOM-killed (review B1). PostgreSQL
+// has no cap on a backend's memory; with the kernel's defaults one query (string_agg over a
+// series, ...) can grow a backend until the OOM killer kills it, and the postmaster then ends
+// every connection of every app. Either of two makes it safe:
+//
+//   - strict overcommit where the database is (vm.overcommit_memory = 2: host setup
+//     pg_overcommit=on, opt-in, host-wide): the allocation fails in that backend. A local
+//     database: this kernel's mode; one on a data node: the mode host link recorded there
+//     (host.conf db_overcommit). The only way for a data node: its backend is not this server's.
+//   - this session's own backend in the root agent's scope with MemoryHigh (studio_lower in
+//     tando-agent, for the front's <app>.<pid>.m): above it the kernel throttles the backend and
+//     the 10 s clock cancels the statement. Checked on the scope itself: its memory.high is a
+//     number and its cgroup.procs holds the backend (the root agent makes it, a moment after the
+//     connection: waited for, MemWait).
+//
+// Neither: host_not_hardened, naming both.
+func (s *Studio) hardened(pid uint32) error {
 	mode, remote := s.cfg.Overcommit, s.cfg.PGRootCert != ""
 	if mode == "" && !remote {
 		f := s.cfg.OvercommitFile
@@ -281,15 +291,48 @@ func (s *Studio) hardened() error {
 		return nil
 	}
 	if remote {
-		return &agentRefusal{code: "host_not_hardened", msg: "the data node's strict memory overcommit is not recorded here (one query could get PostgreSQL's processes killed there): a person runs tando host setup on the data node, then tando host link again"}
+		return &agentRefusal{code: "host_not_hardened", msg: "the data node's strict memory overcommit is not recorded here (one query could get PostgreSQL's processes killed there): a person runs tando host setup <data node> pg_overcommit=on, then tando host link again (a data node's database process cannot get this server's per-process memory cap)"}
 	}
-	return &agentRefusal{code: "host_not_hardened", msg: "this server lets memory be overcommitted (vm.overcommit_memory is not 2), so one query could get PostgreSQL's processes killed: a person runs tando host setup on it (pg_overcommit)"}
+	if s.memHigh(pid) {
+		return nil
+	}
+	return &agentRefusal{code: "host_not_hardened", msg: "one query could get PostgreSQL's processes killed on this server: neither strict memory overcommit (tando host setup <host> pg_overcommit=on, host-wide) nor the studio's per-process memory cap (MemoryHigh on the studio's database process: tando host setup <host>, a kernel with the cgroup memory controller) is in place"}
+}
+
+// memHigh: the backend pid is in the root agent's scope for this app's studio with a MemoryHigh
+// (studio_lower), waiting up to MemWait for the scope to appear
+func (s *Studio) memHigh(pid uint32) bool {
+	root := s.cfg.CgroupRoot
+	if root == "" {
+		root = "/sys/fs/cgroup"
+	}
+	wait := s.cfg.MemWait
+	if wait == 0 {
+		wait = 3 * time.Second
+	}
+	dir := filepath.Join(root, "tando-"+s.cfg.App+"-studiodb-"+strconv.FormatUint(uint64(pid), 10)+".scope")
+	for end := time.Now().Add(wait); ; {
+		hb, err1 := os.ReadFile(filepath.Join(dir, "memory.high"))
+		pb, err2 := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+		if err1 == nil && err2 == nil {
+			n, err := strconv.ParseUint(strings.TrimSpace(string(hb)), 10, 64)
+			in := false
+			for _, l := range strings.Fields(string(pb)) {
+				in = in || l == strconv.FormatUint(uint64(pid), 10)
+			}
+			return err == nil && n > 0 && n <= 64<<30 && in
+		}
+		if time.Now().After(end) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // agentPrelude: the memory gate, the extension gate and db_deny, before anything of the request
 // runs. A refusal or an error refuses the request (the caller rolls the transaction back).
 func (x *txn) agentPrelude() error {
-	if err := x.s.hardened(); err != nil {
+	if err := x.s.hardened(x.db.PID()); err != nil {
 		return err
 	}
 	var bad string
@@ -459,7 +502,9 @@ func agentErr(w http.ResponseWriter, status int, code, msg, ext string) {
 func (s *Studio) policy(w http.ResponseWriter, r *http.Request) {
 	var all []string
 	var ds []denied
+	hard := false
 	err := s.roOpt(r.Context(), "", s.browseLimit(), false, func(x *txn) error {
+		hard = s.hardened(x.db.PID()) == nil
 		return x.pinned(func() error {
 			var err error
 			if all, _, err = x.extensions(); err != nil {
@@ -488,7 +533,7 @@ func (s *Studio) policy(w http.ResponseWriter, r *http.Request) {
 	for _, e := range all {
 		j.obj().k("name").s(e).k("allowed").bool(ok[e]).end()
 	}
-	j.aend().k("hardened").bool(s.hardened() == nil).k("deny").arr()
+	j.aend().k("hardened").bool(hard).k("deny").arr()
 	for _, d := range ds {
 		j.obj().k("schema").s(d.schema).k("name").s(d.name).k("kind").s(d.kind).end()
 	}

@@ -8104,7 +8104,8 @@ studio_setup() {
   rm -rf /run/tando/studio
   [[ -d $STUDIO_RUN ]] && find "$STUDIO_RUN" -mindepth 1 -maxdepth 1 -regextype egrep -regex '.*/[0-9a-f]{32}' -exec rm -rf {} + 2> /dev/null
   local p=() x
-  for x in ${SD_HARD[@]+"${SD_HARD[@]}"}; do [[ $x == RestrictAddressFamilies=* ]] || p+=("$x"); done
+  # (ProcSubset=pid stays off: the helpers read /proc/sys/vm/overcommit_memory, agent mode's gate)
+  for x in ${SD_HARD[@]+"${SD_HARD[@]}"}; do [[ $x == RestrictAddressFamilies=* || $x == ProcSubset=* ]] || p+=("$x"); done
   write_if_changed /etc/systemd/system/tando-studio.service <<EOF || return 1
 [Unit]
 Description=tando: database studio (tando db studio; docs/STUDIO.md)

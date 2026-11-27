@@ -582,7 +582,7 @@ func TestAgentHardenedGate(t *testing.T) {
 		f := (&agentFake{exts: []string{"plpgsql"}}).db()
 		s, err := New(context.Background(), Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
-			Agent: &Policy{}, OvercommitFile: c.file, HostConf: c.conf, PGRootCert: c.rootCA})
+			Agent: &Policy{}, OvercommitFile: c.file, HostConf: c.conf, PGRootCert: c.rootCA, CgroupRoot: dir + "/cg", MemWait: 50 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -600,5 +600,67 @@ func TestAgentHardenedGate(t *testing.T) {
 	s.cfg.OvercommitFile = dir + "/oc0"
 	if q, w := query(t, s, "SELECT 1"); w.Code != 200 || q.Error != nil {
 		t.Errorf("dashboard: %d", w.Code)
+	}
+}
+
+// The lead's decision on B1: without strict overcommit, this session's own backend in the root
+// agent's scope with MemoryHigh is hardened too (a local database only); the hint names both
+func TestAgentMemoryHighGate(t *testing.T) {
+	dir := t.TempDir()
+	oc := dir + "/oc"
+	os.WriteFile(oc, []byte("0\n"), 0o644)
+	scope := dir + "/cg/tando-shop-studiodb-4242.scope" // (the fake session's backend is pid 4242)
+	mk := func(high, procs string) {
+		os.RemoveAll(dir + "/cg")
+		if high == "" {
+			return
+		}
+		os.MkdirAll(scope, 0o755)
+		os.WriteFile(scope+"/memory.high", []byte(high+"\n"), 0o644)
+		os.WriteFile(scope+"/cgroup.procs", []byte(procs), 0o644)
+	}
+	try := func(remote bool) (int, aresp, string) {
+		f := (&agentFake{exts: []string{"plpgsql"}}).db()
+		c := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
+			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
+			Agent: &Policy{}, OvercommitFile: oc, HostConf: dir + "/none", CgroupRoot: dir + "/cg", MemWait: 300 * time.Millisecond}
+		if remote {
+			c.PGRootCert = "/ca.pem"
+		}
+		s, err := New(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agentQuery(t, s, map[string]any{"sql": "SELECT 1"})
+	}
+	for _, c := range []struct {
+		name, high, procs string
+		remote, ok        bool
+	}{
+		{"MemoryHigh 256M on the backend's scope", "268435456", "4242\n", false, true},
+		{"no scope", "", "", false, false},
+		{"MemoryHigh max (none)", "max", "4242\n", false, false},
+		{"another process's scope", "268435456", "999\n", false, false},
+		{"a data node: its backend is not here", "268435456", "4242\n", true, false},
+	} {
+		mk(c.high, c.procs)
+		code, r, body := try(c.remote)
+		if c.ok != (code == 200) || !c.ok && (r.Error == nil || r.Error.Code != "host_not_hardened") {
+			t.Errorf("%s: %d %s", c.name, code, body)
+		}
+		if !c.ok && !c.remote && (!strings.Contains(body, "pg_overcommit=on") || !strings.Contains(body, "MemoryHigh")) {
+			t.Errorf("%s: the hint names one way only: %s", c.name, body)
+		}
+	}
+	// the root agent makes the scope a moment after the connection: waited for
+	mk("", "")
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		os.MkdirAll(scope, 0o755)
+		os.WriteFile(scope+"/cgroup.procs", []byte("4242\n"), 0o644)
+		os.WriteFile(scope+"/memory.high", []byte("268435456\n"), 0o644)
+	}()
+	if code, _, body := try(false); code != 200 {
+		t.Errorf("scope made late: %s", body)
 	}
 }
