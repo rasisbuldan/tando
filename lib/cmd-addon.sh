@@ -99,7 +99,7 @@ ad_lock_free() {
 ad_verify() {
   local keys=${TANDO_RELEASE_KEYS:-$TANDO_HOME/lib/release-keys} out
   grep -q '^tando-release ' "$keys" 2> /dev/null ||
-    die "addon: this tando carries no release key ($(ad_tilde "$keys")), so the signature cannot be checked (nothing was installed); pass --sha256 HEX from a place you trust"
+    die "addon: this tree has no release key yet ($(ad_tilde "$keys")), so the signature cannot be checked (nothing was installed): build the add-on from a checkout (./install.sh there), or wait for a signed release"
   command -v ssh-keygen > /dev/null 2>&1 || die "addon: ssh-keygen (OpenSSH 8.1 or newer) is needed to check the signature"
   out=$(ssh-keygen -Y verify -f "$keys" -I tando-release -n tando-release -s "$2" < "$1" 2>&1) ||
     die "addon: SIGNATURE CHECK FAILED: the archive is not what the tando release key signed ($(printf '%s' "$out" | head -1)); nothing was installed"

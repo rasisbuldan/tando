@@ -194,13 +194,19 @@ check "I6b a changed signed archive is refused, nothing installed (rc=$rc)" \
 /bin/bash install.sh --prefix "$E/p-nokey" --from "$E/sig/tando-$v.tar.gz" > "$E/inokey.out" 2>&1; rc=$?
 nk=$(grep -c '^tando-release ' lib/release-keys)
 check "I6c with the keys install.sh carries ($nk): the test key's signature is not accepted (rc=$rc)" \
-  eval '[ $rc != 0 ] && grep -q "no release key\|SIGNATURE CHECK FAILED" "$E/inokey.out"'
-# (none yet: the owner adds the first key, docs/RELEASING.md; both empty is agreement)
+  eval '[ $rc != 0 ] && grep -q "no release key yet\|SIGNATURE CHECK FAILED" "$E/inokey.out" && ! grep -q -- "--sha256" "$E/inokey.out"'
 # shellcheck disable=SC2034  # (ik, lk: read in the eval of I6d)
 ik=$(sed -n "/^RELEASE_KEYS='/,/^'/p" install.sh | grep '^tando-release ' | LC_ALL=C sort)
 # shellcheck disable=SC2034
 lk=$(grep '^tando-release ' lib/release-keys | LC_ALL=C sort)
 check "I6d install.sh's RELEASE_KEYS and lib/release-keys list the same keys ($nk)" eval '[ "$ik" = "$lk" ]'
+# a release carries a key (review S5): at the tag v$v, or with TANDO_RELEASE=1, none is a failure;
+# before the owner makes the first one (docs/RELEASING.md) a development tree has none
+if [ "${TANDO_RELEASE:-0}" = 1 ] || git describe --exact-match --tags --match "v$v" HEAD > /dev/null 2>&1; then
+  check "I6e a release tree carries at least one release key ($nk)" eval '[ "$nk" -gt 0 ]'
+elif [ "$nk" = 0 ]; then
+  pass "I6e no release key yet: a development tree (at a release tag, or with TANDO_RELEASE=1, this fails)"
+else pass "I6e $nk release key(s)"; fi
 (cd "$E" && "$ROOT/install.sh" --prefix "$E/p-rel" --from "dist/tando-$v.tar.gz" --sha256 "$RSUM" > "$E/irel.out" 2>&1); rc=$?
 check "I3r install.sh runs by itself (executable) and takes a relative --from path (rc=$rc)" \
   eval '[ $rc = 0 ] && [ "$("$E/p-rel/bin/tando" version 2> /dev/null | head -1)" = "tando $v" ]'

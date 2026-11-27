@@ -102,8 +102,9 @@ verify() {
     cp "$TANDO_RELEASE_KEYS" "$tmp/keys" 2> /dev/null || die "cannot read TANDO_RELEASE_KEYS=$TANDO_RELEASE_KEYS"
   else printf '%s\n' "$RELEASE_KEYS" > "$tmp/keys"; fi
   grep -q '^tando-release ' "$tmp/keys" ||
-    die "this install.sh has no release key, so it cannot check $3's signature. Nothing was installed.
-  Pass --sha256 HEX from a place you trust, or install from a checkout (./install.sh)"
+    die "this tree has no release key yet, so $3 cannot be checked. Nothing was installed.
+  Install from a checkout (git clone https://github.com/$REPO && cd tando && ./install.sh),
+  or wait for a signed release."
   command -v ssh-keygen > /dev/null 2>&1 || die "ssh-keygen (OpenSSH) is needed to check the signature of $3"
   if ssh-keygen -Y verify -f "$tmp/keys" -I tando-release -n tando-release -s "$2" < "$1" > "$tmp/verify" 2>&1; then
     say "signature ok: $(sed -n 's/.* with \(.*\)/\1/p' "$tmp/verify" | head -1)"
