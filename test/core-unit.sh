@@ -580,32 +580,41 @@ check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^Relo
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
 
-# ---- U19 preview link protection (docs/PREVIEWS.md): the bcrypt hash that reaches app.conf and the
-# Caddyfile is checked by shape (53 characters after the cost), and the site's basic auth lines use
-# the directive spelling of the Caddy found (basicauth before 2.8, basic_auth from it), let the
-# probe header past, and fail closed with no valid hash
-h53=$(printf 'a%.0s' $(seq 1 53))
-vb() { "$BASH" -c 'eval "$1"; valid_bcrypt "$2"' _ "$(agent_fn valid_bcrypt)" "$1"; }
-nvb() { ! vb "$1"; }
-check "U19a a bcrypt hash of Caddy's shape is valid" vb "\$2a\$14\$$h53"
-check "U19b ... \$2b\$ too" vb "\$2b\$10\$$h53"
-check "U19c a hash with a character too many is refused" nvb "\$2a\$14\$${h53}x"
-check "U19d a hash one short is refused" nvb "\$2a\$14\$${h53:1}"
-check "U19e another algorithm is refused" nvb "\$1\$14\$$h53"
-check "U19f a space or a brace (a Caddyfile line of its own) is refused" nvb "\$2a\$14\$${h53:2} }"
-check "U19g an empty hash is refused" nvb ""
-pas() { # caddy minor, hash -> the lines of the site
-  "$BASH" -c 'eval "$1"; caddy_ge() { [ "$MINOR" -ge "$2" ]; }; MINOR=$2; A=x PREVIEW_USER=preview; declare -A C=([preview_auth_hash]="$3"); preview_auth_site deadbeef' _ \
-    "$(agent_fn valid_bcrypt preview_auth_site)" "$1" "$2"
+# ---- U19 preview link protection (docs/PREVIEWS.md "Link protection"): the credential that reaches a
+# site file is checked by shape (base64 of preview: and 32 hex characters is 52 characters), and the
+# site's password lines answer 401 to everything but the exact Authorization header and a probe from a
+# loopback address, as a `handle` that comes first (before the assets and the proxy), without a
+# credential too (fail closed)
+c52=$(printf 'A%.0s' $(seq 1 52))
+vc() { "$BASH" -c 'eval "$1"; valid_cred "$2"' _ "$(agent_fn valid_cred)" "$1"; }
+nvc() { ! vc "$1"; }
+check "U19a a credential of 52 base64 characters is valid" vc "$c52"
+check "U19b a character too many is refused" nvc "${c52}A"
+check "U19c one short is refused" nvc "${c52:1}"
+check "U19d a quote, space, brace or newline (a Caddyfile line of its own) is refused" eval 'nvc "${c52:2}\" }" && nvc "${c52:2}{}" && nvc "${c52:1}$(printf "\n")"'
+check "U19e an empty credential is refused" nvc ""
+pas() { # bind_ip cred -> the lines of the site
+  "$BASH" -c 'eval "$1"; A=x; declare -A C=([bind_ip]="$2"); preview_auth_site deadbeef "$3"' _ "$(agent_fn preview_auth_site)" "$1" "$2"
 }
-check "U19h Caddy 2.6 gets basicauth, the probe secret matcher and the user" eval '[ "$(pas 6 "\$2a\$14\$$h53")" = "$(printf "\t@tandoauth {\n\t\tnot header X-Tando-Probe deadbeef\n\t}\n\tbasicauth @tandoauth {\n\t\tpreview \$2a\$14\$%s\n\t}" "$h53")" ]'
-check "U19i Caddy 2.8 and later get basic_auth" eval 'pas 8 "\$2a\$14\$$h53" | grep -q "basic_auth @tandoauth {"'
-check "U19j no valid hash: 401 for everyone but the probe, never open" eval 'pas 8 "" | grep -q "respond @tandoauth .* 401" && ! pas 8 "" | grep -q basic'
+check "U19f the site needs the exact Authorization header or a loopback probe with the secret, answers 401 with WWW-Authenticate from a handle" eval '
+  o=$(pas "" "$c52"); printf "%s\n" "$o" | grep -qx "		not {" && printf "%s\n" "$o" | grep -q "header Authorization \"Basic $c52\"" &&
+  printf "%s\n" "$o" | grep -qx "			remote_ip 127.0.0.1 ::1" && printf "%s\n" "$o" | grep -qx "			header X-Tando-Probe deadbeef" &&
+  printf "%s\n" "$o" | grep -qx "	handle @tandoneed {" && printf "%s\n" "$o" | grep -q "WWW-Authenticate" && printf "%s\n" "$o" | grep -qx "		respond 401"'
+check "U19g no credential: only the loopback probe passes (fail closed, no Authorization line)" eval '! pas "" "" | grep -q "header Authorization" && pas "" "" | grep -qx "		respond 401"'
+check "U19h the app's bind_ip is a probe source too" eval 'pas "10.0.0.5" "$c52" | grep -qx "			remote_ip 127.0.0.1 ::1 10.0.0.5"'
+check "U19i no auth module or hash in a preview site (nothing slow to compute per request)" eval '! pas "" "$c52" | grep -qi "basic_\?auth\|bcrypt"'
+check "U19j the agent never sends the probe header straight to an app's port (assets_sample)" eval '! sed -n "/^assets_sample() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "^  cc=.*PROBE_HDR"'
+check "U19k a probe of an adopted app (hand-written site) carries no probe header" eval '
+  sed -n "/^probe() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "caddy\]:-} == external \]\] && hdr=()" &&
+  sed -n "/^static_ok() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "caddy\]:-} == external \]\] && ph=()"'
+check "U19l a protected preview's proxy strips the Authorization header before the app" eval 'grep -q "header_up -Authorization" "$ROOT/server/tando-agent"'
+check "U19m preview_of and preview_expires are accepted by configure only when it creates the preview" eval '
+  sed -n "/^cmd_configure() {/,/^  done <<< /p" "$ROOT/server/tando-agent" | grep "preview_of)\|preview_expires)" | grep -c CONF_CREATE_ONLY | grep -qx 2'
 # the client's parser: preview_auth is on or off
 pa() { printf 'preview_auth = %s\n' "$1" > "$T/pa.conf"; "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; conf_load "$2" && echo "$C_preview_auth"' _ "$ROOT" "$T/pa.conf" 2>&1; }
-check "U19k preview_auth = off is read" eq "$(pa off)" off
-check "U19l preview_auth = on is read" eq "$(pa on)" on
-check "U19m preview_auth = maybe is refused" eval 'pa maybe | grep -q "preview_auth is on or off"'
+check "U19n preview_auth = off is read" eq "$(pa off)" off
+check "U19o preview_auth = on is read" eq "$(pa on)" on
+check "U19p preview_auth = maybe is refused" eval 'pa maybe | grep -q "preview_auth is on or off"'
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

@@ -48,7 +48,7 @@ preview_args() { # sub: PV_BRANCH, PV_TTL from the arguments after the subcomman
     a=${ARGS[i]}
     case $a in
       --branch) i=$((i + 1)); PV_BRANCH=${ARGS[i]:-};;
-      --ttl) i=$((i + 1)); PV_TTL=${ARGS[i]:-};;
+      --ttl) [ "$1" = up ] || usage_err "preview $1 takes no --ttl" preview; i=$((i + 1)); PV_TTL=${ARGS[i]:-};;
       *) usage_err "preview $1 takes no argument \"$a\"" preview;;
     esac
     i=$((i + 1))
@@ -83,9 +83,12 @@ preview_up() {
   fi
   # link protection: a password for every preview unless preview_auth = off. Shown here once to
   # the admin; a CI key's run never gets it (its log may be public): tando preview password
-  if [ -n "$K_auth_password" ]; then
+  if [ -n "$K_auth_password" ] && [ -z "${CI:-}${GITHUB_ACTIONS:-}" ]; then
     note "link protected (HTTP basic auth): user $K_auth_user, password $K_auth_password"
     note "  shown once; tando preview password$([ -z "$PV_BRANCH" ] || printf ' --branch %s' "$PV_BRANCH") makes a new one"
+  elif [ -n "$K_auth_password" ]; then
+    # (a CI log may be public: an admin's key in CI never prints it either)
+    note "link protected (HTTP basic auth, user preview): the password is not printed in CI; tando preview password reads a new one from a terminal"
   elif [ "$K_auth" = on ]; then
     note "link protected (HTTP basic auth, user preview): an admin reads a new password with tando preview password"
   fi
@@ -153,6 +156,8 @@ preview_password() {
   resolve 1
   parent=$APP
   preview_name "$parent" "$(preview_branch password)"; pv=$PV_NAME
+  # (before the server makes a new one that nobody would read)
+  [ -z "${CI:-}${GITHUB_ACTIONS:-}" ] || die "not in CI (a CI log may be public): run tando preview password from a terminal"
   agent sudo preview-password "$parent" "$pv" > "$TMPD/pp"
   kv_read "$TMPD/pp" preview auth_user auth_password
   [ -n "$K_auth_password" ] || die "the server sent no password"

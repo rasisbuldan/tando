@@ -753,9 +753,9 @@ moment only the names its `preview_env` lists (minus `preview_skip`; never `DATA
 (default 7d, hourly sweep) or by `rm`. The branch is `--branch`, else CI's (`GITHUB_HEAD_REF`,
 `GITHUB_REF_NAME`), else the checkout's. With a CI deploy key the same commands work for previews of
 the key's own app (docs/CI.md). The link of a preview asks for a password (HTTP basic auth, user
-`preview`, random per preview) unless the parent has `preview_auth = off`: `up` prints it once to an
-admin (never in a CI key's run), `password` replaces it with a new one and prints that (the server
-keeps only a bcrypt hash, so the old one cannot be shown again). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
+`preview`, random per preview) unless the parent has `preview_auth = off`: `up` prints it once on an
+admin's terminal (never in CI), `password` replaces it with a new one and prints that (the current one
+is never shown again). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
 tando.conf: `preview_ttl = 3d`, `preview_env = API_BASE, FEATURE_FLAGS`, `preview_release = on`, `preview_auth = off`.
 Example: `tando preview up --branch feature/login`
 

@@ -1483,6 +1483,9 @@ caddy_proxy() {
   if [[ -n $3 ]]; then echo "		lb_try_duration ${3}s"; echo "		lb_try_interval 100ms"; fi
   # the probe secret (skips the request log) is Caddy's and root's: never handed to an app
   echo "		header_up -X-Tando-Probe"
+  # a preview's password is Caddy's: the branch's code never sees it (a protected preview takes no
+  # bearer token of its own: preview_auth = off for an app that does)
+  [[ -n ${pauth:-} ]] && echo "		header_up -Authorization"
   # the visitor's address, not one the client sent (Caddy replaces X-Forwarded-For itself)
   # (origin mode: the address Caddy decided on, a forwarded one only from the edge's ranges)
   if origin_on && caddy_ge 2 7; then
@@ -1523,19 +1526,45 @@ caddy_proxy() {
   fi
   echo "	}"
 }
-# preview_auth_site secret: the basic auth lines of a preview's site (write_caddy, C). Everything
-# but a request that carries the probe secret needs the user and password; Caddy 2.8 renamed the
-# directive basicauth to basic_auth (2.6, which servers still run, only knows the old one). A preview
-# with no valid hash (made before link protection, never deployed since) answers 401 to everyone
-# until `tando preview password` makes one: it fails closed, never open
+# preview_auth_site secret cred: the password lines of a preview's site (write_caddy, C, pauth). No
+# Caddy auth module and no bcrypt: a request passes only with the exact header
+# `Authorization: Basic <base64(preview:password)>` (a random 128 bit password, so a slow hash adds
+# nothing, and a header compare costs microseconds where a bcrypt check costs a second of CPU for
+# anyone who sends a header), or when it is tando's own probe: the secret probe header AND a
+# loopback source address (the server itself, or the app's bind_ip). Everything else gets a plain
+# 401. It is a `handle`, the first of the site, so that it answers before the fingerprinted assets,
+# the port and Host 400s and the proxy (a `respond` would sort after them). With no credential
+# (a preview made before link protection, not deployed since) only the probe passes: fail closed.
 preview_auth_site() {
-  echo "	@tandoauth {"; echo "		not header X-Tando-Probe $1"; echo "	}"
-  if valid_bcrypt "${C[preview_auth_hash]:-}"; then
-    if caddy_ge 2 8; then echo "	basic_auth @tandoauth {"; else echo "	basicauth @tandoauth {"; fi
-    echo "		$PREVIEW_USER ${C[preview_auth_hash]}"; echo "	}"
-  else
-    echo "	respond @tandoauth \"$A has no password yet: tando preview password\" 401"
-  fi
+  local ips="127.0.0.1 ::1" ip
+  for ip in ${C[bind_ip]//,/ }; do ips+=" $ip"; done
+  echo "	@tandoneed {"
+  if [[ -n $2 ]]; then echo "		not {"; echo "			header Authorization \"Basic $2\""; echo "		}"; fi
+  echo "		not {"; echo "			remote_ip $ips"; echo "			header X-Tando-Probe $1"; echo "		}"
+  echo "	}"
+  echo "	handle @tandoneed {"
+  echo "		header WWW-Authenticate \"Basic realm=\\\"preview\\\"\""
+  echo "		respond 401"
+  echo "	}"
+}
+# the preview's credential: base64 of preview:password, in $D/preview-auth (root 600, never in
+# app.conf, which the status daemon's group reads, and never in a start/ record an app can read)
+valid_cred() { [[ ${1:-} =~ ^[A-Za-z0-9+/]{52}$ ]]; }
+pv_cred_get() { local c; c=$(sed -n 's/^cred=//p' "$D/preview-auth" 2> /dev/null | head -1); valid_cred "$c" && echo "$c"; return 0; }
+pv_cred_put() { # cred: atomic; the old file is kept as preview-auth.old until pv_cred_done
+  valid_cred "${1:-}" || return 1
+  [[ -f $D/preview-auth ]] && cp -p "$D/preview-auth" "$D/preview-auth.old"
+  ( umask 077; printf 'cred=%s\n' "$1" > "$D/preview-auth.tmp" ) && chmod 600 "$D/preview-auth.tmp" && mv -f "$D/preview-auth.tmp" "$D/preview-auth"
+}
+pv_cred_back() { if [[ -f $D/preview-auth.old ]]; then mv -f "$D/preview-auth.old" "$D/preview-auth"; else rm -f "$D/preview-auth"; fi; }
+pv_cred_done() { rm -f "$D/preview-auth.old"; }
+# the parent's preview_auth, read from its app.conf every time (never a copy in the preview): only
+# exactly "off" turns the password off
+preview_auth_on() { # app (a preview): its parent says on
+  local par=${C[preview_of]:-} x
+  valid_app "$par" || return 0
+  x=$(sed -n 's/^preview_auth=//p' "$R/apps/$par/app.conf" 2> /dev/null | head -1)
+  [[ $x != off ]]
 }
 # Caddy site for the app; validated before reload, the previous file restored on failure.
 # Returns 1 (WC_WHY says why, on stderr too) when it could not be written or Caddy refused it:
@@ -1586,11 +1615,10 @@ write_caddy() {
       read -r acc < "$D/assetlog/${S[current]}.cc"; [[ $acc == none ]] && acc=""
     fi
   fi
-  # a preview asks for a password (HTTP basic auth, one user, a bcrypt hash) on every request but
-  # tando's own health probes, which carry the secret probe header (probe_header): they come
-  # through Caddy like a visitor and must not be blocked. Unless the parent says preview_auth = off
+  # a preview asks for a password on every request but tando's own probes (preview_auth_site), unless
+  # its parent says preview_auth = off
   local pauth="" psec=""
-  if [[ -n ${C[preview_of]:-} && ${C[preview_auth]:-on} != off ]]; then
+  if [[ -n ${C[preview_of]:-} ]] && preview_auth_on; then
     psec=$(sed -n 's/^X-Tando-Probe: \([0-9a-f]\{32,64\}\)$/\1/p' "$PROBE_HDR" 2> /dev/null | head -1)
     [[ -n $psec ]] || { WC_WHY="the probe header is missing: the preview $A cannot be protected"; echo "tando-agent: $WC_WHY" >&2; return 1; }
     pauth=1
@@ -1603,7 +1631,7 @@ write_caddy() {
     [[ -n ${C[bind_ip]:-} ]] && echo "	bind ${C[bind_ip]}"
     # request log for every state of the site; headers and query strings are left out
     [[ -x $LOGS ]] && "$LOGS" caddy-log "$A"
-    [[ -n $pauth ]] && preview_auth_site "$psec"
+    [[ -n $pauth ]] && preview_auth_site "$psec" "$(pv_cred_get)"
     # compression (compress = off turns it off): Caddy's encode handler wraps every answer of the
     # site; it leaves alone a response that has a Content-Encoding already (an app's own, a
     # precompressed asset), a small one, one that is not text, and a websocket or event stream.
@@ -1976,6 +2004,8 @@ probe() {
   # straight to a port (the pre-flight, adopt's checks): never the secret, the app would learn it
   local hdr=(-H "@$PROBE_HDR")
   [[ " $* " =~ \ https?://(127\.0\.0\.1|localhost|\[::1\]):[0-9] ]] && hdr=()
+  # an adopted app's hand-written site does not strip the header before its app: never sent there
+  [[ ${C[caddy]:-} == external ]] && hdr=()
   [[ -n $unit ]] && n0=$(systemctl show -P NRestarts "$unit")
   # the body only says more about an error answer: without room for it in /tmp (a full disk) the
   # check goes on without it (curl would fail to write it, and a good release be rolled back)
@@ -2058,15 +2088,16 @@ own_listener() {
 # R1: Node can be healthy while Caddy cannot read the files it serves from disk. Fetch through Caddy
 # the first _next/static file the health page links to, and every check_static path (under path).
 static_ok() { # base curl-options...
-  local base=$1 p code paths=()
+  local base=$1 p code paths=() ph=(-H "@$PROBE_HDR")
+  [[ ${C[caddy]:-} == external ]] && ph=()
   shift
   [[ -n ${C[check_static]:-} ]] && read -ra paths <<< "${C[check_static]//,/ }"
-  p=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -m 10 "$@" "$base$(health_path)" |
+  p=$(curl -s -A "$PROBE_UA" "${ph[@]}" -m 10 "$@" "$base$(health_path)" |
     grep -o "${C[path]:-}/_next/static/[^\"' <>]*" | head -1)
   [[ -n $p ]] && paths+=("${p#"${C[path]:-}"}")
   for p in "${paths[@]}"; do
     for _ in 1 2 3; do
-      code=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
+      code=$(curl -s -A "$PROBE_UA" "${ph[@]}" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
       [[ $code == 200 ]] && break
       sleep 0.5
     done
@@ -2455,7 +2486,9 @@ assets_sample() {
   [[ -n ${dir:-} ]] || return 0
   f=$(find "$rel/$dir" -type f ! -path $'*\n*' ! -path '*[%?# ]*' -printf '%P\n' -quit)
   [[ -n $f ]] || return 0
-  cc=$(curl -s -m 5 -A "$PROBE_UA" -H "@$PROBE_HDR" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
+  # (straight to the app's port: never the probe secret, the app would learn it and, for a preview,
+  # it opens the password)
+  cc=$(curl -s -m 5 -A "$PROBE_UA" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
     tr -d '\r' | awk -F': ' 'tolower($1) == "cache-control" { sub(/^[^:]*: */, ""); print; exit }')
   [[ -n $cc ]] || return 0
   [[ $cc =~ ^[A-Za-z0-9=,._\ -]{1,200}$ ]] || cc=none
@@ -4677,8 +4710,10 @@ cmd_configure() {
       preview_release) [[ $v == on || $v == off ]] || die "bad preview_release: $v (on or off)";;
       preview_auth) [[ $v == on || $v == off ]] || die "bad preview_auth: $v (on or off)";;
       preview_ttl) preview_secs "$v" > /dev/null && (($(preview_secs "$v") <= 7776000)) || die "bad preview_ttl: $v (like 7d or 12h; 90 days at most)";;
-      preview_of) valid_app "$v" || die "bad preview_of: $v";;
-      preview_expires) [[ $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
+      # (a preview's marks: only preview-up sets them, when it makes the app; an admin's configure of
+      # another app cannot turn it into a preview of one that has no password, or the reverse)
+      preview_of) [[ -n ${CONF_CREATE_ONLY:-} ]] && valid_app "$v" || die "bad preview_of: $v";;
+      preview_expires) [[ -n ${CONF_CREATE_ONLY:-} && $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
       idle_stop) [[ $v =~ ^(on|off)$ || $v =~ ^[1-9][0-9]{0,3}[smh]$ ]] || die "bad idle_stop: $v (like 6h, 10m, 30s; on = 6h; off)";;
       # Caddy's limits per request of the app (write_caddy): how long it waits for the answer's
       # headers, the largest request body, and how long a visitor waits for an idle app to start
@@ -4792,18 +4827,11 @@ cmd_configure() {
     v=$(int_norm "$v")
     C[$k]=$v
   done <<< "$input"
-  # a preview's link protection is its parent's choice (never the branch's own tando.conf: the
-  # branch is unreviewed code), and its password hash comes only from preview-up (the environment
-  # of the agent, never the client's input), checked as a bcrypt hash before it is written
-  if [[ -n ${C[preview_of]:-} ]] && valid_app "${C[preview_of]}"; then
-    unset "C[preview_auth]"
-    x=$(sed -n 's/^preview_auth=//p' "$R/apps/${C[preview_of]}/app.conf" 2> /dev/null | head -1)
-    [[ $x == off ]] && C[preview_auth]=off
-    if [[ -n ${CONF_PREVIEW_HASH:-} ]]; then
-      valid_bcrypt "$CONF_PREVIEW_HASH" || die "bad preview password hash"
-      C[preview_auth_hash]=$CONF_PREVIEW_HASH
-    fi
-  fi
+  # a preview's link protection is its parent's choice, read when its site is written (never the
+  # branch's own tando.conf: the branch is unreviewed code); its credential comes only from
+  # preview-up (the agent's environment, never the client's input), checked before it is written
+  [[ -z ${CONF_PREVIEW_CRED:-} ]] || { [[ -n ${CONF_CREATE_ONLY:-} && -n ${C[preview_of]:-} ]] && valid_cred "$CONF_PREVIEW_CRED"; } ||
+    die "bad preview credential"
   release_ok
   # the admin's settings (profile, bind_ip, egress_ip) stay as they were unless tando.conf gives
   # them (none: cleared); a deploy key (tando ci) cannot change them. A preview made by its
@@ -4948,6 +4976,8 @@ cmd_configure() {
     : > "$D/history.tsv"
     save "$D/state" S && save "$D/app.conf" C || die "could not write the app's files (disk full?)"
     rm -f "$D/.creating"
+    [[ -z ${CONF_PREVIEW_CRED:-} ]] || pv_cred_put "$CONF_PREVIEW_CRED" || die "could not write the preview's password"
+    unset CONF_PREVIEW_CRED
     # (both given back now: the rest of a new app's configure, its units, Caddy site and a
     # daemon-reload, took long enough with many apps that parallel new apps waited over 60 s here)
     flock -u 8; exec 3>&-
@@ -6882,17 +6912,14 @@ preview_env_parents() {
 valid_preview_name() { # parent preview
   [[ $2 == "$1"-* ]] && valid_app "$2" && [[ ${2#"$1"-} =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
 }
-# bcrypt hash of a preview's password (`caddy hash-password`): $2a$/$2b$/$2y$, a two digit cost, 53
-# characters. Nothing else reaches app.conf or a site file (the hash is written into the Caddyfile)
-valid_bcrypt() { [[ ${1:-} =~ ^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]]; }
-# preview_pass_new: PV_PASS (32 hex characters, 128 bits) and PV_HASH (its bcrypt hash, made by
-# Caddy itself, the plaintext on its stdin and never in a command line). The plaintext goes to the
-# caller's stdout once and is never logged or stored
+# preview_pass_new: PV_PASS (32 hex characters, 128 bits) and PV_CRED (base64 of preview:PV_PASS, what
+# a browser sends as `Authorization: Basic ...`). The plaintext goes to the caller's stdout once and
+# is never logged
 preview_pass_new() {
   PV_PASS=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   [[ $PV_PASS =~ ^[0-9a-f]{32}$ ]] || return 1
-  PV_HASH=$(printf '%s\n' "$PV_PASS" | PATH=/usr/local/sbin:/usr/local/bin:$PATH caddy hash-password 2> /dev/null | tr -d '\r\n')
-  valid_bcrypt "$PV_HASH" || { PV_PASS="" PV_HASH=""; return 1; }
+  PV_CRED=$(printf '%s:%s' "$PREVIEW_USER" "$PV_PASS" | base64 | tr -d '\n=')
+  valid_cred "$PV_CRED" || { PV_PASS="" PV_CRED=""; return 1; }
 }
 preview_sched_install() {
   WIC_CHANGED=0
@@ -6965,13 +6992,13 @@ cmd_preview_up() { # parent preview [ttl]
     # and configure's lock on the Caddy sites uses fd 11. PATH: the gate runs the agent with a short one)
     # (fd 12 closed in it: the lock stays this process's, never a child's that outlives it)
     # (a preview is protected with a password of its own from its first site on, unless the parent
-    # says preview_auth = off: the hash goes to configure in its environment, never as input)
-    local ph=""
+    # says preview_auth = off: the credential goes to configure in its environment, never as input)
+    local pc=""
     if [[ ${PC[preview_auth]:-on} != off ]]; then
-      preview_pass_new || { rm -f "$sf"; die "could not make a password for the preview (caddy hash-password failed)"; }
-      ph=$PV_HASH
+      preview_pass_new || { rm -f "$sf"; die "could not make a password for the preview"; }
+      pc=$PV_CRED
     fi
-    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1 CONF_PREVIEW_HASH="$ph"; cmd_configure "$pv" ) ||
+    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1 CONF_PREVIEW_CRED="$pc"; cmd_configure "$pv" ) ||
       { rm -f "$sf"; die "could not create the preview $pv"; }
     rm -f "$sf"
     # the parent's env: only what the parent lists in preview_env (none by default: a branch nobody
@@ -6992,21 +7019,16 @@ cmd_preview_up() { # parent preview [ttl]
   else
     app "$pv"; lock 120
     C[preview_expires]=$(($(now) + secs))
-    # the parent's preview_auth applies to a preview that exists too (an unchanged deploy rewrites
-    # no site, so it is done here): the site is rewritten when the protection changed
-    local want=on cur=${C[preview_auth]:-on} chg=0
-    [[ ${PC[preview_auth]:-on} == off ]] && want=off
-    if [[ $want != "$cur" ]]; then
-      if [[ $want == off ]]; then C[preview_auth]=off; else unset "C[preview_auth]"; fi
-      chg=1
-    fi
-    # a preview made before link protection existed gets its password now
-    if [[ $want == on ]] && ! valid_bcrypt "${C[preview_auth_hash]:-}"; then
-      preview_pass_new || die "could not make a password for the preview (caddy hash-password failed)"
-      C[preview_auth_hash]=$PV_HASH; chg=1
-    fi
     save "$D/app.conf" C
-    ((chg)) && { write_caddy || die "Caddy rejected the site of $pv (${WC_WHY:-no reason given})"; }
+    # a preview made before link protection gets its password now (the parent says on), and its site
+    # is written again: it follows the parent's preview_auth as it is now (an unchanged deploy writes
+    # no site). write_caddy changes nothing and reloads nothing when the site is the same
+    if [[ ${PC[preview_auth]:-on} != off && -z $(pv_cred_get) ]]; then
+      preview_pass_new || die "could not make a password for the preview"
+      pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+    fi
+    write_caddy || { pv_cred_back; die "Caddy rejected the site of $pv (${WC_WHY:-no reason given})"; }
+    pv_cred_done
   fi
   echo "preview=$pv"; echo "parent=$parent"; echo "created=$new"; echo "expires=$(sed -n 's/^preview_expires=//p' "$R/apps/$pv/app.conf")"
   # the plaintext password, once, to an admin (a deploy key's session never gets it: CI logs may be public)
@@ -7034,21 +7056,21 @@ cmd_preview_rm() { # parent preview
   cmd_destroy "$2" purge
 }
 # preview-password parent preview: a new password for a protected preview (the old one stops
-# working at once). The plaintext is printed once; only its bcrypt hash is kept. An admin's verb:
-# the gate has no such verb for a deploy key, and a deploy key's session is refused here too
+# working at once). The plaintext is printed once. An admin's verb: the gate has no such verb for a
+# deploy key, and a deploy key's session is refused here too. Atomic: the old credential is kept
+# until Caddy accepted the new site, and put back when it did not
 cmd_preview_password() {
   need_root
   valid_app "${1:-}" || die "invalid app name"
   valid_preview_name "$1" "${2:-}" || die "bad preview name: ${2:-(none)}"
   [[ ${SUDO_USER:-root} != tando-d-* ]] || die "a deploy key cannot read or change a preview's password"
   [[ -f $R/apps/$2/app.conf ]] && grepq -x "preview_of=$1" "$R/apps/$2/app.conf" || die "$2 is not a preview of $1"
-  local x; x=$(sed -n 's/^preview_auth=//p' "$R/apps/$1/app.conf" 2> /dev/null | head -1)
-  [[ $x != off ]] || die "preview_auth = off on $1: its previews have no password"
   app "$2"; lock 120
-  preview_pass_new || die "could not make a password (caddy hash-password failed)"
-  C[preview_auth_hash]=$PV_HASH
-  save "$D/app.conf" C || die "could not write the app settings (disk full?)"
-  write_caddy || die "Caddy rejected the new site config; the password is unchanged on the server's site (${WC_WHY:-no reason given})"
+  preview_auth_on || die "preview_auth = off on $1: its previews have no password"
+  preview_pass_new || die "could not make a password"
+  pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+  write_caddy || { pv_cred_back; die "Caddy rejected the new site config; the old password still works (${WC_WHY:-no reason given})"; }
+  pv_cred_done
   echo "preview=$2"; echo "auth_user=$PREVIEW_USER"; echo "auth_password=$PV_PASS"
 }
 cmd_preview_sweep() {

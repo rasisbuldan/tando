@@ -502,8 +502,8 @@ removed after preview_ttl (default 7d) by the server. up deploys this
 directory to it (again to update it); rm removes it now; ls lists them.
 Its env: only what preview_env = NAME, NAME in tando.conf lists (never
 DATABASE_URL); no release command unless preview_release = on.
-The link asks for a password (HTTP basic auth, user preview), shown once by
-up; password makes a new one. preview_auth = off in tando.conf lifts it.
+The link asks for a password (user preview), shown once by up on a terminal
+(never in CI); password makes a new one. preview_auth = off lifts it.
 In CI: a key for previews only (tando ci setup --previews): docs/CI.md.
 Example: tando preview up --branch feature/login
 
