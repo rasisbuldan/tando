@@ -68,7 +68,10 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
 		return 1
 	}
-	if other != nil && other.Version != version && version != "dev" && takeOver(other) {
+	// an older running tando-dash (one that wrote no version is older) gives way to this one; a
+	// newer one, or another build of the same X.Y.Z, is reused (two binaries on disk must not take
+	// turns killing each other)
+	if other != nil && version != "dev" && (other.Version == "" || dash.OlderVersion(other.Version, version)) && takeOver(other) {
 		lock, other, err = dash.AcquireLock(filepath.Join(cfgDir, "dash.lock"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
@@ -187,7 +190,7 @@ func listen(cfgDir string, port int) (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// takeOver: a tando-dash of another version runs (an upgrade): stop it, so this one serves. It
+// takeOver: an older tando-dash runs (an upgrade): stop it, so this one serves. It
 // finishes like on SIGTERM (a write's child keeps running in its own process group and is
 // reattached by this one). true when it is gone; false leaves it running (reuse it then).
 func takeOver(li *dash.LockInfo) bool {

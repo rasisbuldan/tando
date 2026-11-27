@@ -85,4 +85,15 @@ func TestTakeOver(t *testing.T) {
 	if lock().Pid != b.Process.Pid {
 		t.Fatal("the same version replaced the running one")
 	}
+
+	// an older one started while the newer runs: reuses it, never kills it (review S3)
+	c = exec.Command(oldBin, "--no-open", "--tando", fake)
+	c.Env = env
+	out, err = c.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "runs already") {
+		t.Fatalf("the older version did not reuse the newer one: %v\n%s", err, out)
+	}
+	if li := lock(); li.Pid != b.Process.Pid || li.Version != "0.2.3" {
+		t.Fatalf("the older version replaced the newer one: %+v", li)
+	}
 }

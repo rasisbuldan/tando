@@ -132,6 +132,13 @@ func parseVer(s string) ([3]int, bool) {
 	return out, true
 }
 
+// OlderVersion: a and b are both X.Y.Z (a +<sha> ignored) and a is the older
+func OlderVersion(a, b string) bool {
+	_, okA := parseVer(a)
+	_, okB := parseVer(b)
+	return okA && okB && older(a, b)
+}
+
 func older(a, b string) bool {
 	x, _ := parseVer(a)
 	y, _ := parseVer(b)
