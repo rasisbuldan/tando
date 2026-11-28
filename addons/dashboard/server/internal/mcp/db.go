@@ -609,6 +609,10 @@ func runDBQuery(c *Call) *Out {
 		keyed = append(keyed, reKeyColumn.MatchString(name))
 	}
 	for _, row := range r.Get("rows").Arr() {
+		if len(d.UntrustedRows) >= rows { // (the studio's answer is not trusted to keep max_rows: review N1)
+			d.more = true
+			break
+		}
 		var out []*Untrusted
 		for i, cell := range row.Arr() {
 			if cell.IsNull() {
@@ -621,6 +625,9 @@ func runDBQuery(c *Call) *Out {
 					v = strconv.FormatFloat(n, 'f', -1, 64)
 				} else if b, ok := cell.v.(bool); ok {
 					v = strconv.FormatBool(b)
+				} else if cell.v != nil { // an object or an array: its JSON text (review N2)
+					bb, _ := json.Marshal(cell.v)
+					v = string(bb)
 				}
 			}
 			var s string

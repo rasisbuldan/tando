@@ -160,6 +160,17 @@ var (
 		{"auth", regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{8,})`), 1},
 		{"cookie", regexp.MustCompile(`(?i)\b(?:set-)?cookie\\?["']?\s*[:=]\s*\\?["']?([^\r\n"'\\]+)`), 1},
 		{"aws", regexp.MustCompile(`\b(AKIA[0-9A-Z]{16})\b`), 1},
+		// password hashes and token prefixes, by their shape wherever they stand (a cell, a
+		// composite row, an array: review P4-S4)
+		{"hash", regexp.MustCompile(`\$2[abxy]?\$[0-9]{2}\$[./A-Za-z0-9]{53}`), 0},
+		{"hash", regexp.MustCompile(`\$argon2(?:id|i|d)\$(?:v=[0-9]+\$)?[a-z]=[0-9]+(?:,[a-z]=[0-9]+)*\$[A-Za-z0-9+/=]+(?:\$[A-Za-z0-9+/=]+)?`), 0},
+		{"hash", regexp.MustCompile(`\b(?:pbkdf2_sha\d+|scrypt)\$[^\s,)"'}]+`), 0},
+		{"hash", regexp.MustCompile(`\$(?:5|6)\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}`), 0},
+		{"token", regexp.MustCompile(`\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}`), 0},
+		{"token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}`), 0},
+		{"token", regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`), 0},
+		{"token", regexp.MustCompile(`\bxox[abpsr]-[A-Za-z0-9-]{10,}`), 0},
+		{"token", regexp.MustCompile(`\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}`), 0},
 		// a command line flag: --password x, -token=x
 		{"secret", regexp.MustCompile(`(?i)(?:^|\s)--?(?:password|passwd|pass|token|secret|api[-_]?key)(?:=|\s+)([^\s"']+)`), 1},
 		// key = value, key: value, "key": "value", 'key': 'value', "key"=>"value", {\"key\":\"value\"},

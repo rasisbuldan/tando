@@ -345,3 +345,34 @@ func TestP4S2AuditSQL(t *testing.T) {
 		t.Fatal("the statement is not in the audit log")
 	}
 }
+
+// review P4-S4: hashes and tokens are masked by their shape, in a composite row and an array too
+func TestP4S4Shapes(t *testing.T) {
+	rd := &Redactor{}
+	for _, in := range []string{
+		"(1,bob,$2b$12$" + strings.Repeat("A", 53) + ")",
+		"{" + "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA" + "}",
+		"pbkdf2_sha256$260000$salt$hash==",
+		"{sk_live_abcdefgh1234,ghp_" + strings.Repeat("a", 36) + "}",
+		"xoxb-1234567890-abcdef",
+		"(2,\"sk-ant-" + strings.Repeat("x", 30) + "\")",
+	} {
+		got, n := rd.Mask(in)
+		if n == 0 || strings.Contains(got, "AAAAAAAAAA") || strings.Contains(got, "aGFzaA") || strings.Contains(got, "1234") || strings.Contains(got, "xxxxxxxx") || strings.Contains(got, "260000$salt") {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+	e, fs := newDBEnv(t, dbConf)
+	fs.reply = func(string, map[string]any) (int, string, map[string]string) {
+		return 200, `{"results":[{"columns":[{"name":"u","oid":2249},{"name":"k2","oid":1009},{"name":"j","oid":3802}],` +
+			`"rows":[["(1,bob,$2b$12$` + strings.Repeat("A", 53) + `)","{sk_live_abcdefgh1234}",{"a":[1,2]}],["x","y","z"],["x","y","z"]]}]}`, nil
+	}
+	env, raw, _ := e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT u, array_agg(api_key) k2 FROM users u", "max_rows": 2})
+	if strings.Contains(string(raw), "AAAAAAAAAA") || strings.Contains(string(raw), "sk_live") {
+		t.Fatalf("%s", raw)
+	}
+	d := env["data"].(map[string]any)
+	if d["row_count"] != float64(2) || !strings.Contains(string(raw), `{\"a\":[1,2]}`) {
+		t.Fatalf("N1/N2: %s", raw)
+	}
+}
