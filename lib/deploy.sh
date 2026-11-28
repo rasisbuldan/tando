@@ -944,7 +944,7 @@ prov_detect() {
   case $sha in *[!0-9a-f]*|"") return 0;; esac
   case ${#sha} in 40|64) ;; *) return 0;; esac   # (SHA-1, or a SHA-256 repository)
   br=$(git symbolic-ref --short -q HEAD 2> /dev/null) || br=""
-  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c1-100)
   # tando's own directory is never a change: it exists without its .gitignore until a stage (target, lock, ref cache)
   # (a git too old for the exclude pathspec fails: then count with .tando, never report a clean tree)
   st=$(git status --porcelain -- . ':(exclude).tando' 2> /dev/null) || st=$(git status --porcelain -- . 2> /dev/null) || st=""
@@ -980,7 +980,7 @@ ref_checkout() {
     cur=$(git symbolic-ref --short -q HEAD 2> /dev/null) || cur=""
     [ -z "$cur" ] || [ "$(git rev-parse HEAD 2> /dev/null)" != "$sha" ] || br=$cur
   fi
-  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c1-100)
   tb=${TMPDIR:-/tmp}; case $tb in *[[:space:]]*) tb=/tmp;; esac
   REF_D=$(mktemp -d "$tb/tando-ref.XXXXXX") || die "could not make a temporary directory for --ref"
   if ! git worktree add -q --detach "$REF_D/w" "$sha" > "$TMPD/ref.log" 2>&1; then
