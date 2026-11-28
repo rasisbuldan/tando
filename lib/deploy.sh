@@ -1224,6 +1224,7 @@ ref_stage_times() {
   local ct ts
   ct=$(git -C "$REF_D/w" log -1 --format=%ct "$REF_SHA" 2> /dev/null)
   case $ct in ""|*[!0-9]*) ct=0;; esac
+  # lint: allow RL02 BSD date -r first; GNU date -d only where that fails (Linux CI)
   ts=$(date -u -r "$ct" +%Y%m%d%H%M.%S 2> /dev/null) || ts=$(date -u -d "@$ct" +%Y%m%d%H%M.%S 2> /dev/null) || ts=197001010000.00
   # (touch -t reads the local zone: TZ=UTC; -h: a symlink itself, not its target; a touch without it still sets the files)
   TZ=UTC find "$STAGE" -exec touch -h -t "$ts" {} + 2> /dev/null || TZ=UTC find "$STAGE" -exec touch -t "$ts" {} + 2> /dev/null
