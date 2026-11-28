@@ -28,7 +28,7 @@ ui_init
 . "$TANDO_HOME/lib/args.sh"
 
 # the flags every command shares (lib/args.sh has already refused the ones a command does not take)
-WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN=""
+WITH="" WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN=""
 parse() {
   while [ $# -gt 0 ]; do
     case $1 in
@@ -42,6 +42,7 @@ parse() {
       --all-rows) ALLROWS=1; shift;;   # ls: every app row, also above 50 apps (views.sh)
       --purge) PURGE=1; shift;;
       --show) SHOW=1; shift;;
+      --with) WITH=$2; shift 2;;   # env diff: the second app
       --note) NOTE=$2; shift 2;;   # env set|unset|import: the line for the env changelog
       --verbose) VERBOSE=1; shift;;   # doctor: every program on its own row
       --check) CHECK=1; shift;;       # ls, status: exit 2 when something needs attention
@@ -436,6 +437,7 @@ cmd_env() {
   case $op in
     ls) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_ls; return;;
     log) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_log; return;;
+    diff) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_diff; return;;
   esac
   if [ -n "$NOTE" ]; then   # one line of plain text, at most 200 characters
     case $NOTE in *[[:cntrl:]]*) die "the note must be one line of plain text (no control characters)";; esac

@@ -61,6 +61,7 @@ var defaults = []struct{ key, def, desc string }{
 	{"monitor_cost_cap_ms", "600", "and always above this many ms of CPU a minute (600: 1% of one core)"},
 	{"heartbeat_every", "5", "minutes between heartbeat pings (the URL is set with tando alerts heartbeat)"},
 	{"notify_reboot", "yes", "yes: one notification when the host has restarted"},
+	{"notify_deploys", "off", "on: a notification for each deploy (succeeded, failed or rolled back, with the release, branch and duration) and each manual rollback; <app>.notify_deploys=on for one app. Never carries an env value"},
 	{"name", "-", "host name used in messages (default: the hostname)"},
 }
 
@@ -77,7 +78,7 @@ func lowSeverity(check string) bool {
 
 // textSettings are the settings that are not numbers.
 func textSetting(k string) bool {
-	return k == "name" || k == "notify_reboot" || k == "include_log_lines"
+	return k == "name" || k == "notify_reboot" || k == "notify_deploys" || k == "include_log_lines"
 }
 
 func defaultOf(key string) (string, bool) {
@@ -149,4 +150,10 @@ func (s settings) str(key string) string {
 func (s settings) on(check, app string) bool {
 	v, ok := s.raw(check, app)
 	return !ok || v != "off"
+}
+
+// deploys: deploy notices are wanted for app (its own setting first, else the host's).
+func (s settings) deploys(app string) bool {
+	v, _ := s.raw("notify_deploys", app)
+	return v == "on"
 }

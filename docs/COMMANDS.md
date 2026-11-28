@@ -195,12 +195,21 @@ Example: `tando top --read-only`
 
 ### env
 `tando env ls [app] [--show | --names] [--json]` · `tando env set KEY=VALUE ...` · `tando env set KEY` · `tando env unset KEY ...` ·
-`tando env import [.env]` · `tando env log [n]`; `--note "text"` on set, unset and import. Flags:
-`-a -H --show --names --note --json`. Subcommands: ls (default, 0-1: the app), set (1+), unset (1+),
-import (0-1), log (0-1). `ls` hides the values (`******** (N characters)`); `--show` prints them.
+`tando env import [.env]` · `tando env log [n]` · `tando env diff [.env | --with other-app]`;
+`--note "text"` on set, unset and import. Flags:
+`-a -H --show --names --note --with --json`. Subcommands: ls (default, 0-1: the app), set (1+), unset (1+),
+import (0-1), log (0-1), diff (0-1: a file). `ls` hides the values (`******** (N characters)`); `--show` prints them.
 `ls --names`, and `ls --json` always, read the names only through the agent's `env-names` (no
 value leaves the server; not audited as a reveal, as `env-ls` is; a deploy key is refused it):
 `{"host", "app", "names": ["KEY", ...]}`.
+`diff` compares variable NAMES, never values: a local `.env`-style file (default `.env`, parsed as
+`import` does) with the app, or with `--with` the app with another app (production against a preview).
+Per name: only in the first, only in the second, or `differs`; the agent's `env-diff` compares the
+SHA-256 of each value on the server and answers rows of names and a count (`same`). No value, length
+or hash is printed or comes back to the laptop (a file's lines are sent to the server for the
+comparison, as `import` sends them; `--show` is refused; not audited as a reveal; a deploy key is
+refused it). `--json`: `{"host", "left", "right", "same", "only_left": [...], "only_right": [...],
+"differs": [...]}`.
 Stored on the server (root, 640), never in the release. Before the first `tando up` the values are
 staged on the server and applied when the app is created ("staged for <app>"). After a change the
 app restarts once; a stopped app gets them at `tando start`, an app with nothing deployed at the

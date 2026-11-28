@@ -75,7 +75,7 @@ _tando() {
     stop) subs="" flags="$flags -H -a" args="apps";;
     restart) subs="" flags="$flags -H -a" args="apps";;
     top) subs="" flags="$flags --watch --read-only -H" args="hosts";;
-    env) subs="ls set unset import log" flags="$flags --show --names --json -a -H --note" args="apps";;
+    env) subs="ls set unset import log diff" flags="$flags --show --names --json -a -H --note --with" args="apps";;
     jobs) subs="run log pause resume ls" flags="$flags -H --json -a -n" args="apps";;
     db) subs="psql url studio info" flags="$flags -a -H --show --no-open --json --idle --stop" args="apps";;
     backup) subs="ls now drill restore pull offsite" flags="$flags --json -a -H --yes --show --saved --import --rotate" args="apps";;
