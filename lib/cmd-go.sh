@@ -752,6 +752,7 @@ go_done() {
   [ ${#NX_T[@]} -gt 4 ] && NX_T=("${NX_T[@]:0:4}") NX_C=("${NX_C[@]:0:4}")
   nx_render
   ui_box_close "tando next: every suggestion ${UI_G_MID} tando cheat: the commands that matter"
+  [ ${#P_CMD[@]} -gt 0 ] || return 0   # nothing ran: nothing new to remind of
   [ -n "$(type -t watch_raw)" ] || . "$TANDO_HOME/lib/cmd-alerts.sh"
   setup_safety_hints
 }
@@ -825,6 +826,7 @@ cmd_go() {
   go_flags "$@"
   [ -n "$YES" ] && GO_MODE=yes
   [ "$GO_MODE" = yes ] && GO_YES=1
+  export TANDO_GO_RUN=1   # go and the commands it runs never stop to ask (setup_safety_hints prints its hint)
   if [ -n "$HOST" ]; then A_host=$HOST; GO_GIVEN="$GO_GIVEN host "
   elif [ -f tando.conf ] && conf_load 2> /dev/null && [ -n "$C_host" ] && ! go_given addr; then
     A_host=$C_host; GO_GIVEN="$GO_GIVEN host "

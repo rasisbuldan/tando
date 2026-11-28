@@ -393,7 +393,7 @@ cmd_alerts() {
 # setup_safety_hints: the end of `tando host setup` and `tando go`. Two things a new server lacks
 # that one only misses on the worst day: a heartbeat (the server cannot report its own death) and,
 # with offsite copies on, a recovery key that is saved elsewhere. Short lines under the box. On a
-# terminal (not in CI, not with --yes) the heartbeat is asked for now; otherwise the command is
+# terminal (not in CI, not with --yes, not inside tando go, which must run through) the heartbeat is asked for now; otherwise the command is
 # printed. The key is mentioned once per server (a marker in the client's config), never asked for.
 setup_safety_hints() {
   local hb="" nagged="$CFG/nag/key-$HOST" ask=""
@@ -401,7 +401,8 @@ setup_safety_hints() {
   if watch_raw sudo show 1 > "$TMPD/sh.al" 2> /dev/null; then
     awk -F '\t' '$1 == "heartbeat" { f = 1 } END { exit !f }' "$TMPD/sh.al" || hb=none
   fi
-  if [ -t 0 ] && [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${YES:-}" ] && [ -z "${GO_YES:-}" ]; then ask=1; fi
+  if [ -t 0 ] && [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${YES:-}" ] && [ -z "${GO_YES:-}" ] &&
+     [ -z "${TANDO_GO_RUN:-}" ]; then ask=1; fi
   if [ -n "$hb" ]; then
     echo
     note "No heartbeat: if $HOST goes down, so does its alerting, and nobody is told."
