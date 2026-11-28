@@ -185,7 +185,11 @@ func reuse(li *dash.LockInfo, noOpen bool) int {
 	req.Header.Set("X-Tando-Dash-Key", li.Key)
 	resp, err := c.Do(req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tando-dash: one runs already (pid %d) but does not answer: stop it (kill %d), then start again\n", li.Pid, li.Pid)
+		if isDashPid(li.Pid) {
+			fmt.Fprintf(os.Stderr, "tando-dash: one runs already (pid %d) but does not answer: stop it (kill %d), then start again\n", li.Pid, li.Pid)
+		} else {
+			fmt.Fprintf(os.Stderr, "tando-dash: one runs already but does not answer (its pid %d is not a tando-dash now); stop it, then start again\n", li.Pid)
+		}
 		return 1
 	}
 	defer resp.Body.Close()
@@ -200,6 +204,12 @@ func reuse(li *dash.LockInfo, noOpen bool) int {
 		openBrowser(link)
 	}
 	return 0
+}
+
+// isDashPid: the pid is a tando-dash (never name a pid to kill that is another program)
+func isDashPid(pid int) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	return err == nil && strings.Contains(filepath.Base(strings.TrimSpace(string(out))), "tando-dash")
 }
 
 // openBrowser: the system's opener with the link as one argument (no shell)

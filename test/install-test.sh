@@ -151,4 +151,25 @@ check "I4 a plain http:// --from is refused before anything is fetched (rc=$rc)"
 /bin/bash uninstall.sh --prefix "$P2" > "$E/u2.out" 2>&1
 check "I3 uninstall removes the tree and the launcher" \
   eval '[ ! -e "$P2/lib/tando" ] && [ ! -e "$P2/bin/tando" ] && [ ! -L "$P2/bin/tando" ]'
+
+# I3m: uninstall also removes the menu bar agent, both apps and tando-dash (a throwaway HOME;
+# launchctl is not called), and leaves an app of the same name that is not tando's
+Hu=$E/h-un; Pu=$E/p-un; rm -rf "${Hu:?}" "${Pu:?}"; mkdir -p "$Hu"
+"$ROOT/install.sh" --prefix "$Pu" > "$E/iun.out" 2>&1
+mkdir -p "$Hu/Library/LaunchAgents" "$Hu/Applications/tando.app/Contents" "$Hu/Applications/tando Dashboard.app/Contents" \
+  "$Hu/.local/lib/tando-dash/1.0.0" "$Hu/.local/bin" "$Hu/Applications/Other.app"
+echo x > "$Hu/Library/LaunchAgents/local.tando.menubar.plist"
+echo '<string>local.tando.menubar</string>' > "$Hu/Applications/tando.app/Contents/Info.plist"
+echo '<string>local.tando.dashboard</string>' > "$Hu/Applications/tando Dashboard.app/Contents/Info.plist"
+echo 1.0.0 > "$Hu/.local/lib/tando-dash/1.0.0/VERSION"; ln -s 1.0.0 "$Hu/.local/lib/tando-dash/current"
+ln -s "$Hu/.local/lib/tando-dash/current/tando-dash" "$Hu/.local/bin/tando-dash"
+HOME=$Hu TANDO_CONFIG_DIR=$Hu/cfg TANDO_MENUBAR_NO_LAUNCHCTL=1 /bin/bash "$ROOT/uninstall.sh" --prefix "$Pu" > "$E/u3.out" 2>&1; rc=$?
+left=""
+for f in "$Hu/.local/lib/tando-dash" "$Hu/.local/bin/tando-dash" "$Pu/lib/tando"; do
+  { [ -e "$f" ] || [ -L "$f" ]; } && left="$left $f"
+done
+if [ "$(uname)" = Darwin ]; then for f in "$Hu/Library/LaunchAgents/local.tando.menubar.plist" "$Hu/Applications/tando.app" "$Hu/Applications/tando Dashboard.app"; do { [ -e "$f" ] && left="$left $f"; }; done; fi
+check "I3m uninstall removes the LaunchAgent, both apps and tando-dash (rc=$rc${left:+; left:$left})" eval '[ $rc = 0 ] && [ -z "$left" ]'
+check "I3n it leaves an app that is not tando's" test -d "$Hu/Applications/Other.app"
+
 t_done
