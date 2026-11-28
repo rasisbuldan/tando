@@ -241,7 +241,8 @@ func TestSecondWrite409(t *testing.T) {
 	if st, m := e.act("w409-key-0002", map[string]string{"action": "noop", "host": "a", "app": "web", "confirm": tok}); st != 202 {
 		t.Fatalf("after the first ended: %d %v", st, m)
 	}
-	if br.n.Load() != 3 {
+	// (the 202 returns before the child's goroutine reaches Run: wait for the count, don't sample it)
+	if !until(3*time.Second, func() bool { return br.n.Load() >= 3 }) || br.n.Load() != 3 {
 		t.Fatalf("%d runs", br.n.Load())
 	}
 }

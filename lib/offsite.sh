@@ -319,6 +319,9 @@ restore_from_host() {
     ssh "${SSHO[@]}" "$TARGET" "set -o pipefail; sudo -n $OFFSITE_BIN dr-env $src $a | sudo -n $AGENT_BIN env-set $a" \
       < /dev/null > /dev/null 2> "$TMPD/err" || { ui_step 2 4 env fail "$(agent_msgs < "$TMPD/err" | tail -1)"; ui_box_close; bail 1; }
     ui_step 2 4 env ok "set on $HOST"
+    # (names dr-env left out: said, never silent)
+    grep '^tando-offsite: left out of the env of ' "$TMPD/err" > "$TMPD/left" 2> /dev/null
+    while IFS= read -r wl; do box_say "$UI_YELLOW" "  ${wl#tando-offsite: }"; done < "$TMPD/left"
     agent sudo configure "$a" < "$TMPD/conf" > "$TMPD/cfg"
     kv_read "$TMPD/cfg" link
     for d in $(printf '%s' "$doms" | tr ',' ' '); do

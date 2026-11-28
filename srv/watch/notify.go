@@ -109,7 +109,7 @@ func (w Watch) hostName(cfg settings) string {
 // happened ("tando web1: 1 firing, 2 resolved"), one text line per message, and the events as
 // JSON for the webhook.
 func (w Watch) compose(cfg settings, files []string) composed {
-	var nf, nr, nb, nrs, ne int
+	var nf, nr, nb, nrs, ne, nd, ndf int
 	var text, ev strings.Builder
 	m := composed{host: w.hostName(cfg)}
 	for _, f := range files {
@@ -150,6 +150,16 @@ func (w Watch) compose(cfg settings, files []string) composed {
 				nb++
 				m.hipri = true
 				text.WriteString("ROLLED BACK " + a + ": " + d + "\n")
+			case "deployok":
+				nd++
+				text.WriteString("DEPLOYED " + a + ": " + d + "\n")
+			case "deployfail":
+				ndf++
+				m.hipri = true
+				text.WriteString("DEPLOY FAILED " + a + ": " + d + "\n")
+			case "rollbackman":
+				nb++
+				text.WriteString("ROLLED BACK " + a + " (by hand): " + d + "\n")
 			case "restart":
 				nrs++
 				m.hipri = true
@@ -186,6 +196,8 @@ func (w Watch) compose(cfg settings, files []string) composed {
 	}
 	add(nf, "firing")
 	add(nr, "resolved")
+	add(nd, "deployed")
+	add(ndf, "deploy failed")
 	add(nb, "rolled back")
 	add(nrs, "restarted")
 	if ne > 1 {

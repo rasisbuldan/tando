@@ -125,7 +125,7 @@ check "d3 go test -race ./... ($ntests tests in $ngroups groups at once${short:+
   test "$rc" = 0 -a "$ntests" -gt 0
 
 # d4: the release archive is built in a scratch directory; nothing under addons/ may be in it
-if scripts_out=$("$ROOT/scripts/release.sh" --out "$E/rel" 2>&1); then
+if scripts_out=$("$ROOT/scripts/release.sh" --unsigned --out "$E/rel" 2>&1); then
   tar tzf "$E"/rel/tando-*.tar.gz > "$E/rel.list" 2>&1
   n=$(grep -c '/addons/' "$E/rel.list")
   tot=$(wc -l < "$E/rel.list" | tr -d ' ')

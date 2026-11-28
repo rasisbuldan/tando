@@ -10,6 +10,9 @@ umask 022
 
 R=/opt/tando
 AGENT=$R/bin/tando-agent
+# the root commands of an app's units (systemd's "+") start in tando-hook, which runs the agent with a
+# fixed environment: a "+" command keeps the unit's, and an app's unit holds the app's env
+HOOK=$R/bin/tando-hook
 PROXYD=/usr/lib/systemd/systemd-socket-proxyd   # (idle_stop: in the systemd package)
 LOGS=$R/bin/tando-logs      # logging helper (server/tando-logs)
 KEEP=5                 # releases kept per app (current and last_good are always kept too)
@@ -116,7 +119,7 @@ now() { printf '%(%s)T' -1; }
 # refused when that fails, except the recovery verbs, which must run to bring the apps back.
 if [[ -e $R/bin/.install.pending ]]; then
   case ${1:-} in
-    status|deploy-status|releases|history|busy|info|jobs|domain-ls|domain-check|env-ls|env-names|env-log|logs|log-stats|\
+    status|deploy-status|releases|history|busy|info|jobs|domain-ls|domain-check|env-ls|env-names|env-diff|env-log|logs|log-stats|\
     log-doctor|req-summary|req-tail|req-errors|audit-read|errors|doctor|"")
       [[ ${1:-} == doctor ]] ||
         echo "tando-agent: warning: an install on <host> was cut off between files, so some programs may be old and some new: tando host setup <host> finishes or undoes it" >&2;;
@@ -592,6 +595,7 @@ drop_release() {
   fi
   [[ -d $D/releases/$1 ]] || return 0
   rm -rf --one-file-system "${D:?}/releases/$1"; rm -f "$D/jobs/$1" "$D/start/$1"
+  mig_gc   # (a migration it ran stays in the state, for the rollback warning, until no target is older)
   [[ ${C[recipe]:-} == container ]] && podman rmi -f "localhost/tando-$A:$1" > /dev/null 2>&1
   return 0
 }
@@ -769,7 +773,7 @@ WAKE_DIR=/run/tando-wake
 wake_sock() { echo "$WAKE_DIR/$A.sock"; }
 # wake_mark: there while an idle app's process runs and answers on its port (write_unit); Caddy
 # looks for it to tell a cold start (write_caddy)
-wake_mark() { echo "$WAKE_DIR/$A.up"; }
+wake_mark() { echo "$WAKE_DIR/$A.up"; }   # (tando-hook wake-mark makes and removes it: srv/cmd/tando-hook)
 # svc_restart: restart the app's process (an idle app: stop the proxy and the app, then start the
 # proxy, which starts the app and returns once its port answers)
 svc_restart() {
@@ -1358,7 +1362,7 @@ props() { # port [kind]
     # its slice exists now (the unit's cgroup is made before this runs): the network rules by
     # slice (fw_ctr_load) take its id, which is new when the slice was made again. Fail closed:
     # the unit (the app, its pre-flight, the env check) does not start unless they are loaded
-    echo "ExecStartPre=+$AGENT fw-ctr $A"
+    echo "ExecStartPre=+$HOOK fw-ctr $A"
     printf '%s\n' Type=notify NotifyAccess=all Delegate=yes KillMode=mixed \
       "ExecStop=$AGENT container-stop $A" "MemoryMax=$(mem_cap)" SuccessExitStatus=143 \
       "Environment=PORT=$p" "Slice=$(app_slice)" "OOMScoreAdjust=$(oom_adj)"
@@ -1418,14 +1422,14 @@ write_unit() {
     # mark (wake_mark, as root: +) tells Caddy it runs; it goes when the process stops. Before it
     # starts, the awake governor counts the wake (wake-admit)
     if idle_app; then
-      printf 'ExecCondition=+%s wake-admit %s\n' "$AGENT" "$A"
+      printf 'ExecCondition=+%s wake-admit %s\n' "$HOOK" "$A"
       printf 'ExecStartPost=/bin/bash -c '"'"'for i in {1..%s}; do (exec 3<>/dev/tcp/127.0.0.1/%s) 2> /dev/null && exit 0; sleep 0.1; done; exit 1'"'"'\n' \
         $(( ${C[health_timeout]:-60} * 10 )) "${C[port]}"
-      printf 'ExecStartPost=+/bin/touch %s\nExecStopPost=+/bin/rm -f %s\n' "$(wake_mark)" "$(wake_mark)"
+      printf 'ExecStartPost=+%s wake-mark %s on\nExecStopPost=+%s wake-mark %s off\n' "$HOOK" "$A" "$HOOK" "$A"
     fi
     # (a clean stop resets its start counter, and its journald stops once nothing else of the app
     # runs: idle-stopped)
-    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$AGENT" "$A"; fi
+    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$HOOK" "$A"; fi
     printf 'WorkingDirectory=%s/current\nRestart=on-failure\nRestartSec=2\n' "$D"
     # stop_timeout (default 10 s): how long a stopping process may finish its requests before it
     # is killed; Caddy holds new requests meanwhile (an app that waits for every keep-alive
@@ -1483,6 +1487,9 @@ caddy_proxy() {
   if [[ -n $3 ]]; then echo "		lb_try_duration ${3}s"; echo "		lb_try_interval 100ms"; fi
   # the probe secret (skips the request log) is Caddy's and root's: never handed to an app
   echo "		header_up -X-Tando-Probe"
+  # a preview's password is Caddy's: the branch's code never sees it (a protected preview takes no
+  # bearer token of its own: preview_auth = off for an app that does)
+  [[ -n ${pauth:-} ]] && echo "		header_up -Authorization"
   # the visitor's address, not one the client sent (Caddy replaces X-Forwarded-For itself)
   # (origin mode: the address Caddy decided on, a forwarded one only from the edge's ranges)
   if origin_on && caddy_ge 2 7; then
@@ -1522,6 +1529,55 @@ caddy_proxy() {
     echo "		unhealthy_request_count $mr"
   fi
   echo "	}"
+}
+# preview_auth_site secret cred: the password lines of a preview's site (write_caddy, C, pauth). No
+# Caddy auth module and no bcrypt: a request passes only with the exact header
+# `Authorization: Basic <base64(preview:password)>` (a random 128 bit password, so a slow hash adds
+# nothing, and a header compare costs microseconds where a bcrypt check costs a second of CPU for
+# anyone who sends a header), or when it is tando's own probe: the secret probe header AND a
+# loopback source address (the server itself, or the app's bind_ip). Everything else gets a plain
+# 401. It is a `handle`, the first of the site, so that it answers before the fingerprinted assets,
+# the port and Host 400s and the proxy (a `respond` would sort after them). With no credential
+# (a preview made before link protection, not deployed since) only the probe passes: fail closed.
+preview_auth_site() {
+  local ips="127.0.0.1 ::1" ip b=${C[bind_ip]:-}
+  for ip in ${b//,/ }; do ips+=" $ip"; done
+  echo "	@tandoneed {"
+  if [[ -n $2 ]]; then echo "		not {"; echo "			header Authorization \"Basic $2\""; echo "		}"; fi
+  echo "		not {"; echo "			remote_ip $ips"; echo "			header X-Tando-Probe $1"; echo "		}"
+  echo "	}"
+  echo "	handle @tandoneed {"
+  echo "		header WWW-Authenticate \"Basic realm=\\\"preview\\\"\""
+  echo "		respond 401"
+  echo "	}"
+}
+# the preview's credential: base64 of preview:password (56 characters, ending ==, as a browser sends it), in $D/preview-auth (root 600, never in
+# app.conf, which the status daemon's group reads, and never in a start/ record an app can read)
+valid_cred() { [[ ${1:-} =~ ^[A-Za-z0-9+/]{54}==$ ]]; }
+pv_cred_get() { local c; c=$(sed -n 's/^cred=//p' "$D/preview-auth" 2> /dev/null | head -1); valid_cred "$c" && echo "$c"; return 0; }
+PV_PUT=0   # a pv_cred_put of this run is not settled yet (pv_cred_done / pv_cred_back)
+pv_cred_put() { # cred: atomic; the old file is kept as preview-auth.old until pv_cred_done
+  valid_cred "${1:-}" || return 1
+  rm -f "$D/preview-auth.old"   # (a stale copy of an earlier run is never what is put back)
+  [[ -f $D/preview-auth ]] && cp -p "$D/preview-auth" "$D/preview-auth.old"
+  PV_PUT=1
+  ( umask 077; printf 'cred=%s\n' "$1" > "$D/preview-auth.tmp" ) && chmod 600 "$D/preview-auth.tmp" && mv -f "$D/preview-auth.tmp" "$D/preview-auth"
+}
+# pv_cred_back: only undoes this run's own pv_cred_put (a failed write of a site that put nothing
+# leaves the credential in place)
+pv_cred_back() {
+  ((PV_PUT)) || return 0
+  if [[ -f $D/preview-auth.old ]]; then mv -f "$D/preview-auth.old" "$D/preview-auth"; else rm -f "$D/preview-auth"; fi
+  PV_PUT=0
+}
+pv_cred_done() { rm -f "$D/preview-auth.old"; PV_PUT=0; }
+# the parent's preview_auth, read from its app.conf every time (never a copy in the preview): only
+# exactly "off" turns the password off
+preview_auth_on() { # app (a preview): its parent says on
+  local par=${C[preview_of]:-} x
+  valid_app "$par" || return 0
+  x=$(sed -n 's/^preview_auth=//p' "$R/apps/$par/app.conf" 2> /dev/null | head -1)
+  [[ $x != off ]]
 }
 # Caddy site for the app; validated before reload, the previous file restored on failure.
 # Returns 1 (WC_WHY says why, on stderr too) when it could not be written or Caddy refused it:
@@ -1572,6 +1628,14 @@ write_caddy() {
       read -r acc < "$D/assetlog/${S[current]}.cc"; [[ $acc == none ]] && acc=""
     fi
   fi
+  # a preview asks for a password on every request but tando's own probes (preview_auth_site), unless
+  # its parent says preview_auth = off
+  local pauth="" psec=""
+  if [[ -n ${C[preview_of]:-} ]] && preview_auth_on; then
+    psec=$(sed -n 's/^X-Tando-Probe: \([0-9a-f]\{32,64\}\)$/\1/p' "$PROBE_HDR" 2> /dev/null | head -1)
+    [[ -n $psec ]] || { WC_WHY="the probe header is missing: the preview $A cannot be protected"; echo "tando-agent: $WC_WHY" >&2; return 1; }
+    pauth=1
+  fi
   {
     if [[ -n $split ]]; then echo "(tando-site-$A) {"; else echo "$name {"; fi
     if [[ -n $otl ]]; then origin_tls
@@ -1580,6 +1644,11 @@ write_caddy() {
     [[ -n ${C[bind_ip]:-} ]] && echo "	bind ${C[bind_ip]}"
     # request log for every state of the site; headers and query strings are left out
     [[ -x $LOGS ]] && "$LOGS" caddy-log "$A"
+    # a protected preview: the password check, the 400s and the assets are one `route`, so their
+    # order is the one written here on every Caddy version (a `handle` of the assets could sort
+    # ahead of the password check before Caddy's fix of the order of handles); the route takes the
+    # place of the handles in Caddy's order, so nothing else moves. It closes after the assets
+    [[ -n $pauth ]] && { echo "	route {"; preview_auth_site "$psec" "$(pv_cred_get)"; }
     # compression (compress = off turns it off): Caddy's encode handler wraps every answer of the
     # site; it leaves alone a response that has a Content-Encoding already (an app's own, a
     # precompressed asset), a small one, one that is not text, and a websocket or event stream.
@@ -1639,6 +1708,7 @@ write_caddy() {
       else echo "		file_server {"; echo "			precompressed gzip"; echo "		}"; fi
       echo "	}"
     fi
+    [[ -n $pauth ]] && echo "	}"
     # Before the first release is live ($D/current is made when it switches) a visitor gets a 503
     # "being deployed" page, not a 502 after the hold or a 404. Caddy looks for the link on each
     # request (the file matcher), so the page goes away by itself when the release switches in,
@@ -1952,6 +2022,8 @@ probe() {
   # straight to a port (the pre-flight, adopt's checks): never the secret, the app would learn it
   local hdr=(-H "@$PROBE_HDR")
   [[ " $* " =~ \ https?://(127\.0\.0\.1|localhost|\[::1\]):[0-9] ]] && hdr=()
+  # an adopted app's hand-written site does not strip the header before its app: never sent there
+  [[ ${C[caddy]:-} == external ]] && hdr=()
   [[ -n $unit ]] && n0=$(systemctl show -P NRestarts "$unit")
   # the body only says more about an error answer: without room for it in /tmp (a full disk) the
   # check goes on without it (curl would fail to write it, and a good release be rolled back)
@@ -2034,15 +2106,16 @@ own_listener() {
 # R1: Node can be healthy while Caddy cannot read the files it serves from disk. Fetch through Caddy
 # the first _next/static file the health page links to, and every check_static path (under path).
 static_ok() { # base curl-options...
-  local base=$1 p code paths=()
+  local base=$1 p code paths=() ph=(-H "@$PROBE_HDR")
+  [[ ${C[caddy]:-} == external ]] && ph=()
   shift
   [[ -n ${C[check_static]:-} ]] && read -ra paths <<< "${C[check_static]//,/ }"
-  p=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -m 10 "$@" "$base$(health_path)" |
+  p=$(curl -s -A "$PROBE_UA" "${ph[@]}" -m 10 "$@" "$base$(health_path)" |
     grep -o "${C[path]:-}/_next/static/[^\"' <>]*" | head -1)
   [[ -n $p ]] && paths+=("${p#"${C[path]:-}"}")
   for p in "${paths[@]}"; do
     for _ in 1 2 3; do
-      code=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
+      code=$(curl -s -A "$PROBE_UA" "${ph[@]}" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
       [[ $code == 200 ]] && break
       sleep 0.5
     done
@@ -2056,12 +2129,15 @@ static_ok() { # base curl-options...
 # SW_MOVED tells whether the link had moved (then the caller must go back: the new release may be
 # what runs); "" (no release left) stops the app.
 switch_to() {
-  SW_MOVED=0
+  SW_MOVED=0 SW_ASSETS=""
   if [[ -z $1 ]]; then
     systemctl stop "tando-$A"; rm -f "$D/current" "$D/live"; st current ""
     workers_follow
     return
   fi
+  # (SW_ASSETS: the attempt, not its success: assets_link can fail after it replaced same-name files
+  # (disk or inodes full at the spec write), and fail() must then put the live release's back)
+  SW_ASSETS=$1
   # (not all shared: its .spec goes, so Caddy mounts no prefix for it and the app answers them all,
   # never an older release's file at a path this one has)
   assets_link "$1" || { rm -f "$D/assetlog/$1.spec"
@@ -2111,6 +2187,7 @@ dsec() { local x=$1; [[ $x == *.* ]] || x=$x.0; echo $((10#${x%.*} * 10 + 10#${x
 hist() { # id kind result note; phase seconds come from P
   local d=$(( $(ds) - ${P[started_ds]:-$(ds)} + $(dsec "${P[t_build]:-0}") + $(dsec "${P[t_upload]:-0}") ))
   local total="$((d / 10)).$((d % 10))"
+  HIST_TOTAL=$total   # (deploy_notice reads it)
   # a line cut off by a crash or a full disk must not swallow this one
   [[ -s $D/history.tsv && $(tail -c1 "$D/history.tsv" | od -An -c | tr -d ' ') != '\n' ]] && echo >> "$D/history.tsv"
   # (a 13th field, the release command's seconds, only for a deploy that ran one)
@@ -2151,7 +2228,7 @@ op_trailer() {
   if [[ ${P[id]:-} == "$id" && ${P[result]:-} == running && ${P[started]:-0} == "$since" ]]; then
     pg phase done result "$res" message "${P[message]:-${S[outcome_note]:-}}"
   fi
-  hist_has "$id" "$kind" "$since" || { fp "$kind.hist" && hist "$id" "$kind" "$res" "${S[outcome_note]:-}"; } || return 1
+  hist_has "$id" "$kind" "$since" || { fp "$kind.hist" && hist "$id" "$kind" "$res" "${S[outcome_note]:-}" && deploy_notice "$id" "$kind" "$res"; } || return 1
   # (job units that could not be written: not done; recovery syncs them again, tando-watch asks)
   { fp "$kind.jobs" && jobs_follow; } || { echo "tando-agent: the job units of $A could not be updated yet: recovery retries" >&2; return 1; }
   [[ $kind == deploy && $res != ok && $res != superseded ]] && fp "$kind.drop" && drop_release "$id"
@@ -2296,9 +2373,12 @@ assets_link() {
   while IFS=$'\t' read -r dir url; do
     [[ -n $dir ]] || continue
     src=$rel/$dir root=$D/assets$url
+    # (a prefix that leaves the shared directory, a ".." that got past configure: nothing is linked there)
+    [[ $(readlink -m "$root") == "$(readlink -m "$D/assets")"/* ]] || return 1
     # (a tree tando will not share fails the whole link: its prefix must not be mounted, or an
     # older release's files would answer paths the live release has)
-    [[ $(readlink -f "$src") == "$src" ]] || return 1
+    # (resolved against the resolved release: /opt/tando or its apps/ may itself be a symlink)
+    [[ $(readlink -f "$src") == "$(readlink -f "$rel")/$dir" ]] || return 1
     # at most ASSETS_MAX files per tree: root's work per deploy stays bounded
     (($(find "$src" -type f | head -n $((ASSETS_MAX + 1)) | wc -l) <= ASSETS_MAX)) ||
       { echo "tando-agent: $dir has over $ASSETS_MAX files: not shared (the app answers them)" >&2; return 1; }
@@ -2346,7 +2426,7 @@ assets_link() {
   # every listed file is there: only then does Caddy serve the prefix
   local miss; miss=$(cd "$D/assets" && while IFS= read -r f; do [[ -f $f ]] || echo "$f"; done < "$L/$id" | head -1)
   [[ -z $miss ]] || { echo "tando-agent: asset $miss of release $id could not be linked" >&2; return 1; }
-  [[ -f $L/$id.spec ]] || { printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
+  [[ -f $L/$id.spec ]] || { fp imp.assets3 && printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
   ASSETS_DONE=$id
   return 0
 }
@@ -2431,12 +2511,31 @@ assets_sample() {
   [[ -n ${dir:-} ]] || return 0
   f=$(find "$rel/$dir" -type f ! -path $'*\n*' ! -path '*[%?# ]*' -printf '%P\n' -quit)
   [[ -n $f ]] || return 0
-  cc=$(curl -s -m 5 -A "$PROBE_UA" -H "@$PROBE_HDR" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
+  # (straight to the app's port: never the probe secret, the app would learn it and, for a preview,
+  # it opens the password)
+  cc=$(curl -s -m 5 -A "$PROBE_UA" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
     tr -d '\r' | awk -F': ' 'tolower($1) == "cache-control" { sub(/^[^:]*: */, ""); print; exit }')
   [[ -n $cc ]] || return 0
   [[ $cc =~ ^[A-Za-z0-9=,._\ -]{1,200}$ ]] || cc=none
   install -d -m 700 -o root -g root "$D/assetlog" &&
     printf '%s\n' "$cc" > "$D/assetlog/$id.cc" || true
+}
+# mig_gc: the seq_ and migbase_ of releases that are no longer listed (pruned or dropped after a failed
+# deploy) and that migrated go once their seq is below every listed release's: no rollback target is
+# older than them any more (migx rows say nothing for them). Until then they stay: a rollback
+# to an older release that is still kept must warn about them (releases, cmd_releases_verb)
+mig_gc() {
+  local k i first min=0 qs
+  first=$(releases_by_seq | head -n 1)
+  [[ -n $first ]] || return 0
+  qs=${S[seq_$first]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] && min=$((10#$qs))
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]'); do
+    i=${k#migrated_}
+    valid_id "$i" && [[ ! -e $D/releases/$i && ! -L $D/releases/$i ]] || continue
+    qs=${S[seq_$i]:-}
+    # (migrated_ and prerelease_ stay: tando history shows them; seq_ and migbase_ are what migx rows need)
+    [[ $qs =~ ^[0-9]{1,9}$ ]] && ((10#$qs < min)) && unset "S[seq_$i]" "S[migbase_$i]"
+  done
 }
 prune() {
   local i n=0 keep
@@ -2450,12 +2549,15 @@ prune() {
       # (one that never served, or failed, gets no skew window: its shared files go with it;
       # verified, rolledback and superseded ones served real pages)
       case ${S[status_$i]:-} in verified|rolledback|superseded) ;; *) rm -f "$D/assetlog/$i" "$D/assetlog/$i".*;; esac
-      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[seq_$i]" "S[git_$i]" "S[migrated_$i]" "S[prerelease_$i]"
+      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[git_$i]"
+      # (one that changed the schema keeps its record: a rollback to an older kept release still warns; mig_gc)
+      [[ ${S[migrated_$i]:-} == yes ]] || unset "S[seq_$i]" "S[migrated_$i]" "S[prerelease_$i]" "S[migbase_$i]"
       [[ ${C[recipe]:-node} == container ]] && podman rmi -f "localhost/tando-$A:$i" > /dev/null 2>&1
     fi
   done
   # settings staged by a configure a day ago or more (a deploy whose upload never came)
   [[ -d $D/confs ]] && find "$D/confs" -maxdepth 1 -type f -mmin +1440 ! -name "${S[staged]:-none}" -delete 2> /dev/null
+  mig_gc
   save "$D/state" S
   # the pruned releases' files whose skew window ended (the site mounts the live release's
   # prefixes only: it does not change)
@@ -2715,6 +2817,29 @@ watch_notice() {
   f="$WATCH_INBOX/$(now).$A.$2"
   printf '%s\t%s\t%s\t%s\n' "$1" "$A" "$2" "$SAN" > "$f.tmp" 2> /dev/null && mv -f "$f.tmp" "$f"
   systemctl -q is-active tando-watch.timer 2> /dev/null && systemctl start --no-block tando-watch.service 2> /dev/null
+  return 0
+}
+
+# deploy_notice id kind result: opt-in (alerts set notify_deploys=on, or <app>.notify_deploys=on)
+# notice of how a deploy or a rollback ended, for tando-watch to send through the alert channels:
+# deployok, deployfail (failed, or rolled back by itself) or rollbackman (a rollback that went
+# through). The text is built here from ids, the branch, the duration and tando's own one-line
+# reason; never from the environment. Written once, with the history line; a failure here never
+# fails the operation. Not for a superseded deploy.
+deploy_notice() {
+  local id=$1 kind=$2 res=$3 pv=${S[git_$1]:-} br="" t ac=/opt/tando/alerts.conf
+  grep -qsE '^([a-z][a-z0-9-]*\.)?notify_deploys=on$' "$ac" || return 0
+  [[ $pv =~ ^([0-9a-f]{7})[0-9a-f]{33}:[0-9]+:(.+)$ ]] && br="${BASH_REMATCH[2]}@${BASH_REMATCH[1]}"
+  case $kind:$res in
+    deploy:ok) t="release $id live (${br:+$br, }${HIST_TOTAL:-?}s)"; watch_notice deployok "$id" "$t";;
+    deploy:failed|deploy:rolledback)
+      t="release $id failed${br:+ ($br)}: ${S[outcome_note]:-no reason recorded}"
+      watch_notice deployfail "$id" "${t:0:220}";;
+    rollback:ok) watch_notice rollbackman "$id" "now on $id${br:+ ($br)}";;
+    rollback:failed|rollback:rolledback)
+      watch_notice deployfail "$id" "rollback to $id failed: ${S[outcome_note]:-no reason recorded}"
+      ;;
+  esac
   return 0
 }
 
@@ -3811,6 +3936,8 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       backup_window=*) [[ ${kv#*=} =~ ^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "bad backup_window: like 01:00-05:00"; H[backup_window]=${kv#*=};;
       backup_jobs=1|backup_jobs=2|backup_jobs=3|backup_jobs=4) H[backup_jobs]=${kv#*=};;
       backup_drill=monthly|backup_drill=off) H[backup_drill]=${kv#*=};;
+      backup_interval=*) backup_interval_ok "${kv#*=}" || die "bad backup_interval: daily (the default), or 5m to 23h like 30m, 1h, 6h"
+        H[backup_interval]=${kv#*=};;
       job_slots=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,2}$ ]] || die "bad job_slots: 1 to 999 job runs at once"; H[job_slots]=${kv#*=};;
       mem_overcommit=*) [[ ${kv#*=} =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || die "bad mem_overcommit: like 1.5 (0: no check)"; H[mem_overcommit]=${kv#*=};;
       idle_awake=*) [[ ${kv#*=} =~ ^[0-9]{1,3}$ ]] && ((${kv#*=} <= 100)) || die "bad idle_awake: 0 to 100 (% of the apps with idle_stop counted as awake)"; H[idle_awake]=${kv#*=};;
@@ -3821,7 +3948,10 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       tls=off|tls=internal|tls=auto) H[tls]=${kv#*=};;
       domain_tls=off|domain_tls=internal|domain_tls=auto) H[domain_tls]=${kv#*=};;
       public_port=*) [[ ${kv#*=} =~ ^[0-9]{0,5}$ ]] || die "bad public_port"; H[public_port]=${kv#*=};;
-      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"; H[unit_drop]=${kv#*=};;
+      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"
+        # (without them every command of an app's units would run as root, with the app's env)
+        [[ ,${kv#*=}, =~ ,(User|Group|NoNewPrivileges), ]] && die "unit_drop cannot drop ${BASH_REMATCH[1]}: an app never runs as root"
+        H[unit_drop]=${kv#*=};;
       postgres=yes|podman=yes|python=yes|node=yes) [[ " ${feats[*]-} " == *" ${kv%=yes} "* ]] || feats+=("${kv%=yes}");;
       postgres_version=*) pg_repin "${kv#*=}"; feats+=(postgres);;   # after a manual upgrade (pg_repin)
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
@@ -4059,6 +4189,7 @@ EOF
     step queries ok "$RT_DETAIL"
   fi
   step apps run
+  env_names_warn   # (first: a later step that fails does not hide it)
   # settings such as tls change every site: re-render them. O(apps), not O(apps squared): the units
   # and sites are written first (only what changed), then one daemon-reload and one Caddy reload
   # for all of them (DR_FLAG, WC_STAGE), and only when something changed
@@ -4087,7 +4218,34 @@ EOF
   systemctl is-active -q tando-firewall.service || systemctl start tando-firewall.service ||
     die "tando-firewall.service did not start: sudo journalctl -u tando-firewall -n 20 shows why"
   step apps ok "$n app$( ((n == 1)) || echo s); $CORE_DETAIL"
+  local rold; rold=$(root_lines_old)
+  [[ -z $rold ]] || echo "tando-agent: warning: units still run a root command with the app's env: ${rold//$'\n'/ } (run tando host setup again; tando doctor)" >&2
   echo ok=1
+}
+# root_lines_old: the units with an app's env (EnvironmentFile=) that have a root command ("+" or
+# "!") not started by tando-hook: written by an agent from before it, or by an older one since
+root_lines_old() {
+  local f
+  for f in /etc/systemd/system/tando-*.service; do
+    [[ -f $f && ! -L $f ]] && grep -q '^EnvironmentFile=' "$f" || continue
+    grep -E '^Exec[A-Za-z]+=[-@:|+!]*[+!]' "$f" | grepq -vE "^Exec[A-Za-z]+=[-@:|+!]*[+!]$HOOK( |\$)" && echo "${f##*/}"
+  done
+  return 0
+}
+# env_names_warn: (host setup) an app whose env file holds a name env set refuses now (written
+# before it did): the app and the names on stderr, never a value. Its units no longer pass it to a
+# root command (tando-hook); the app's own processes still get it until it is unset.
+env_names_warn() {
+  local f a nm ef
+  for f in "$R"/apps/*/env "$R"/staged/*/env; do
+    a=${f%/env}; a=${a##*/}
+    valid_app "$a" || continue
+    nm=$(env_refused_names "$f")
+    ef=$(sed -n 's/^env_file=//p' "${f%/env}/app.conf" 2> /dev/null | head -1)
+    if [[ $ef == /* ]]; then ef=$(env_refused_names "$ef"); [[ -z $ef ]] || nm="${nm:+$nm }$ef"; fi
+    [[ -z $nm ]] || echo "tando-agent: warning: the env of $a has $nm, which an app's env may not hold now (no root command reads it; the app's own processes still get it): tando env unset $nm -a $a" >&2
+  done
+  return 0
 }
 
 # write_if_changed file: stdin into file, only when it differs (a re-run touches nothing)
@@ -4257,6 +4415,12 @@ cmd_doctor() {
   if [[ -e $R/bin/.install.pending ]]; then
     row check fail "install" "an install was cut off between files, so some programs on <host> may be old and some new: tando host setup <host> finishes or undoes it"
   fi
+  # units of apps written by an agent from before tando-hook (or an older one since): a root command
+  # there gets the app's env
+  local rold; rold=$(root_lines_old)
+  if [[ -n $rold ]]; then
+    row check fail "root hooks" "$(grep -c . <<< "$rold") unit(s) run a root command with the app's env (${rold//$'\n'/ }): tando host setup <host> rewrites them"
+  else row check ok "root hooks" "every root command of an app's units starts tando-hook"; fi
   for name in agent gate logs metrics watch status daemon offsite host studio; do
     case $name in
       agent) file=$AGENT want=${1:-};;
@@ -4625,7 +4789,7 @@ cmd_configure() {
     "C[cpu]" "C[tasks]" "C[max_conns]" "C[max_requests]" "C[stop_timeout]" "C[hold]" "C[priority]" \
     "C[db_statement_timeout]" "C[db_idle_tx_timeout]" "C[db_temp_limit]" "C[db_pool]" "C[db_direct]" \
     "C[release]" "C[release_shell]" "C[release_timeout]" "C[release_backup]" "C[job_timeout]" "C[assets]" "C[job_spread]" "C[job_missed]" "C[spa]" "C[compress]" "C[idle_stop]" \
-    "C[tmp_size]" "C[io]" "C[disk]" "C[response_timeout]" "C[body_max]" "C[cold_timeout]" "C[preview_skip]" "C[preview_ttl]" "C[preview_env]" "C[preview_release]" "C[node_lite]" "C[skew_window]"
+    "C[tmp_size]" "C[io]" "C[disk]" "C[response_timeout]" "C[body_max]" "C[cold_timeout]" "C[preview_skip]" "C[preview_ttl]" "C[preview_env]" "C[preview_release]" "C[preview_auth]" "C[node_lite]" "C[skew_window]"
   local line
   while IFS= read -r line; do
     k=${line%%=*} v=${line#*=}; [[ $line == *=* ]] || { k=$line v=""; }
@@ -4644,16 +4808,19 @@ cmd_configure() {
       release_timeout) [[ $v =~ ^[1-9][0-9]{0,3}$ ]] && ((v <= 3600)) || die "bad release_timeout: $v (seconds, 1 to 3600)";;
       release_backup) [[ $v == on || $v == off ]] || die "bad release_backup: $v (on or off)";;
       health) [[ $v =~ ^/[A-Za-z0-9._~/?=\&%-]*$ ]] || die "bad health path: $v";;
-      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ ]] || die "bad path: $v (like /shop)";;
+      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ && /$v/ != */../* && /$v/ != */./* ]] || die "bad path: $v (like /shop)";;
       spa) [[ $v =~ ^(true|false)$ ]] || die "spa must be true or false";;
       compress) [[ $v =~ ^(on|off)$ ]] || die "compress must be on or off";;
       # previews (docs/COMMANDS.md "Preview apps"): the parent's rules, and a preview's own marks
       preview_skip) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$ && ${#v} -le 500 ]] || die "bad preview_skip: $v (env names, comma separated)";;
       preview_env) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$ && ${#v} -le 1000 ]] || die "bad preview_env: $v (env names, comma separated)";;
       preview_release) [[ $v == on || $v == off ]] || die "bad preview_release: $v (on or off)";;
+      preview_auth) [[ $v == on || $v == off ]] || die "bad preview_auth: $v (on or off)";;
       preview_ttl) preview_secs "$v" > /dev/null && (($(preview_secs "$v") <= 7776000)) || die "bad preview_ttl: $v (like 7d or 12h; 90 days at most)";;
-      preview_of) valid_app "$v" || die "bad preview_of: $v";;
-      preview_expires) [[ $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
+      # (a preview's marks: only preview-up sets them, when it makes the app; an admin's configure of
+      # another app cannot turn it into a preview of one that has no password, or the reverse)
+      preview_of) [[ -n ${CONF_CREATE_ONLY:-} ]] && valid_app "$v" || die "bad preview_of: $v";;
+      preview_expires) [[ -n ${CONF_CREATE_ONLY:-} && $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
       idle_stop) [[ $v =~ ^(on|off)$ || $v =~ ^[1-9][0-9]{0,3}[smh]$ ]] || die "bad idle_stop: $v (like 6h, 10m, 30s; on = 6h; off)";;
       # Caddy's limits per request of the app (write_caddy): how long it waits for the answer's
       # headers, the largest request body, and how long a visitor waits for an idle app to start
@@ -4767,6 +4934,11 @@ cmd_configure() {
     v=$(int_norm "$v")
     C[$k]=$v
   done <<< "$input"
+  # a preview's link protection is its parent's choice, read when its site is written (never the
+  # branch's own tando.conf: the branch is unreviewed code); its credential comes only from
+  # preview-up (the agent's environment, never the client's input), checked before it is written
+  [[ -z ${CONF_PREVIEW_CRED:-} ]] || { [[ -n ${CONF_CREATE_ONLY:-} && -n ${C[preview_of]:-} ]] && valid_cred "$CONF_PREVIEW_CRED"; } ||
+    die "bad preview credential"
   release_ok
   # the admin's settings (profile, bind_ip, egress_ip) stay as they were unless tando.conf gives
   # them (none: cleared); a deploy key (tando ci) cannot change them. A preview made by its
@@ -4911,6 +5083,8 @@ cmd_configure() {
     : > "$D/history.tsv"
     save "$D/state" S && save "$D/app.conf" C || die "could not write the app's files (disk full?)"
     rm -f "$D/.creating"
+    [[ -z ${CONF_PREVIEW_CRED:-} ]] || pv_cred_put "$CONF_PREVIEW_CRED" || die "could not write the preview's password"
+    unset CONF_PREVIEW_CRED
     # (both given back now: the rest of a new app's configure, its units, Caddy site and a
     # daemon-reload, took long enough with many apps that parallel new apps waited over 60 s here)
     flock -u 8; exec 3>&-
@@ -5304,6 +5478,13 @@ cmd_run_activation() {
     S[status_$id]=bad
     # the live release's settings: never this release's (applied at the switch: put back)
     conf_copy LC C
+    # (a failed switch_to linked this release's changed files into the shared assets before the link
+    # moved: the live release's own files are put back, as revert does)
+    if [[ ${SW_ASSETS:-} == "$id" && -n $prev && $prev != "$id" ]]; then
+      ASSETS_DONE=""
+      # (when that fails too its spec goes, and the site is written again so that it mounts no prefix for it)
+      assets_link "$prev" || { rm -f "$D/assetlog/$prev.spec"; write_caddy > /dev/null 2>&1 || true; }
+    fi
     { fp fail.start_back && start_back "$prev" && { ((!CONF_PUT)) || conf_put; }; } ||
       echo "tando-agent: could not put back the live release's settings (disk full?)" >&2
     db_follow   # (the role's limits: the live release's again, when the release command had this one's)
@@ -5416,7 +5597,7 @@ cmd_run_activation() {
     if ((prerel)) && [[ -n ${TANDO_FORCE_BACKUP:-} ]]; then
       echo "tando-agent: the pre-release backup failed; going on (--force): $(tail -c 300 "$D/backup.err" | tr '\n' ' ')" >&2
     else
-      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')${prerel:+ (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)}"
+      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')$( ((prerel)) && echo " (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)")"
     fi
   fi
   # the release command (migrations): after the pre-flight passed and the backup was taken, before
@@ -5433,7 +5614,7 @@ cmd_run_activation() {
       local fp1; fp1=$(schema_fp)
       if [[ $fp0 == "?" || $fp1 == "?" ]]; then st "migrated_$id" "?"
       elif [[ $fp0 == "$fp1" ]]; then st "migrated_$id" no
-      else st "migrated_$id" yes; fi
+      else st "migrated_$id" yes; st "migbase_$id" "$prev"; fi   # (migbase: the release it ran on, for migx rows)
       st "prerelease_$id" "$bk"
     fi
     pg t_release "$(el "$t")" phase switch
@@ -5651,9 +5832,11 @@ import_release() {
   [[ -n $prev ]] && { fp imp.unshare; unshare_release "$rel" "$group" || fail "copy failed: could not copy a shared file"; }
   release_own "$rel" "$group" || fail "chown failed"
   open_public "$rel"
+  # (against the resolved release: /opt/tando or its apps/ may be a symlink, and readlink -f resolves it)
+  local relr; relr=$(readlink -f "$rel") || relr=$rel
   while IFS= read -r -d '' l; do
     bad=$(readlink -f "$l") || bad=/
-    [[ $bad == "$rel"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
+    [[ $bad == "$relr"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
   done < <(find "$rel" -type l -print0)
   bad=$(find "$rel" -name '.env*' -print -quit)
   [[ -z $bad ]] || fail "secret file in release: ${bad#"$rel"/}"
@@ -6162,7 +6345,7 @@ make_writable() { # release dir
     [[ -L $rel/$d ]] && fail "writable directory $d is a symlink in the release"
     [[ -e $rel/$d && ! -d $rel/$d ]] && fail "writable path $d is not a directory"
     mkdir -p "$rel/$d"
-    [[ $(readlink -f "$rel/$d") == "$rel/$d" ]] || fail "writable directory $d goes through a symlink"
+    [[ $(readlink -f "$rel/$d") == "$(readlink -f "$rel")/$d" ]] || fail "writable directory $d goes through a symlink"
     chown -RhP "$AU:$AU" "$rel/$d"
     chmod -R u+w "$rel/$d"
   done
@@ -6174,12 +6357,13 @@ make_writable() { # release dir
 # its sandbox too: as_app_unit), and root only writes their output stream into its own 700 directory.
 
 BK=/var/backups/tando
+INTERVAL_KEEP=24   # interval backups (backup_interval in host.conf) kept per app, besides the dailies
 PRERELEASE_KEEP=3   # pre-release backups kept per app (release command + database); the disk stays bounded
 
 has_backup_data() { [[ -n ${C[data]:-} || -n ${C[data_dir]:-} || ${C[database]:-} == postgres ]]; }
 # (adopt: the full backup `tando adopt` took before it changed anything; its data restores like
 # any other, adopt undo needs its record, it is never pruned and never copied offsite)
-valid_backup() { [[ $1 =~ ^[0-9]{8}-[0-9]{6}-(daily|predeploy|manual|safety|final|adopt)$ ]]; }
+valid_backup() { [[ $1 =~ ^[0-9]{8}-[0-9]{6}-(daily|interval|predeploy|manual|safety|final|adopt)$ ]]; }
 as_app() { (cd / && exec runuser -u "$AU" -- "$@"); }   # cwd / : root's cwd may be private
 # as_app_unit [-p prop]... cmd...: the same, inside the app's sandbox (props backup) and its slice:
 # it sees only what the app sees, so a symlink the app planted cannot make it read anything the app
@@ -6263,7 +6447,9 @@ backup_take() { # kind -> prints the backup id (and sets BK_ID); the caller hold
   { printf 'kind=%s\ncreated=%s\nseq=%s\n' "$kind" "$(now)" "$(bk_seq)" && { [[ -z ${BK_WARN:-} ]] || printf 'warning=%s\n' "$BK_WARN"; } &&
       { [[ -z ${BK_RELEASE:-} ]] || printf 'release=%s\n' "$BK_RELEASE"; }; } > "$tmp/meta" &&
     sync -f "$tmp/meta" && mv "$tmp" "$dir" || { rm -rf "$tmp"; echo "could not write the backup (disk full?)" >&2; return 1; }
-  st last_backup "$(now)"
+  # (an interval backup does not count: last_backup is the daily's, so the "no backup for 50 h" alert
+  # and doctor still see a broken daily run)
+  [[ $kind == interval ]] || st last_backup "$(now)"
   backup_prune "$id"
   offsite_kick "$id"
   BK_ID=$id
@@ -6285,7 +6471,7 @@ offsite_fetch() {
   "$R/bin/tando-offsite" fetch "$A" "$1" > /dev/null || die "could not fetch backup $1 from offsite storage"
 }
 
-# keep the newest 7 daily backups plus the newest of each of the 4 weeks before them,
+# keep the newest 7 daily backups (and INTERVAL_KEEP interval backups) plus the newest of each of the 4 weeks before them,
 # the newest 5 of each other kind, and every final backup
 backup_prune() { # [id just taken: never pruned, whatever its name says after a clock set back]
   local i kind week weeks=" " nweeks=0 ndaily=0 keep
@@ -6305,6 +6491,7 @@ backup_prune() { # [id just taken: never pruned, whatever its name says after a 
           week=$(date -d "${i:0:8}" +%G-%V)
           if [[ $weeks != *" $week "* ]] && ((nweeks < 4)); then weeks+="$week "; nweeks=$((nweeks + 1)); keep=1; fi
         fi;;
+      interval) count[interval]=$(( ${count[interval]:-0} + 1 )); (( count[interval] <= INTERVAL_KEEP )) && keep=1;;
       predeploy)
         # a pre-release backup (it names its release): the newest PRERELEASE_KEEP; the others of the kind, 5
         if [[ -n $(sed -n 's/^release=//p' "$BK/$A/$i/meta" 2> /dev/null | head -1) ]]; then
@@ -6338,12 +6525,12 @@ bk_order() {
 cmd_backup_run() { # app kind: the timer (daily), `tando backup now` (manual)
   need_root; app "$1"
   local kind=${2:-manual} id
-  [[ $kind == daily || $kind == manual ]] || die "bad backup kind"
+  [[ $kind == daily || $kind == manual || $kind == interval ]] || die "bad backup kind"
   has_backup_data || die "$A has no data or database to back up"
   lock 3600
   load "$D/state" S
   # (a held app's data stays as it is: no daily backup; one by hand is allowed)
-  [[ $kind == daily && -n ${S[hold]:-} ]] && { echo "skipped=held"; return 0; }
+  [[ $kind == daily || $kind == interval ]] && [[ -n ${S[hold]:-} ]] && { echo "skipped=held"; return 0; }
   # (the daily run's outcome, for the backup ping of tando-watch: docs/MONITORING.md, "From
   # outside". backup_take runs in this shell, not $(...): a subshell does not keep the handler
   # that lets this verb outlive a dropped ssh session, and its first write would end the backup)
@@ -6576,6 +6763,72 @@ EOF
   ((WIC_CHANGED)) && systemctl daemon-reload
   systemctl -q is-enabled tando-backups.timer 2> /dev/null && systemctl -q is-active tando-backups.timer ||
     systemctl enable -q --now tando-backups.timer
+  backup_interval_install
+}
+# backup_interval (host.conf): an app with PostgreSQL (its own or a data node's) and backup = daily
+# is also backed up every N minutes or hours: tando-backups-interval.timer (OnBootSec and
+# OnUnitActiveSec: N after the last run) starts tando-backups-interval.service (backup-interval).
+# The default, daily, installs no timer. The recovery point is then at most that interval (plus the
+# time a backup takes); INTERVAL_KEEP of them are kept per app, the dailies as before.
+backup_interval_ok() { # value: daily, or 5m..23h
+  [[ $1 == daily ]] && return 0
+  [[ $1 =~ ^([1-9][0-9]{0,2})([mh])$ ]] || return 1
+  local n=${BASH_REMATCH[1]}
+  if [[ ${BASH_REMATCH[2]} == m ]]; then ((n >= 5 && n <= 59)); else ((n >= 1 && n <= 23)); fi
+}
+backup_interval_span() { # -> the systemd time span ("30min", "1h"); fails for daily
+  local v=${H[backup_interval]:-daily}
+  [[ $v == daily ]] && return 1
+  backup_interval_ok "$v" || return 1
+  [[ $v == *m ]] && echo "${v%m}min" || echo "$v"
+}
+backup_interval_install() {
+  local span u=/etc/systemd/system/tando-backups-interval
+  if span=$(backup_interval_span); then
+    WIC_CHANGED=0
+    write_if_changed "$u.service" <<EOF
+[Unit]
+Description=tando: interval backups of the apps with PostgreSQL
+
+[Service]
+Type=oneshot
+ExecStart=$AGENT backup-interval
+EOF
+    write_if_changed "$u.timer" <<EOF
+[Unit]
+Description=tando: interval backups, every $span
+
+[Timer]
+OnBootSec=$span
+OnUnitActiveSec=$span
+
+[Install]
+WantedBy=timers.target
+EOF
+    ((WIC_CHANGED)) && systemctl daemon-reload
+    systemctl -q is-enabled tando-backups-interval.timer 2> /dev/null && ((WIC_CHANGED == 0)) ||
+      systemctl enable -q --now tando-backups-interval.timer
+    ((WIC_CHANGED)) && systemctl restart tando-backups-interval.timer
+  elif [[ -f $u.timer || -f $u.service ]]; then
+    systemctl disable -q --now tando-backups-interval.timer 2> /dev/null
+    rm -f "$u.timer" "$u.service"; systemctl daemon-reload
+  fi
+  return 0
+}
+cmd_backup_interval() { # the interval timer's run: one app after the other (backup-run takes each app's lock)
+  need_root
+  load "$R/host.conf" H
+  local f a n=0 bad=0
+  backup_interval_span > /dev/null || { echo "started=0"; return 0; }
+  for f in "$R"/apps/*/app.conf; do
+    [[ -f $f ]] && grepq -x 'backup=daily' "$f" && grepq -x 'database=postgres' "$f" || continue
+    a=${f%/app.conf}; a=${a##*/}
+    n=$((n + 1))
+    "$AGENT" backup-run "$a" interval > /dev/null 2>&1 || bad=$((bad + 1))
+  done
+  echo "started=$n"
+  echo "failed=$bad"
+  ((bad == 0))
 }
 cmd_backup_all() {
   need_root
@@ -6831,6 +7084,7 @@ cmd_backup_drill_all() {
 # tando-previews.timer) destroys it. Its code is deployed like any app's (the parent's deploy key
 # may deploy it: tando-gate mirrors the key list, srv/gate).
 PREVIEW_MAX=10
+PREVIEW_USER=preview   # the basic auth user name of every protected preview
 preview_secs() { # 7d, 12h, 30m, 90s -> seconds
   [[ ${1:-} =~ ^([1-9][0-9]{0,3})([smhd])$ ]] || return 1
   local n=${BASH_REMATCH[1]}
@@ -6843,6 +7097,15 @@ preview_env_parents() {
 }
 valid_preview_name() { # parent preview
   [[ $2 == "$1"-* ]] && valid_app "$2" && [[ ${2#"$1"-} =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+# preview_pass_new: PV_PASS (32 hex characters, 128 bits) and PV_CRED (base64 of preview:PV_PASS, what
+# a browser sends as `Authorization: Basic ...`). The plaintext goes to the caller's stdout once and
+# is never logged
+preview_pass_new() {
+  PV_PASS=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [[ $PV_PASS =~ ^[0-9a-f]{32}$ ]] || return 1
+  PV_CRED=$(printf '%s:%s' "$PREVIEW_USER" "$PV_PASS" | base64 | tr -d '\n')
+  valid_cred "$PV_CRED" || { PV_PASS="" PV_CRED=""; return 1; }
 }
 preview_sched_install() {
   WIC_CHANGED=0
@@ -6914,7 +7177,14 @@ cmd_preview_up() { # parent preview [ttl]
     # (the redirections inside the subshell: on the subshell itself bash keeps the original fds in 10 and 11,
     # and configure's lock on the Caddy sites uses fd 11. PATH: the gate runs the agent with a short one)
     # (fd 12 closed in it: the lock stays this process's, never a child's that outlives it)
-    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1; cmd_configure "$pv" ) ||
+    # (a preview is protected with a password of its own from its first site on, unless the parent
+    # says preview_auth = off: the credential goes to configure in its environment, never as input)
+    local pc=""
+    if [[ ${PC[preview_auth]:-on} != off ]]; then
+      preview_pass_new || { rm -f "$sf"; die "could not make a password for the preview"; }
+      pc=$PV_CRED
+    fi
+    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1 CONF_PREVIEW_CRED="$pc"; cmd_configure "$pv" ) ||
       { rm -f "$sf"; die "could not create the preview $pv"; }
     rm -f "$sf"
     # the parent's env: only what the parent lists in preview_env (none by default: a branch nobody
@@ -6925,7 +7195,7 @@ cmd_preview_up() { # parent preview [ttl]
     app "$parent"; local -A E=(); env_load E
     # shellcheck disable=SC2034  # PE is read by env_save through its nameref
     for k in "${!E[@]}"; do
-      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
+      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! env_name_refused "$k" && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
         PE[$k]=${E[$k]}; copied=$((copied + 1))
       else skipped=$((skipped + 1)); fi
     done
@@ -6934,9 +7204,22 @@ cmd_preview_up() { # parent preview [ttl]
     preview_sched_install || echo "tando-agent: could not enable tando-previews.timer: previews will not expire by themselves" >&2
   else
     app "$pv"; lock 120
-    C[preview_expires]=$(($(now) + secs)); save "$D/app.conf" C
+    C[preview_expires]=$(($(now) + secs))
+    save "$D/app.conf" C
+    # a preview made before link protection gets its password now (the parent says on), and its site
+    # is written again: it follows the parent's preview_auth as it is now (an unchanged deploy writes
+    # no site). write_caddy changes nothing and reloads nothing when the site is the same
+    if [[ ${PC[preview_auth]:-on} != off && -z $(pv_cred_get) ]]; then
+      preview_pass_new || die "could not make a password for the preview"
+      pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+    fi
+    write_caddy || { pv_cred_back; die "Caddy rejected the site of $pv (${WC_WHY:-no reason given})"; }
+    pv_cred_done
   fi
   echo "preview=$pv"; echo "parent=$parent"; echo "created=$new"; echo "expires=$(sed -n 's/^preview_expires=//p' "$R/apps/$pv/app.conf")"
+  # the plaintext password, once, to an admin (a deploy key's session never gets it: CI logs may be public)
+  if [[ -n ${PV_PASS:-} && ${SUDO_USER:-root} != tando-d-* ]]; then echo "auth_user=$PREVIEW_USER"; echo "auth_password=$PV_PASS"; fi
+  [[ ${PC[preview_auth]:-on} == off ]] && echo "auth=off" || echo "auth=on"
   echo "env_copied=$copied"; echo "env_skipped=$skipped"; echo "link=$(link)"
 }
 cmd_preview_ls() { # [parent]
@@ -6957,6 +7240,24 @@ cmd_preview_rm() { # parent preview
   valid_preview_name "$1" "${2:-}" || die "bad preview name: ${2:-(none)}"
   [[ -f $R/apps/$2/app.conf ]] && grepq -x "preview_of=$1" "$R/apps/$2/app.conf" || die "$2 is not a preview of $1"
   cmd_destroy "$2" purge
+}
+# preview-password parent preview: a new password for a protected preview (the old one stops
+# working at once). The plaintext is printed once. An admin's verb: the gate has no such verb for a
+# deploy key, and a deploy key's session is refused here too. Atomic: the old credential is kept
+# until Caddy accepted the new site, and put back when it did not
+cmd_preview_password() {
+  need_root
+  valid_app "${1:-}" || die "invalid app name"
+  valid_preview_name "$1" "${2:-}" || die "bad preview name: ${2:-(none)}"
+  [[ ${SUDO_USER:-root} != tando-d-* ]] || die "a deploy key cannot read or change a preview's password"
+  [[ -f $R/apps/$2/app.conf ]] && grepq -x "preview_of=$1" "$R/apps/$2/app.conf" || die "$2 is not a preview of $1"
+  app "$2"; lock 120
+  preview_auth_on || die "preview_auth = off on $1: its previews have no password"
+  preview_pass_new || die "could not make a password"
+  pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+  write_caddy || { pv_cred_back; die "Caddy rejected the new site config; the old password still works (${WC_WHY:-no reason given})"; }
+  pv_cred_done
+  echo "preview=$2"; echo "auth_user=$PREVIEW_USER"; echo "auth_password=$PV_PASS"
 }
 cmd_preview_sweep() {
   need_root
@@ -8223,7 +8524,7 @@ cmd_db_studio_stop() { # [app]: end the app's helpers; without one every token a
 # shell-put <app>: the command of `tando ssh <app> -- cmd` arrives hex-encoded on stdin (never in
 # an argv: sudo's and systemd-run's command lines are readable in /proc) and waits in a root-only
 # file under /run/tando/shell; `shell <app> @<token>` hands it to the unit as a credential
-SHELL_Q=/run/tando/shell
+SHELL_Q=/run/tando/shell   # (tando-hook shell-done removes a command from it: srv/cmd/tando-hook)
 cmd_shell_put() {
   need_root; app "$1"
   local hex="" t f
@@ -8280,7 +8581,7 @@ cmd_shell() {
     # sudo, systemd-run or bash carries it; the file goes when the unit stops
     # shellcheck disable=SC2016 # expanded by the shell inside the unit
     exec systemd-run --quiet "$mode" --wait --collect --unit="tando-$A-shell-$$" \
-      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+/bin/rm -f $qf" \
+      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+$HOOK shell-done $A ${hex#@}" \
       /bin/bash --norc --noprofile -c '. "$CREDENTIALS_DIRECTORY/cmd"'
   fi
   if [[ -n $cmd ]]; then
@@ -8608,10 +8909,31 @@ cmd_releases_verb() {
   cmd_releases "$@"
   # did the release command change the schema: "mig <id> yes|no|? <pre-release backup id or ->",
   # for the releases that have a record (a release command on an app with a database)
-  local i
+  local i q
   for i in $(releases_by_seq | tac); do
     if [[ -n ${S[migrated_$i]:-} ]]; then row mig "$i" "${S[migrated_$i]}" "${S[prerelease_$i]:--}"; fi
   done
+  # a release that changed the schema and then failed is dropped (its directory is gone) but its
+  # migration stays in the database: "migx <id> <pre-release backup id or -> <after>", <after> the
+  # newest release still listed that is older than it (a damaged seq counts as 0, as releases_by_seq
+  # sorts it); every rollback target at or below <after> is older than the migration
+  # (rollback_schema_check). One that shares <after> with another comes in the order of its seq.
+  # srv/status (verb_releases.go, migxRows) makes the same rows.
+  local k a ord qs
+  ord=$(releases_by_seq)
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]' | sort); do
+    i=${k#migrated_}
+    [[ ${S[$k]} == yes && ${S[seq_$i]:-} =~ ^[0-9]{1,9}$ ]] && valid_id "$i" && [[ $'\n'$ord$'\n' != *$'\n'"$i"$'\n'* ]] || continue
+    a=${S[migbase_$i]:-}   # the release it ran on, when still listed (after a rollback that is not the newest older one)
+    if [[ -z $a || $'\n'$ord$'\n' != *$'\n'"$a"$'\n'* ]]; then
+      a=""
+      for q in $ord; do
+        qs=${S[seq_$q]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] || qs=0
+        ((10#$qs < 10#${S[seq_$i]})) && a=$q
+      done
+    fi
+    [[ -n $a ]] && echo "$((10#${S[seq_$i]})) $i $a"
+  done | sort -k1,1n -k2,2 | while read -r _ i a; do row migx "$i" "${S[prerelease_$i]:--}" "$a"; done
   skew_rows
   [[ -n ${C[origin]:-} ]] && row origin "${C[origin]}"
   return 0
@@ -8684,6 +9006,33 @@ env_save() { # array [file, default $D/env]
   rm -f "$tmp"; return 1
 }
 
+# env_name_refused name: not allowed in an app's env, whatever the value. This list is not the
+# boundary: tando-hook is (no root command of an app's units gets the app's env, and as_app_unit,
+# exec_container read it as data only). It holds the names no app needs that steer bash (its startup
+# file, options and function imports, how it splits and globs: a root bash script's, were one ever
+# to get the env again), and the values systemd gives a stop command, which an env file overrides
+# and tando-hook passes on to job-end and idle-stopped. The loader's names (LD_PRELOAD for jemalloc,
+# LD_LIBRARY_PATH for vendored libraries), PATH, NODE_OPTIONS, PYTHONPATH, ENV, MALLOC_* stay the
+# app's: they reach only its own processes, which run as its user.
+env_name_refused() {
+  case $1 in
+    BASH_ENV|BASH_FUNC_*|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE) return 0;;
+    SERVICE_RESULT|EXIT_CODE|EXIT_STATUS) return 0;;
+  esac
+  return 1
+}
+# env_refused_names file: the names in it that env_name_refused refuses (names only, never a
+# value), space-separated
+env_refused_names() {
+  local line k out=""
+  [[ -f $1 && ! -L $1 ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == *=* ]] || continue
+    k=${line%%=*}; k=${k#export }; k=${k//[[:space:]]/}
+    [[ $k =~ ^[A-Za-z0-9_%]{1,64}$ ]] && env_name_refused "$k" && out+=" $k"
+  done < <(head -c 1048576 -- "$1" 2> /dev/null)   # (bounded: an adopted file may be the app's)
+  echo "${out# }"
+}
 protected_key() {
   case $1 in
     PORT|HOME|TANDO_DATA_DIR|DATABASE_PATH) return 0;;
@@ -8944,6 +9293,56 @@ cmd_env_names() {
   done < "$f" | sort -u
 }
 
+# env-diff <left> <right>: how two environments differ, by NAME. Each side is an app, or "-" for
+# KEY=VALUE lines on stdin (the laptop's .env file; at most one side). Rows: `envdiff only-left
+# <KEY>`, `envdiff only-right <KEY>`, `envdiff differs <KEY>`, then same=<n> left=<n> right=<n>.
+# Whether a variable differs is decided here, by comparing the SHA-256 of each value; neither a
+# value nor a hash is ever printed, so the answer can go to a laptop or a dashboard. Read-only and
+# not audited as a reveal (like env-names).
+envdiff_side() { # side ARRAY: fills ARRAY[KEY]=sha256 of the value
+  local -n _h=$2
+  local -A _e=()
+  local line k v
+  _h=()
+  if [[ $1 == - ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      k=${line%%=*} v=${line#*=}
+      [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad line on stdin (KEY=VALUE)"
+      _e[$k]=$v
+    done
+  else
+    valid_app "$1" || die "invalid app name"
+    local D
+    if [[ ! -e $R/apps/$1 && -f $R/staged/$1/env ]]; then D=$R/staged/$1
+    else app "$1"; fi
+    declare -A E=()
+    [[ -f $D/env ]] && env_load E
+    for k in "${!E[@]}"; do _e[$k]=${E[$k]}; done
+  fi
+  for k in "${!_e[@]}"; do
+    _h[$k]=$(printf '%s' "${_e[$k]}" | sha256sum)
+    _h[$k]=${_h[$k]%% *}
+  done
+}
+cmd_env_diff() {
+  need_root
+  (($# == 2)) || die "env-diff: two sides (an app or - for stdin)"
+  [[ $1 != - || $2 != - ]] || die "env-diff: only one side can be stdin"
+  local -A HL=() HR=()
+  envdiff_side "$1" HL
+  envdiff_side "$2" HR
+  local k v same=0
+  {
+    for k in "${!HL[@]}"; do
+      if [[ -z ${HR[$k]+x} ]]; then echo "only-left $k"
+      elif [[ ${HL[$k]} != "${HR[$k]}" ]]; then echo "differs $k"; fi
+    done
+    for k in "${!HR[@]}"; do [[ -n ${HL[$k]+x} ]] || echo "only-right $k"; done
+  } | sort | while read -r k v; do row envdiff "$k" "$v"; done
+  for k in "${!HL[@]}"; do [[ -n ${HR[$k]+x} && ${HL[$k]} == "${HR[$k]}" ]] && same=$((same + 1)); done
+  echo "same=$same"; echo "left=${#HL[@]}"; echo "right=${#HR[@]}"
+}
+
 # env_edit op: apply stdin to E (set/unset), or list E (ls); returns 1 when there is nothing to save
 env_edit() {
   local line k
@@ -8958,6 +9357,7 @@ env_edit() {
         k=${line%%=*}
         [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad key: $k"
         protected_key "$k" && die "$k is set by tando"
+        env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of bash or one systemd sets)"
         no_ctrl "${line#*=}" || die "control characters in the value of $k"
         E[$k]=${line#*=}
       done;;
@@ -9339,10 +9739,10 @@ sync_jobs() {
              printf 'ExecStart=%s run-job %s %s\nWorkingDirectory=%s\nTimeoutStartSec=%s\n' "$AGENT" "$A" "$n" "$(job_dir)" "$to"
              # the run's start and end are recorded by the agent as root (a hook that fails changes
              # nothing: "-"; "+": outside the job's sandbox): the history and the log of the run
-             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$AGENT" "$A" "$n" "$AGENT" "$A" "$n"
+             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$HOOK" "$A" "$n" "$HOOK" "$A" "$n"
              # a time of the timer that passed while a run was still going on is skipped, not run
              # at once when that run ends (job-due: systemd would start the job right away)
-             printf 'ExecCondition=+%s job-due %s %s\n' "$AGENT" "$A" "$n"
+             printf 'ExecCondition=+%s job-due %s %s\n' "$HOOK" "$A" "$n"
              props - job
              echo "# end"
            } > "$f.service.new" && [[ $(tail -1 "$f.service.new") == "# end" ]] &&
@@ -10141,14 +10541,14 @@ case $verb in
   data-link|data-unlink|db-link) audit "$verb" -;;
   data-db) audit "$verb" "${2:-}";;
   db-remote-set) audit "$verb" "${1:-}";;
-  preview-up|preview-rm) audit "$verb" "${2:-}";;
+  preview-up|preview-rm|preview-password) audit "$verb" "${2:-}";;
 esac
 # Verbs that change an app run to their end when the ssh session that started them drops: the
 # next write to the closed connection would otherwise kill the agent half-way (an app stopped
 # for a restore and never started again, a new env never checked). Their output then goes
 # nowhere. (A handler, not an ignored signal: the commands they run keep the default.)
 case $verb in
-  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|backup-drill|hold|release)
+  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release)
     trap 'exec > /dev/null 2>&1' PIPE HUP;;
 esac
 case $verb in
@@ -10178,6 +10578,7 @@ case $verb in
   env-unset) cmd_env unset "$@";;
   env-ls) cmd_env ls "$@";;
   env-names) cmd_env_names "$@";;
+  env-diff) cmd_env_diff "$@";;
   env-log) cmd_env_log "$@";;
   start|stop|restart) cmd_svc "$verb" "$@";;
   hold) cmd_hold "$@";;
@@ -10202,12 +10603,14 @@ case $verb in
   container-stop) cmd_container_stop "$@";;
   destroy) cmd_destroy "$@";;
   backup-run) cmd_backup_run "$@";;
+  backup-interval) cmd_backup_interval;;   # the interval backups (tando-backups-interval.service)
   backup-all) cmd_backup_all;;   # the backup queue (tando-backups.service)
   backup-drill) cmd_backup_drill "$@";;
   origin-update) cmd_origin_update "$@";;   # the daily refresh of the edge's ranges (tando-origin.service)
   backup-drill-all) cmd_backup_drill_all;;   # the monthly drills (tando-drill.service)
   preview-up) cmd_preview_up "$@";;
   preview-ls) cmd_preview_ls "$@";;
+  preview-password) cmd_preview_password "$@";;
   preview-rm) cmd_preview_rm "$@";;
   preview-sweep) cmd_preview_sweep;;   # tando-previews.service, hourly
   assets-sweep) cmd_assets_sweep || exit 1;;     # tando--assetsweep.service, every 15 minutes

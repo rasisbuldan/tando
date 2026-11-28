@@ -49,6 +49,7 @@ Limits
   preview_ttl     how long a preview app lives, like 7d, 12h (default 7d; tando preview)
   preview_env     env names a preview gets: API_BASE, FEATURE_FLAGS (default none; never DATABASE_URL)
   preview_skip    env names a preview does not get: STRIPE_SECRET_KEY, SMTP_PASSWORD
+  preview_auth    off: a preview link needs no password (default on: HTTP basic auth, tando preview password)
   preview_release on: a preview runs the release command (migrations) too (default off)
   tmp_size        the app's /tmp and /var/tmp, in memory (default 64M)
   io              disk read and write MB/s, 1-99999 (default none)

@@ -66,7 +66,7 @@ lib/cmd-next.sh          lint ui-test e2e-cli e2e-ease
 lib/cmd-open.sh          lint ui-test e2e-cli e2e-ease
 lib/cmd-requests.sh      lint ui-test e2e-cli e2e-logs
 lib/cmd-restore.sh       lint ui-test e2e-cli e2e-data e2e-offsite
-lib/cmd-preview.sh       lint ui-test e2e-cli e2e-ci e2e-data
+lib/cmd-preview.sh       lint ui-test e2e-cli e2e-ci e2e-data e2e-previewauth
 lib/cmd-ssh.sh           lint ui-test e2e-cli e2e
 lib/cmd-top.sh           lint ui-test e2e-cli e2e-top
 lib/cmd-snapshot.sh      lint ui-test e2e-cli e2e-status e2e-top
@@ -96,7 +96,7 @@ srv/tools/*              go
 srv/README.md            lint
 
 # ---- packaging, examples, docs
-install.sh               lint install-test e2e-bootstrap e2e-ref
+install.sh               lint install-test e2e-bootstrap e2e-ref e2e-signed
 uninstall.sh             lint install-test e2e-bootstrap
 Makefile                 lint install-test
 scripts/*                lint install-test go e2e-bootstrap
@@ -117,7 +117,8 @@ bench/*                  lint
 
 # ---- add-ons (shipped on their own, never in the main archive)
 addons/dashboard/*       dashboard-test
-scripts/release.sh       dashboard-test
+scripts/release.sh       dashboard-test e2e-signed
+lib/release-keys         install-test addon-test e2e-signed
 scripts/release-dashboard.sh dashboard-test addon-test
 
 # ---- the tests themselves
@@ -156,8 +157,11 @@ test/e2e-neighbours.sh   e2e-neighbours lint
 test/e2e-guardrails.sh   e2e-guardrails lint
 test/e2e-proxy.sh        e2e-proxy lint
 test/e2e-skew.sh         e2e-skew lint
+test/e2e-hookenv.sh      e2e-hookenv lint
+test/e2e-previewauth.sh  e2e-previewauth lint
 test/e2e-origin.sh       e2e-origin lint
 test/e2e-upgrade.sh      e2e-upgrade lint
+test/e2e-signed.sh       e2e-signed lint
 test/e2e-datanode.sh     e2e-datanode lint
 test/e2e-ctl.sh          e2e-ctl lint
 test/e2e-ctl-deploy.sh   e2e-ctl-deploy lint

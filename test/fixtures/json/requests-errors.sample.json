@@ -1,0 +1,28 @@
+{
+ "host": "web-1",
+ "app": "shop",
+ "window_s": 900,
+ "errors": [
+  {
+   "t": 1795818653,
+   "status": 502,
+   "ms": 31.5,
+   "method": "GET",
+   "path": "/api/items/7"
+  },
+  {
+   "t": 1795818713,
+   "status": 500,
+   "ms": 900.2,
+   "method": "POST",
+   "path": "/cart\"x"
+  },
+  {
+   "t": 1795818743,
+   "status": 504,
+   "ms": 10001,
+   "method": "GET",
+   "path": "/a b"
+  }
+ ]
+}

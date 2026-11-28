@@ -55,6 +55,7 @@ configure() {
     [ -n "${C_preview_skip:-}" ] && printf 'preview_skip=%s\n' "$C_preview_skip"
     [ -n "${C_preview_env:-}" ] && printf 'preview_env=%s\n' "$C_preview_env"
     [ -n "${C_preview_release:-}" ] && printf 'preview_release=%s\n' "$C_preview_release"
+    [ -n "${C_preview_auth:-}" ] && printf 'preview_auth=%s\n' "$C_preview_auth"
     [ -n "${C_tmp_size:-}" ] && printf 'tmp_size=%s\n' "$C_tmp_size"
     [ -n "${C_io:-}" ] && printf 'io=%s\n' "$C_io"
     [ -n "${C_disk:-}" ] && printf 'disk=%s\n' "$C_disk"
@@ -1144,7 +1145,7 @@ PROV="" PROV_N=0
 # repository with a commit (else ""), PROV_N = the files git status lists in the app directory (changed, staged, or
 # untracked and not ignored). With --ref: the ref's commit, no changes.
 prov_detect() {
-  local sha br n
+  local sha br n st
   PROV="" PROV_N=0
   if [ -n "$REF_SHA" ]; then PROV="$REF_SHA:0:${REF_BRANCH:--}"; return 0; fi
   command -v git > /dev/null 2>&1 || return 0
@@ -1153,7 +1154,10 @@ prov_detect() {
   [ ${#sha} = 40 ] || return 0
   br=$(git symbolic-ref --short -q HEAD 2> /dev/null) || br=""
   br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
-  n=$(git status --porcelain -- . 2> /dev/null | wc -l | tr -d ' ')
+  # tando's own directory is never a change: it exists without its .gitignore until a stage (target, lock, ref cache)
+  # (a git too old for the exclude pathspec fails: then count with .tando, never report a clean tree)
+  st=$(git status --porcelain -- . ':(exclude).tando' 2> /dev/null) || st=$(git status --porcelain -- . 2> /dev/null) || st=""
+  n=$(printf '%s\n' "$st" | sed '/^$/d' | wc -l | tr -d ' ')
   case $n in ""|*[!0-9]*) n=0;; esac
   [ "$n" -le 999999 ] || n=999999
   PROV="$sha:$n:${br:--}" PROV_N=$n
