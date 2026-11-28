@@ -22,6 +22,7 @@ type fakeStudio struct {
 	tokens   map[string]bool
 	reply    func(path string, body map[string]any) (int, string, map[string]string) // status, JSON, headers
 	paths    []string
+	sessionApp string // (a studio that answers another app)
 }
 
 func (f *fakeStudio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,8 +35,15 @@ func (f *fakeStudio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.sessions = append(f.sessions, body)
 		tok := fmt.Sprintf("tok%d", len(f.sessions))
 		f.tokens[tok] = true
+		app := "shop" // the code names its app, as the studio binds them (code-<app>-<n>)
+		if c, _ := body["code"].(string); strings.HasPrefix(c, "code-") {
+			app = strings.Split(c, "-")[1]
+		}
+		if f.sessionApp != "" {
+			app = f.sessionApp
+		}
 		f.mu.Unlock()
-		fmt.Fprintf(w, `{"token":%q,"app":"shop","mode":"agent"}`, tok)
+		fmt.Fprintf(w, `{"token":%q,"app":%q,"mode":"agent"}`, tok, app)
 		return
 	}
 	ok := f.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
@@ -67,8 +75,9 @@ func newDBEnv(t *testing.T, conf string) (*tenv, *fakeStudio) {
 	t.Cleanup(func() { srv.Close() })
 	port := ln.Addr().(*net.TCPAddr).Port
 	stub := filepath.Join(t.TempDir(), "tando")
-	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s.argv\nn=1\necho '{\"url\":\"http://127.0.0.1:%d/#c=code00001&app=shop\"}'\n"+
-		"while read -r verb app; do n=$((n+1)); echo \"{\\\"url\\\":\\\"http://127.0.0.1:%d/#c=code0000$n&app=$app\\\"}\"; done\n", stub, port, port)
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s.argv\nn=1\nsleep ${STUB_FIRST:-0}\necho \"{\\\"url\\\":\\\"http://127.0.0.1:%d/#c=code-$3-00001&app=$3\\\"}\"\n"+
+		"while read -r verb app; do n=$((n+1)); [ -f %s.cross ] && echo \"{\\\"url\\\":\\\"http://127.0.0.1:%d/#c=code-shop-x000$n&app=shop\\\"}\"; "+
+		"echo \"{\\\"url\\\":\\\"http://127.0.0.1:%d/#c=code-$app-0000$n&app=$app\\\"}\"; done\n", stub, port, stub, port, port)
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +116,7 @@ func TestDBQuery(t *testing.T) {
 	}
 	// the session: mode agent, the app's db_extensions and db_deny
 	sess := fs.sessions[0]
-	if sess["mode"] != "agent" || fmt.Sprint(sess["db_deny"]) != "[public.sessions]" || fmt.Sprint(sess["db_extensions"]) != "[pg_partman]" || sess["code"] != "code00001" {
+	if sess["mode"] != "agent" || fmt.Sprint(sess["db_deny"]) != "[public.sessions]" || fmt.Sprint(sess["db_extensions"]) != "[pg_partman]" || sess["code"] != "code-shop-00001" {
 		t.Fatalf("session: %v", sess)
 	}
 	// the SQL is in the audit log, never in argv
@@ -176,7 +185,7 @@ func TestDBSessionAndLimits(t *testing.T) {
 	fs.tokens = map[string]bool{} // the studio restarted: every token is gone
 	fs.mu.Unlock()
 	env, raw, _ := e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT 1"})
-	if errCode(env) != "" || len(fs.sessions) != 2 || fs.sessions[1]["code"] != "code00002" {
+	if errCode(env) != "" || len(fs.sessions) != 2 || fs.sessions[1]["code"] != "code-shop-00002" {
 		t.Fatalf("a new session after the old one ended: %s (%d sessions)", raw, len(fs.sessions))
 	}
 	for i := 0; i < 8; i++ {
@@ -246,4 +255,78 @@ func TestDBPolicyAdmin(t *testing.T) {
 	if fs.sessions[0]["mode"] != "agent" || !contains(fs.paths, "/api/policy") {
 		t.Fatalf("%v %v", fs.sessions, fs.paths)
 	}
+}
+
+// review P4-S0: a session is the app's it is used for: concurrent first calls of two apps, a link
+// minted for another app, a studio answering another app
+func TestP4S0AppBound(t *testing.T) {
+	conf := dbConf + "app.web-1/blog = logs, db\napp.web-1/blog.db_deny = public.secrets\n"
+	for round := 0; round < 4; round++ {
+		e, fs := newDBEnv(t, conf)
+		t.Setenv("STUB_FIRST", "0.3")
+		done := make(chan string, 2)
+		for _, app := range []string{"shop", "blog"} {
+			go func(app string) {
+				env, _, _ := e.call("db_query", map[string]any{"app": app, "sql": "SELECT 1"})
+				done <- app + ":" + errCode(env)
+			}(app)
+		}
+		<-done
+		<-done
+		fs.mu.Lock()
+		for _, ses := range fs.sessions {
+			code := ses["code"].(string)
+			app := strings.Split(code, "-")[1]
+			wantDeny := "[public.sessions]"
+			if app == "blog" {
+				wantDeny = "[public.secrets]"
+			}
+			if fmt.Sprint(ses["db_deny"]) != wantDeny {
+				t.Fatalf("round %d: a session of %s with the policy of another app: %v", round, app, ses)
+			}
+		}
+		fs.mu.Unlock()
+	}
+	// a mint answered first with a link of another app: that link is never used for blog
+	e, fs := newDBEnv(t, conf)
+	e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT 1"})
+	_ = os.WriteFile(e.s.o.Tando+".cross", nil, 0o644)
+	if env, raw, _ := e.call("db_query", map[string]any{"app": "blog", "sql": "SELECT 1"}); errCode(env) != "" {
+		t.Fatalf("%s", raw)
+	}
+	if last := fs.sessions[len(fs.sessions)-1]; !strings.HasPrefix(last["code"].(string), "code-blog-") {
+		t.Fatalf("blog's session opened with %v", last["code"])
+	}
+	// a studio that answers a session of another app: refused, never used
+	e2, fs2 := newDBEnv(t, conf)
+	fs2.sessionApp = "shop"
+	if env, _, _ := e2.call("db_query", map[string]any{"app": "blog", "sql": "SELECT 1"}); errCode(env) != ecInternal {
+		t.Fatalf("%v", env)
+	}
+}
+
+// review P4-S1: a new db_deny opens a new session with it
+func TestP4S1Policy(t *testing.T) {
+	e, fs := newDBEnv(t, dbConf)
+	e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT 1"})
+	_ = writeConf(filepath.Join(e.dir, "mcp.conf"), strings.Replace(dbConf, "public.sessions", "public.sessions, public.api_keys", 1))
+	e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT 1"})
+	if len(fs.sessions) != 2 || fmt.Sprint(fs.sessions[1]["db_deny"]) != "[public.sessions public.api_keys]" {
+		t.Fatalf("%v", fs.sessions)
+	}
+}
+
+// review P4-S3: two apps of one host at once, under -race
+func TestP4S3Concurrent(t *testing.T) {
+	e, _ := newDBEnv(t, dbConf+"app.web-1/blog = logs, db\n")
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			app := []string{"shop", "blog"}[i%2]
+			e.call("db_schema", map[string]any{"app": app})
+		}(i)
+	}
+	wg.Wait()
 }

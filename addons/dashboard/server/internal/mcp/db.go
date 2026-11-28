@@ -39,20 +39,38 @@ var reStudioURL = regexp.MustCompile(`^http://127\.0\.0\.1:([0-9]{1,5})/#c=([A-Z
 type studioLineMsg struct {
 	port int
 	code string
+	app  string // the app the code was minted for (the link's &app=)
 	err  string
 }
 
 // forward: one host's studio child
 type forward struct {
-	mu     sync.Mutex // one mint at a time
+	mu     sync.Mutex // one mint at a time, from the child's first line on (review P4-S0)
 	host   string
 	stdin  *os.File
 	lines  chan studioLineMsg
 	done   chan struct{}
 	pgid   int
-	port   int
-	tokens map[string]string // app -> session token
-	timer  *time.Timer
+	tokens map[string]string // app and its policy's digest -> session token (fw.mu)
+
+	tmu   sync.Mutex // port and timer (review P4-S3)
+	port  int
+	timer *time.Timer
+}
+
+func (f *forward) getPort() int {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	return f.port
+}
+
+func (f *forward) ended() bool {
+	select {
+	case <-f.done:
+		return true
+	default:
+		return false
+	}
 }
 
 type forwards struct {
@@ -128,6 +146,7 @@ func (s *Server) startForward(host, app string) (*forward, *ErrBody) {
 			if mm := reStudioURL.FindStringSubmatch(m.URL); mm != nil {
 				l.port, _ = strconv.Atoi(mm[1])
 				l.code = mm[2]
+				l.app = strings.TrimPrefix(mm[3], "&app=")
 			} else if m.Error != "" {
 				l.err = sanitizeLine(m.Error, 300)
 			} else {
@@ -153,8 +172,12 @@ func (s *Server) startForward(host, app string) (*forward, *ErrBody) {
 	return f, nil
 }
 
-// code: a one-time code of the studio for app (the child's first line, or a mint)
-func (s *Server) studioCode(host, app string) (*forward, string, *ErrBody) {
+// studioCode: a one-time code of the studio for app (the child's first line, or a mint). The
+// caller that starts the child holds f.mu before the forward is published, so no other call can
+// read its first line; every line is checked against the app it was asked for (review P4-S0); a
+// wait that ends (the call's own context, 45 s) fails this call only, never the shared forward
+// (P4-S5).
+func (s *Server) studioCode(ctx context.Context, host, app string) (*forward, string, *ErrBody) {
 	for try := 0; try < 2; try++ {
 		s.fw.mu.Lock()
 		if s.fw.byHost == nil {
@@ -162,19 +185,20 @@ func (s *Server) studioCode(host, app string) (*forward, string, *ErrBody) {
 		}
 		f := s.fw.byHost[host]
 		first := false
-		if f == nil {
+		if f == nil || f.ended() {
 			var e *ErrBody
 			if f, e = s.startForward(host, app); e != nil {
 				s.fw.mu.Unlock()
 				return nil, "", e
 			}
+			f.mu.Lock() // (before it is published: its first line is this call's)
 			s.fw.byHost[host] = f
 			first = true
 		}
 		s.fw.mu.Unlock()
-		f.mu.Lock()
 		if !first {
-			for len(f.lines) > 0 {
+			f.mu.Lock()
+			for len(f.lines) > 0 { // (a late line of an earlier ask)
 				<-f.lines
 			}
 			if _, err := f.stdin.WriteString("mint " + app + "\n"); err != nil {
@@ -182,42 +206,60 @@ func (s *Server) studioCode(host, app string) (*forward, string, *ErrBody) {
 				continue
 			}
 		}
-		t := time.NewTimer(studioReady)
-		select {
-		case l := <-f.lines:
-			t.Stop()
-			f.mu.Unlock()
-			if l.err != "" {
-				e := newErr(ecInternal, "tando db studio refused (its line is in untrusted_detail)", "call db_info; a person runs `tando db studio` to see why", false)
-				if strings.Contains(l.err, "no database") || strings.Contains(l.err, "has no database") {
-					e = newErr(ecNoDatabase, Const(app+" on "+host+" has no database"), "", false)
-				}
-				e.UntrustedDetail = Untrusted(l.err)
-				return nil, "", e
-			}
-			f.port = l.port
-			s.armForward(f)
-			return f, l.code, nil
-		case <-f.done:
-			t.Stop()
-			f.mu.Unlock()
-			if first {
-				return nil, "", newErr(ecUnreachable, Const("the studio forward to "+host+" ended before it answered"), "call doctor for this host", true)
-			}
-		case <-t.C:
-			f.mu.Unlock()
-			_ = syscall.Kill(-f.pgid, syscall.SIGTERM)
-			return nil, "", newErr(ecUnreachable, "the studio did not answer within 45 s", "call doctor for this host", true)
+		code, e, retry := s.waitCode(ctx, f, host, app, first)
+		f.mu.Unlock()
+		if retry {
+			continue
 		}
+		return f, code, e
 	}
 	return nil, "", newErr(ecUnreachable, Const("the studio forward to "+host+" ended"), "try again", true)
 }
 
+// waitCode: the next line for app (f.mu held); a line minted for another app is dropped
+func (s *Server) waitCode(ctx context.Context, f *forward, host, app string, first bool) (string, *ErrBody, bool) {
+	t := time.NewTimer(studioReady)
+	defer t.Stop()
+	for {
+		select {
+		case l := <-f.lines:
+			if l.err != "" {
+				e := newErr(ecInternal, "tando db studio refused (its line is in untrusted_detail)", "call db_info; a person runs `tando db studio` to see why", false)
+				if strings.Contains(l.err, "no database") {
+					e = newErr(ecNoDatabase, Const(app+" on "+host+" has no database"), "", false)
+				}
+				e.UntrustedDetail = Untrusted(l.err)
+				return "", e, false
+			}
+			if l.app != app {
+				continue // a code of another app is never used for this one
+			}
+			f.tmu.Lock()
+			f.port = l.port
+			f.tmu.Unlock()
+			s.armForward(f)
+			return l.code, nil, false
+		case <-f.done:
+			if first {
+				return "", newErr(ecUnreachable, Const("the studio forward to "+host+" ended before it answered"), "call doctor for this host", true), false
+			}
+			return "", nil, true
+		case <-ctx.Done():
+			return "", newErr(ecInternal, "the call was cancelled", "", true), false
+		case <-t.C:
+			return "", newErr(ecUnreachable, "the studio did not answer within 45 s", "try again; call doctor for this host", true), false
+		}
+	}
+}
+
 func (s *Server) armForward(f *forward) {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
 	if f.timer != nil {
 		f.timer.Stop()
 	}
-	f.timer = time.AfterFunc(studioIdleMCP, func() { _ = syscall.Kill(-f.pgid, syscall.SIGTERM) })
+	pg := f.pgid
+	f.timer = time.AfterFunc(studioIdleMCP, func() { _ = syscall.Kill(-pg, syscall.SIGTERM) })
 }
 
 // closeForwards: when tando-mcp ends
@@ -234,30 +276,34 @@ func (s *Server) closeForwards() {
 func (c *Call) studio(method, path string, body any) (J, *ErrBody) {
 	s := c.s
 	ac := c.conf.Apps[appKey(c.host, c.app)]
+	ext, deny := []string{}, []string{}
+	if ac != nil {
+		if ac.DBExt != nil {
+			ext = ac.DBExt
+		}
+		if ac.DBDeny != nil {
+			deny = ac.DBDeny
+		}
+	}
+	// a session is the app's with this policy: another db_deny or db_extensions opens a new one
+	// (review P4-S1)
+	key := c.app + "|" + digestOf(append(append([]string{"ext"}, ext...), append([]string{"deny"}, deny...)...)...)
 	for try := 0; try < 2; try++ {
 		s.fw.mu.Lock()
 		f := s.fw.byHost[c.host]
 		tok := ""
-		if f != nil {
-			tok = f.tokens[c.app]
+		if f != nil && !f.ended() {
+			tok = f.tokens[key]
 		}
 		s.fw.mu.Unlock()
 		if tok == "" {
 			var code string
 			var e *ErrBody
-			if f, code, e = s.studioCode(c.host, c.app); e != nil {
+			if f, code, e = s.studioCode(c.ctx, c.host, c.app); e != nil {
 				return J{}, e
 			}
-			sess := map[string]any{"code": code, "mode": "agent", "db_extensions": []string{}, "db_deny": []string{}}
-			if ac != nil {
-				if ac.DBExt != nil {
-					sess["db_extensions"] = ac.DBExt
-				}
-				if ac.DBDeny != nil {
-					sess["db_deny"] = ac.DBDeny
-				}
-			}
-			st, j, err := studioDo(c.ctx, f.port, "POST", "/api/session", "", sess)
+			sess := map[string]any{"code": code, "mode": "agent", "db_extensions": ext, "db_deny": deny}
+			st, j, err := studioDo(c.ctx, f.getPort(), "POST", "/api/session", "", sess)
 			if err != nil {
 				return J{}, newErr(ecUnreachable, "the studio did not answer", "try again; call doctor for this host", true)
 			}
@@ -268,18 +314,24 @@ func (c *Call) studio(method, path string, body any) (J, *ErrBody) {
 			if st != 200 || tok == "" {
 				return J{}, c.studioErr(st, j)
 			}
+			if j.Get("app").Str() != c.app || j.Get("mode").Str() != "agent" { // (review P4-S0)
+				return J{}, newErr(ecInternal, "the studio opened a session of another app or mode: refused", "try again; a person runs `tando mcp audit -n 5`", false)
+			}
 			s.fw.mu.Lock()
-			f.tokens[c.app] = tok
+			f.tokens[key] = tok
 			s.fw.mu.Unlock()
 		}
-		st, j, err := studioDo(c.ctx, f.port, method, path, tok, body)
+		if f.ended() { // (the token goes with its forward, never to whatever holds the port next)
+			continue
+		}
+		st, j, err := studioDo(c.ctx, f.getPort(), method, path, tok, body)
 		if err != nil {
 			return J{}, newErr(ecUnreachable, "the studio did not answer", "try again; call doctor for this host", true)
 		}
 		s.armForward(f)
 		if st == 401 { // the session ended (idle, a restart): a new one, once
 			s.fw.mu.Lock()
-			delete(f.tokens, c.app)
+			delete(f.tokens, key)
 			s.fw.mu.Unlock()
 			continue
 		}
