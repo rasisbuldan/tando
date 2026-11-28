@@ -166,7 +166,7 @@ func (f *fakeHost) run(_ context.Context, c run.Cmd) ([]byte, error) {
 	return []byte(f.answer[best]), nil
 }
 
-func (f *fakeHost) Probe(_ context.Context, url string, _ time.Duration) (int, string, error) {
+func (f *fakeHost) Probe(_ context.Context, url string, _ time.Duration, _ bool) (int, string, error) {
 	for a, ok := range f.healthy {
 		if strings.Contains(url, "://"+a+".") {
 			if ok {

@@ -89,7 +89,7 @@ _tando() {
     unlock) subs="" flags="$flags -H -a" args="apps";;
     recipes) subs="" flags="$flags " args="";;
     ci) subs="setup rotate ls revoke github hook" flags="$flags --previews -a -H --ref --repo --branch --node --env --force --remove" args="";;
-    preview) subs="up ls rm" flags="$flags --branch --ttl --ref -a -H --json --yes" args="";;
+    preview) subs="up ls rm password" flags="$flags --branch --ttl --ref -a -H --json --yes" args="";;
     alerts) subs="enable disable test history set silence notifier rm ls heartbeat backup-ping show notifiers" flags="$flags --watch --json -n -a -H" args="apps";;
     health) subs="" flags="$flags --json -a -H --forget" args="apps";;
     errors) subs="" flags="$flags --since -n --json -a -H --last" args="apps";;

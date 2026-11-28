@@ -1484,6 +1484,9 @@ caddy_proxy() {
   if [[ -n $3 ]]; then echo "		lb_try_duration ${3}s"; echo "		lb_try_interval 100ms"; fi
   # the probe secret (skips the request log) is Caddy's and root's: never handed to an app
   echo "		header_up -X-Tando-Probe"
+  # a preview's password is Caddy's: the branch's code never sees it (a protected preview takes no
+  # bearer token of its own: preview_auth = off for an app that does)
+  [[ -n ${pauth:-} ]] && echo "		header_up -Authorization"
   # the visitor's address, not one the client sent (Caddy replaces X-Forwarded-For itself)
   # (origin mode: the address Caddy decided on, a forwarded one only from the edge's ranges)
   if origin_on && caddy_ge 2 7; then
@@ -1523,6 +1526,55 @@ caddy_proxy() {
     echo "		unhealthy_request_count $mr"
   fi
   echo "	}"
+}
+# preview_auth_site secret cred: the password lines of a preview's site (write_caddy, C, pauth). No
+# Caddy auth module and no bcrypt: a request passes only with the exact header
+# `Authorization: Basic <base64(preview:password)>` (a random 128 bit password, so a slow hash adds
+# nothing, and a header compare costs microseconds where a bcrypt check costs a second of CPU for
+# anyone who sends a header), or when it is tando's own probe: the secret probe header AND a
+# loopback source address (the server itself, or the app's bind_ip). Everything else gets a plain
+# 401. It is a `handle`, the first of the site, so that it answers before the fingerprinted assets,
+# the port and Host 400s and the proxy (a `respond` would sort after them). With no credential
+# (a preview made before link protection, not deployed since) only the probe passes: fail closed.
+preview_auth_site() {
+  local ips="127.0.0.1 ::1" ip b=${C[bind_ip]:-}
+  for ip in ${b//,/ }; do ips+=" $ip"; done
+  echo "	@tandoneed {"
+  if [[ -n $2 ]]; then echo "		not {"; echo "			header Authorization \"Basic $2\""; echo "		}"; fi
+  echo "		not {"; echo "			remote_ip $ips"; echo "			header X-Tando-Probe $1"; echo "		}"
+  echo "	}"
+  echo "	handle @tandoneed {"
+  echo "		header WWW-Authenticate \"Basic realm=\\\"preview\\\"\""
+  echo "		respond 401"
+  echo "	}"
+}
+# the preview's credential: base64 of preview:password (56 characters, ending ==, as a browser sends it), in $D/preview-auth (root 600, never in
+# app.conf, which the status daemon's group reads, and never in a start/ record an app can read)
+valid_cred() { [[ ${1:-} =~ ^[A-Za-z0-9+/]{54}==$ ]]; }
+pv_cred_get() { local c; c=$(sed -n 's/^cred=//p' "$D/preview-auth" 2> /dev/null | head -1); valid_cred "$c" && echo "$c"; return 0; }
+PV_PUT=0   # a pv_cred_put of this run is not settled yet (pv_cred_done / pv_cred_back)
+pv_cred_put() { # cred: atomic; the old file is kept as preview-auth.old until pv_cred_done
+  valid_cred "${1:-}" || return 1
+  rm -f "$D/preview-auth.old"   # (a stale copy of an earlier run is never what is put back)
+  [[ -f $D/preview-auth ]] && cp -p "$D/preview-auth" "$D/preview-auth.old"
+  PV_PUT=1
+  ( umask 077; printf 'cred=%s\n' "$1" > "$D/preview-auth.tmp" ) && chmod 600 "$D/preview-auth.tmp" && mv -f "$D/preview-auth.tmp" "$D/preview-auth"
+}
+# pv_cred_back: only undoes this run's own pv_cred_put (a failed write of a site that put nothing
+# leaves the credential in place)
+pv_cred_back() {
+  ((PV_PUT)) || return 0
+  if [[ -f $D/preview-auth.old ]]; then mv -f "$D/preview-auth.old" "$D/preview-auth"; else rm -f "$D/preview-auth"; fi
+  PV_PUT=0
+}
+pv_cred_done() { rm -f "$D/preview-auth.old"; PV_PUT=0; }
+# the parent's preview_auth, read from its app.conf every time (never a copy in the preview): only
+# exactly "off" turns the password off
+preview_auth_on() { # app (a preview): its parent says on
+  local par=${C[preview_of]:-} x
+  valid_app "$par" || return 0
+  x=$(sed -n 's/^preview_auth=//p' "$R/apps/$par/app.conf" 2> /dev/null | head -1)
+  [[ $x != off ]]
 }
 # Caddy site for the app; validated before reload, the previous file restored on failure.
 # Returns 1 (WC_WHY says why, on stderr too) when it could not be written or Caddy refused it:
@@ -1573,6 +1625,14 @@ write_caddy() {
       read -r acc < "$D/assetlog/${S[current]}.cc"; [[ $acc == none ]] && acc=""
     fi
   fi
+  # a preview asks for a password on every request but tando's own probes (preview_auth_site), unless
+  # its parent says preview_auth = off
+  local pauth="" psec=""
+  if [[ -n ${C[preview_of]:-} ]] && preview_auth_on; then
+    psec=$(sed -n 's/^X-Tando-Probe: \([0-9a-f]\{32,64\}\)$/\1/p' "$PROBE_HDR" 2> /dev/null | head -1)
+    [[ -n $psec ]] || { WC_WHY="the probe header is missing: the preview $A cannot be protected"; echo "tando-agent: $WC_WHY" >&2; return 1; }
+    pauth=1
+  fi
   {
     if [[ -n $split ]]; then echo "(tando-site-$A) {"; else echo "$name {"; fi
     if [[ -n $otl ]]; then origin_tls
@@ -1581,6 +1641,11 @@ write_caddy() {
     [[ -n ${C[bind_ip]:-} ]] && echo "	bind ${C[bind_ip]}"
     # request log for every state of the site; headers and query strings are left out
     [[ -x $LOGS ]] && "$LOGS" caddy-log "$A"
+    # a protected preview: the password check, the 400s and the assets are one `route`, so their
+    # order is the one written here on every Caddy version (a `handle` of the assets could sort
+    # ahead of the password check before Caddy's fix of the order of handles); the route takes the
+    # place of the handles in Caddy's order, so nothing else moves. It closes after the assets
+    [[ -n $pauth ]] && { echo "	route {"; preview_auth_site "$psec" "$(pv_cred_get)"; }
     # compression (compress = off turns it off): Caddy's encode handler wraps every answer of the
     # site; it leaves alone a response that has a Content-Encoding already (an app's own, a
     # precompressed asset), a small one, one that is not text, and a websocket or event stream.
@@ -1640,6 +1705,7 @@ write_caddy() {
       else echo "		file_server {"; echo "			precompressed gzip"; echo "		}"; fi
       echo "	}"
     fi
+    [[ -n $pauth ]] && echo "	}"
     # Before the first release is live ($D/current is made when it switches) a visitor gets a 503
     # "being deployed" page, not a 502 after the hold or a 404. Caddy looks for the link on each
     # request (the file matcher), so the page goes away by itself when the release switches in,
@@ -1953,6 +2019,8 @@ probe() {
   # straight to a port (the pre-flight, adopt's checks): never the secret, the app would learn it
   local hdr=(-H "@$PROBE_HDR")
   [[ " $* " =~ \ https?://(127\.0\.0\.1|localhost|\[::1\]):[0-9] ]] && hdr=()
+  # an adopted app's hand-written site does not strip the header before its app: never sent there
+  [[ ${C[caddy]:-} == external ]] && hdr=()
   [[ -n $unit ]] && n0=$(systemctl show -P NRestarts "$unit")
   # the body only says more about an error answer: without room for it in /tmp (a full disk) the
   # check goes on without it (curl would fail to write it, and a good release be rolled back)
@@ -2035,15 +2103,16 @@ own_listener() {
 # R1: Node can be healthy while Caddy cannot read the files it serves from disk. Fetch through Caddy
 # the first _next/static file the health page links to, and every check_static path (under path).
 static_ok() { # base curl-options...
-  local base=$1 p code paths=()
+  local base=$1 p code paths=() ph=(-H "@$PROBE_HDR")
+  [[ ${C[caddy]:-} == external ]] && ph=()
   shift
   [[ -n ${C[check_static]:-} ]] && read -ra paths <<< "${C[check_static]//,/ }"
-  p=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -m 10 "$@" "$base$(health_path)" |
+  p=$(curl -s -A "$PROBE_UA" "${ph[@]}" -m 10 "$@" "$base$(health_path)" |
     grep -o "${C[path]:-}/_next/static/[^\"' <>]*" | head -1)
   [[ -n $p ]] && paths+=("${p#"${C[path]:-}"}")
   for p in "${paths[@]}"; do
     for _ in 1 2 3; do
-      code=$(curl -s -A "$PROBE_UA" -H "@$PROBE_HDR" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
+      code=$(curl -s -A "$PROBE_UA" "${ph[@]}" -o /dev/null -m 10 -w '%{http_code}' "$@" "$base${C[path]:-}$p")
       [[ $code == 200 ]] && break
       sleep 0.5
     done
@@ -2439,7 +2508,9 @@ assets_sample() {
   [[ -n ${dir:-} ]] || return 0
   f=$(find "$rel/$dir" -type f ! -path $'*\n*' ! -path '*[%?# ]*' -printf '%P\n' -quit)
   [[ -n $f ]] || return 0
-  cc=$(curl -s -m 5 -A "$PROBE_UA" -H "@$PROBE_HDR" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
+  # (straight to the app's port: never the probe secret, the app would learn it and, for a preview,
+  # it opens the password)
+  cc=$(curl -s -m 5 -A "$PROBE_UA" -D - -o /dev/null "http://127.0.0.1:$port$url$f" 2> /dev/null |
     tr -d '\r' | awk -F': ' 'tolower($1) == "cache-control" { sub(/^[^:]*: */, ""); print; exit }')
   [[ -n $cc ]] || return 0
   [[ $cc =~ ^[A-Za-z0-9=,._\ -]{1,200}$ ]] || cc=none
@@ -4678,7 +4749,7 @@ cmd_configure() {
     "C[cpu]" "C[tasks]" "C[max_conns]" "C[max_requests]" "C[stop_timeout]" "C[hold]" "C[priority]" \
     "C[db_statement_timeout]" "C[db_idle_tx_timeout]" "C[db_temp_limit]" "C[db_pool]" "C[db_direct]" \
     "C[release]" "C[release_shell]" "C[release_timeout]" "C[release_backup]" "C[job_timeout]" "C[assets]" "C[job_spread]" "C[job_missed]" "C[spa]" "C[compress]" "C[idle_stop]" \
-    "C[tmp_size]" "C[io]" "C[disk]" "C[response_timeout]" "C[body_max]" "C[cold_timeout]" "C[preview_skip]" "C[preview_ttl]" "C[preview_env]" "C[preview_release]" "C[node_lite]" "C[skew_window]"
+    "C[tmp_size]" "C[io]" "C[disk]" "C[response_timeout]" "C[body_max]" "C[cold_timeout]" "C[preview_skip]" "C[preview_ttl]" "C[preview_env]" "C[preview_release]" "C[preview_auth]" "C[node_lite]" "C[skew_window]"
   local line
   while IFS= read -r line; do
     k=${line%%=*} v=${line#*=}; [[ $line == *=* ]] || { k=$line v=""; }
@@ -4704,9 +4775,12 @@ cmd_configure() {
       preview_skip) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$ && ${#v} -le 500 ]] || die "bad preview_skip: $v (env names, comma separated)";;
       preview_env) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$ && ${#v} -le 1000 ]] || die "bad preview_env: $v (env names, comma separated)";;
       preview_release) [[ $v == on || $v == off ]] || die "bad preview_release: $v (on or off)";;
+      preview_auth) [[ $v == on || $v == off ]] || die "bad preview_auth: $v (on or off)";;
       preview_ttl) preview_secs "$v" > /dev/null && (($(preview_secs "$v") <= 7776000)) || die "bad preview_ttl: $v (like 7d or 12h; 90 days at most)";;
-      preview_of) valid_app "$v" || die "bad preview_of: $v";;
-      preview_expires) [[ $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
+      # (a preview's marks: only preview-up sets them, when it makes the app; an admin's configure of
+      # another app cannot turn it into a preview of one that has no password, or the reverse)
+      preview_of) [[ -n ${CONF_CREATE_ONLY:-} ]] && valid_app "$v" || die "bad preview_of: $v";;
+      preview_expires) [[ -n ${CONF_CREATE_ONLY:-} && $v =~ ^[0-9]{9,11}$ ]] || die "bad preview_expires: $v";;
       idle_stop) [[ $v =~ ^(on|off)$ || $v =~ ^[1-9][0-9]{0,3}[smh]$ ]] || die "bad idle_stop: $v (like 6h, 10m, 30s; on = 6h; off)";;
       # Caddy's limits per request of the app (write_caddy): how long it waits for the answer's
       # headers, the largest request body, and how long a visitor waits for an idle app to start
@@ -4820,6 +4894,11 @@ cmd_configure() {
     v=$(int_norm "$v")
     C[$k]=$v
   done <<< "$input"
+  # a preview's link protection is its parent's choice, read when its site is written (never the
+  # branch's own tando.conf: the branch is unreviewed code); its credential comes only from
+  # preview-up (the agent's environment, never the client's input), checked before it is written
+  [[ -z ${CONF_PREVIEW_CRED:-} ]] || { [[ -n ${CONF_CREATE_ONLY:-} && -n ${C[preview_of]:-} ]] && valid_cred "$CONF_PREVIEW_CRED"; } ||
+    die "bad preview credential"
   release_ok
   # the admin's settings (profile, bind_ip, egress_ip) stay as they were unless tando.conf gives
   # them (none: cleared); a deploy key (tando ci) cannot change them. A preview made by its
@@ -4964,6 +5043,8 @@ cmd_configure() {
     : > "$D/history.tsv"
     save "$D/state" S && save "$D/app.conf" C || die "could not write the app's files (disk full?)"
     rm -f "$D/.creating"
+    [[ -z ${CONF_PREVIEW_CRED:-} ]] || pv_cred_put "$CONF_PREVIEW_CRED" || die "could not write the preview's password"
+    unset CONF_PREVIEW_CRED
     # (both given back now: the rest of a new app's configure, its units, Caddy site and a
     # daemon-reload, took long enough with many apps that parallel new apps waited over 60 s here)
     flock -u 8; exec 3>&-
@@ -6963,6 +7044,7 @@ cmd_backup_drill_all() {
 # tando-previews.timer) destroys it. Its code is deployed like any app's (the parent's deploy key
 # may deploy it: tando-gate mirrors the key list, srv/gate).
 PREVIEW_MAX=10
+PREVIEW_USER=preview   # the basic auth user name of every protected preview
 preview_secs() { # 7d, 12h, 30m, 90s -> seconds
   [[ ${1:-} =~ ^([1-9][0-9]{0,3})([smhd])$ ]] || return 1
   local n=${BASH_REMATCH[1]}
@@ -6975,6 +7057,15 @@ preview_env_parents() {
 }
 valid_preview_name() { # parent preview
   [[ $2 == "$1"-* ]] && valid_app "$2" && [[ ${2#"$1"-} =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+# preview_pass_new: PV_PASS (32 hex characters, 128 bits) and PV_CRED (base64 of preview:PV_PASS, what
+# a browser sends as `Authorization: Basic ...`). The plaintext goes to the caller's stdout once and
+# is never logged
+preview_pass_new() {
+  PV_PASS=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [[ $PV_PASS =~ ^[0-9a-f]{32}$ ]] || return 1
+  PV_CRED=$(printf '%s:%s' "$PREVIEW_USER" "$PV_PASS" | base64 | tr -d '\n')
+  valid_cred "$PV_CRED" || { PV_PASS="" PV_CRED=""; return 1; }
 }
 preview_sched_install() {
   WIC_CHANGED=0
@@ -7046,7 +7137,14 @@ cmd_preview_up() { # parent preview [ttl]
     # (the redirections inside the subshell: on the subshell itself bash keeps the original fds in 10 and 11,
     # and configure's lock on the Caddy sites uses fd 11. PATH: the gate runs the agent with a short one)
     # (fd 12 closed in it: the lock stays this process's, never a child's that outlives it)
-    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1; cmd_configure "$pv" ) ||
+    # (a preview is protected with a password of its own from its first site on, unless the parent
+    # says preview_auth = off: the credential goes to configure in its environment, never as input)
+    local pc=""
+    if [[ ${PC[preview_auth]:-on} != off ]]; then
+      preview_pass_new || { rm -f "$sf"; die "could not make a password for the preview"; }
+      pc=$PV_CRED
+    fi
+    ( exec < "$sf" > /dev/null 12>&-; export PATH=/usr/local/sbin:/usr/local/bin:$PATH CONF_CREATE_ONLY=1 CONF_PREVIEW_CRED="$pc"; cmd_configure "$pv" ) ||
       { rm -f "$sf"; die "could not create the preview $pv"; }
     rm -f "$sf"
     # the parent's env: only what the parent lists in preview_env (none by default: a branch nobody
@@ -7066,9 +7164,22 @@ cmd_preview_up() { # parent preview [ttl]
     preview_sched_install || echo "tando-agent: could not enable tando-previews.timer: previews will not expire by themselves" >&2
   else
     app "$pv"; lock 120
-    C[preview_expires]=$(($(now) + secs)); save "$D/app.conf" C
+    C[preview_expires]=$(($(now) + secs))
+    save "$D/app.conf" C
+    # a preview made before link protection gets its password now (the parent says on), and its site
+    # is written again: it follows the parent's preview_auth as it is now (an unchanged deploy writes
+    # no site). write_caddy changes nothing and reloads nothing when the site is the same
+    if [[ ${PC[preview_auth]:-on} != off && -z $(pv_cred_get) ]]; then
+      preview_pass_new || die "could not make a password for the preview"
+      pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+    fi
+    write_caddy || { pv_cred_back; die "Caddy rejected the site of $pv (${WC_WHY:-no reason given})"; }
+    pv_cred_done
   fi
   echo "preview=$pv"; echo "parent=$parent"; echo "created=$new"; echo "expires=$(sed -n 's/^preview_expires=//p' "$R/apps/$pv/app.conf")"
+  # the plaintext password, once, to an admin (a deploy key's session never gets it: CI logs may be public)
+  if [[ -n ${PV_PASS:-} && ${SUDO_USER:-root} != tando-d-* ]]; then echo "auth_user=$PREVIEW_USER"; echo "auth_password=$PV_PASS"; fi
+  [[ ${PC[preview_auth]:-on} == off ]] && echo "auth=off" || echo "auth=on"
   echo "env_copied=$copied"; echo "env_skipped=$skipped"; echo "link=$(link)"
 }
 cmd_preview_ls() { # [parent]
@@ -7089,6 +7200,24 @@ cmd_preview_rm() { # parent preview
   valid_preview_name "$1" "${2:-}" || die "bad preview name: ${2:-(none)}"
   [[ -f $R/apps/$2/app.conf ]] && grepq -x "preview_of=$1" "$R/apps/$2/app.conf" || die "$2 is not a preview of $1"
   cmd_destroy "$2" purge
+}
+# preview-password parent preview: a new password for a protected preview (the old one stops
+# working at once). The plaintext is printed once. An admin's verb: the gate has no such verb for a
+# deploy key, and a deploy key's session is refused here too. Atomic: the old credential is kept
+# until Caddy accepted the new site, and put back when it did not
+cmd_preview_password() {
+  need_root
+  valid_app "${1:-}" || die "invalid app name"
+  valid_preview_name "$1" "${2:-}" || die "bad preview name: ${2:-(none)}"
+  [[ ${SUDO_USER:-root} != tando-d-* ]] || die "a deploy key cannot read or change a preview's password"
+  [[ -f $R/apps/$2/app.conf ]] && grepq -x "preview_of=$1" "$R/apps/$2/app.conf" || die "$2 is not a preview of $1"
+  app "$2"; lock 120
+  preview_auth_on || die "preview_auth = off on $1: its previews have no password"
+  preview_pass_new || die "could not make a password"
+  pv_cred_put "$PV_CRED" || die "could not write the preview's password"
+  write_caddy || { pv_cred_back; die "Caddy rejected the new site config; the old password still works (${WC_WHY:-no reason given})"; }
+  pv_cred_done
+  echo "preview=$2"; echo "auth_user=$PREVIEW_USER"; echo "auth_password=$PV_PASS"
 }
 cmd_preview_sweep() {
   need_root
@@ -10344,14 +10473,14 @@ case $verb in
   data-link|data-unlink|db-link) audit "$verb" -;;
   data-db) audit "$verb" "${2:-}";;
   db-remote-set) audit "$verb" "${1:-}";;
-  preview-up|preview-rm) audit "$verb" "${2:-}";;
+  preview-up|preview-rm|preview-password) audit "$verb" "${2:-}";;
 esac
 # Verbs that change an app run to their end when the ssh session that started them drops: the
 # next write to the closed connection would otherwise kill the agent half-way (an app stopped
 # for a restore and never started again, a new env never checked). Their output then goes
 # nowhere. (A handler, not an ignored signal: the commands they run keep the default.)
 case $verb in
-  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|backup-drill|hold|release)
+  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release)
     trap 'exec > /dev/null 2>&1' PIPE HUP;;
 esac
 case $verb in
@@ -10413,6 +10542,7 @@ case $verb in
   backup-drill-all) cmd_backup_drill_all;;   # the monthly drills (tando-drill.service)
   preview-up) cmd_preview_up "$@";;
   preview-ls) cmd_preview_ls "$@";;
+  preview-password) cmd_preview_password "$@";;
   preview-rm) cmd_preview_rm "$@";;
   preview-sweep) cmd_preview_sweep;;   # tando-previews.service, hourly
   assets-sweep) cmd_assets_sweep || exit 1;;     # tando--assetsweep.service, every 15 minutes
