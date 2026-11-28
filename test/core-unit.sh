@@ -331,6 +331,45 @@ check "U11f the queue's order: a hash of the name, the same each night (not the 
 bw() { "$BASH" -c 'eval "$1"; BACKUP_WINDOW=01:00-05:00; H_w=$2; backup_window' _ "$(agent_fn backup_window | sed 's/\${H\[backup_window\]:-/${H_w:-/')" "$1"; }
 check "U11g backup_window: 01:00-05:00 by default, a bad one is the default" eq "$(bw '') / $(bw 22:30-03:00) / $(bw 25:00-1)" "01:00 05:00 / 22:30 03:00 / 01:00 05:00"
 
+# U11h-m backup_interval (host.conf): daily by default (no timer); else tando-backups-interval.timer
+# with OnBootSec and OnUnitActiveSec of that span, the service running backup-interval
+bi() { # backup_interval value -> what the install leaves (units, systemctl calls in $T/calls)
+  : > "$T/calls"
+  # shellcheck disable=SC2016
+  R=$T H_bi=$1 "$BASH" -c 'eval "$1"; systemctl() { echo "$*" >> "$R/calls"; }; AGENT=/x/tando-agent
+    backup_interval_install; ls "$R/etc/systemd/system" | grep interval | tr "\n" " "' _ \
+    "$(agent_fn backup_interval_ok backup_interval_span backup_interval_install write_if_changed | sed "s#/etc/#$T/etc/#g; s/\${H\[backup_interval\]:-/\${H_bi:-/")"
+}
+rm -rf "${T:?}/etc"; mkdir -p "$T/etc/systemd/system"
+check "U11h backup_interval daily (the default): no interval timer" eq "$(bi daily)" ""
+check "U11i 1h: a timer and a service" eq "$(bi 1h)" "tando-backups-interval.service tando-backups-interval.timer "
+check "U11j ... OnBootSec and OnUnitActiveSec 1h, and no OnCalendar" eval \
+  'grep -qx "OnUnitActiveSec=1h" "$T/etc/systemd/system/tando-backups-interval.timer" && grep -qx "OnBootSec=1h" "$T/etc/systemd/system/tando-backups-interval.timer" &&
+   ! grep -q OnCalendar "$T/etc/systemd/system/tando-backups-interval.timer" && grep -qx "ExecStart=/x/tando-agent backup-interval" "$T/etc/systemd/system/tando-backups-interval.service"'
+check "U11k 30m becomes 30min" eval '[ -n "$(bi 30m)" ] && grep -qx "OnUnitActiveSec=30min" "$T/etc/systemd/system/tando-backups-interval.timer"'
+check "U11l back to daily: the timer is disabled and removed" eq "$(bi daily)" ""
+bok() { "$BASH" -c 'eval "$1"; backup_interval_ok "$2" && echo y || echo n' _ "$(agent_fn backup_interval_ok)" "$1"; }
+check "U11m backup_interval accepts daily, 5m to 59m, 1h to 23h only" eq "$(for v in daily 5m 59m 1h 23h 4m 60m 24h 0h 1d 01h 1h30m '' ' 1h'; do bok "$v"; done | tr -d '\n')" "yyyyynnnnnnnnn"
+
+# U11n-p the end of host setup / go (setup_safety_hints, lib/cmd-alerts.sh): no heartbeat -> the command
+# (never a prompt without a terminal); an unsaved recovery key -> mentioned once per server
+sh_run() { # heartbeat(yes|no) key_saved -> the hints (stderr), run twice
+  R=$T HB=$1 KS=$2 "$BASH" -c 'CFG=$R/cfg TMPD=$R HOST=demo TANDO_HOME=/none; note() { printf "%s\n" "$*" >&2; }
+    kv_read() { local f=$1 k v l w; shift; for k; do printf -v "K_$k" "%s" ""; done
+      while IFS= read -r l; do k=${l%%=*} v=${l#*=}; for w; do [ "$k" = "$w" ] && printf -v "K_$w" "%s" "$v"; done; done < "$f"; }
+    offsite_raw() { printf "configured=1\nencrypt=on\nkey_saved=%s\n" "$KS"; }
+    watch_raw() { [ "$HB" = yes ] && printf "heartbeat\tx\t-\t-\t5\n"; printf "run\tok\n"; }
+    eval "$1"; setup_safety_hints < /dev/null; setup_safety_hints < /dev/null' _ "$(sed -n '/^setup_safety_hints() {/,/^}/p' "$ROOT/lib/cmd-alerts.sh")" 2>&1
+}
+rm -rf "${T:?}/cfg"
+# shellcheck disable=SC2034  # (read in the check's eval)
+sh1=$(sh_run no 0)
+check "U11n no heartbeat: the command is printed (no prompt without a terminal)" eval 'echo "$sh1" | grep -q "tando alerts heartbeat -H demo" && ! echo "$sh1" | grep -q "\[y/N\]"'
+check "U11o an unsaved recovery key: both commands, once per server (twice run, once said)" eval \
+  'echo "$sh1" | grep -q "tando backup offsite key --saved -H demo" && [ "$(echo "$sh1" | grep -c "key --saved")" = 1 ]'
+rm -rf "${T:?}/cfg"
+check "U11p a heartbeat and a saved key: nothing to say" eq "$(sh_run yes 1)" ""
+
 # ---- U12 PostgreSQL for 100 apps (docs/ARCHITECTURE.md, "PostgreSQL"): its memory settings from
 # the server's RAM (pg_sizing: max_connections about 100 on 8 GB, shared_buffers 15%), and the
 # apps' db_pool together checked against max_connections (db_pool_check)

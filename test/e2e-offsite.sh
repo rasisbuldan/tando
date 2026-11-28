@@ -122,6 +122,9 @@ check "o9 doctor warns until the key is confirmed saved" grep -q "recovery key.*
 "$R" doctor > "$E/doc2.out" 2>&1; grep -i offsite "$E/doc2.out" >&2
 check "o10 after key --saved doctor says saved; offsite and its queue rows are there" \
   eval 'grep -q "recovery key.*saved by the admin" "$E/doc2.out" && grep -q "offsite queue" "$E/doc2.out"'
+check "o10b doctor's offsite key row: ok after the lock test (the cached result), a warning once the test finds the key can delete" \
+  eval 'grep -q "offsite key.*cannot delete what it wrote" "$E/doc2.out" && "$R" backup offsite test > /dev/null 2>&1 &&
+        "$R" doctor 2>&1 | tr -d "│\n" | tr -s " " | grep -q "offsite key.*can delete"'
 
 # ---- every backup is uploaded, encrypted --------------------------------------------------------
 id=$("$R" backup now 2>&1 | sed -n 's/^backed up [a-z0-9-]*: \([^ ]*\).*/\1/p')
