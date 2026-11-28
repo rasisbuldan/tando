@@ -17,11 +17,11 @@ import (
 // mints further codes on `mint <app>`
 
 type fakeStudio struct {
-	mu       sync.Mutex
-	sessions []map[string]any
-	tokens   map[string]bool
-	reply    func(path string, body map[string]any) (int, string, map[string]string) // status, JSON, headers
-	paths    []string
+	mu         sync.Mutex
+	sessions   []map[string]any
+	tokens     map[string]bool
+	reply      func(path string, body map[string]any) (int, string, map[string]string) // status, JSON, headers
+	paths      []string
 	sessionApp string // (a studio that answers another app)
 }
 
@@ -329,4 +329,19 @@ func TestP4S3Concurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// review P4-S2: the audit log keeps the SQL masked
+func TestP4S2AuditSQL(t *testing.T) {
+	e, _ := newDBEnv(t, dbConf)
+	e.call("db_query", map[string]any{"app": "shop", "sql": "SELECT * FROM users WHERE api_key = 'sk_live_abc123' OR password IN ('hunter2') OR note = 'postgres://u:pw1@db/x'"})
+	b, _ := os.ReadFile(filepath.Join(e.dir, "mcp-audit.log"))
+	for _, bad := range []string{"sk_live_abc123", "hunter2", "pw1"} {
+		if strings.Contains(string(b), bad) {
+			t.Fatalf("%q in the audit log: %s", bad, b)
+		}
+	}
+	if !strings.Contains(string(b), "FROM users") {
+		t.Fatal("the statement is not in the audit log")
+	}
 }

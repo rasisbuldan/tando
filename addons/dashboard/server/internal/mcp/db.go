@@ -581,7 +581,7 @@ func runDBQuery(c *Call) *Out {
 	mu := c.s.appLock(c.host, c.app)
 	mu.Lock()
 	defer mu.Unlock()
-	c.s.audit.Write(Rec{Event: "sql", Tool: c.tool.Name, Host: c.host, App: c.app, SQL: a.SQL})
+	c.s.audit.Write(Rec{Event: "sql", Tool: c.tool.Name, Host: c.host, App: c.app, SQL: maskSQL(c.rd, a.SQL)})
 	j, e := c.studio("POST", "/api/query", map[string]any{"id": "mcp" + newOpID()[:8], "sql": a.SQL, "max_rows": rows})
 	if e != nil {
 		return fail(e)
@@ -651,6 +651,23 @@ func runDBQuery(c *Call) *Out {
 		sum += " (more there: page with LIMIT and OFFSET)"
 	}
 	return &Out{Data: d, Summary: Const(sum + ".")}
+}
+
+// reSQLSecret: a quoted literal compared with a key-like column: api_key = 'sk_...', password IN ('x')
+var reSQLSecret = regexp.MustCompile(`(?i)(key|secret|token|passw(?:or)?d|pwd|salt|otp|credential)\w*\s*(?:=|<>|!=|like|ilike|in\s*\()\s*('(?:[^']|'')*')`)
+
+// maskSQL: the statement as the audit log keeps it: masked as log text is, and a literal compared
+// with a key-like column masked whole (review P4-S2)
+func maskSQL(rd *Redactor, sql string) string {
+	s, _ := rd.Mask(sanitize(sql))
+	idx := reSQLSecret.FindAllStringSubmatchIndex(s, -1)
+	for i := len(idx) - 1; i >= 0; i-- {
+		a, b := idx[i][4], idx[i][5]
+		if a >= 0 && !strings.HasPrefix(s[a:b], "'"+maskPrefix) {
+			s = s[:a] + "'" + maskTok("secret") + "'" + s[b:]
+		}
+	}
+	return s
 }
 
 // sqlErr: the statement's error of the studio's answer
