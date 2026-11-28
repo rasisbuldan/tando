@@ -155,7 +155,7 @@ case $cmd in
     exit 0;;
   *"tando-agent req-errors"*)
     # req time status ms method uri size ip (oldest first)
-    tab req $((T - 120)) 502 31.5 GET /api/items/7 120 198.51.100.7
+    tab req $((T - 120)).250 502 31.5 GET /api/items/7 120 198.51.100.7   # (the time as the agent prints it: 3 decimals)
     tab req $((T - 60)) 500 900.2 POST "/cart\"x" 0 198.51.100.8
     tab req $((T - 30)) 504 10001.0 GET "/a b" 0 198.51.100.9
     exit 0;;

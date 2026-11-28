@@ -194,7 +194,7 @@ rq_errors_json() {
         }
       }
       gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); return "\"" v "\"" }
-    $1 == "req" && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && c < n {
+    $1 == "req" && $2 ~ /^[0-9]+(\.[0-9]+)?$/ && $3 ~ /^[0-9]+$/ && c < n {   # the time has decimals (srv/logs: %.3f)
       m = ($4 ~ /^[0-9]+(\.[0-9]+)?$/) ? $4 + 0 : "null"
       printf "%s{\"t\":%d,\"status\":%d,\"ms\":%s,\"method\":%s,\"path\":%s}", (c++ ? "," : ""), $2, $3, m, js($5), js($6) }' "$TMPD/rq"
   printf ']}\n'
