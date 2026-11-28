@@ -26,7 +26,7 @@ func (t *tick) messages() []string {
 	for _, e := range t.events {
 		switch e.kind {
 		case "flap", "reboot", "monitor":
-		case "rollback", "restart", "newerror":
+		case "rollback", "restart", "newerror", "deployok", "deployfail", "rollbackman":
 			if t.silenced(e.app) {
 				continue
 			}

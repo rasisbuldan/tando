@@ -55,6 +55,7 @@ configure() {
     [ -n "${C_preview_skip:-}" ] && printf 'preview_skip=%s\n' "$C_preview_skip"
     [ -n "${C_preview_env:-}" ] && printf 'preview_env=%s\n' "$C_preview_env"
     [ -n "${C_preview_release:-}" ] && printf 'preview_release=%s\n' "$C_preview_release"
+    [ -n "${C_preview_auth:-}" ] && printf 'preview_auth=%s\n' "$C_preview_auth"
     [ -n "${C_tmp_size:-}" ] && printf 'tmp_size=%s\n' "$C_tmp_size"
     [ -n "${C_io:-}" ] && printf 'io=%s\n' "$C_io"
     [ -n "${C_disk:-}" ] && printf 'disk=%s\n' "$C_disk"
@@ -137,6 +138,7 @@ configure_wait() {
     t0=$(now)
     busy_text
     box_say "$UI_DIM" "        waiting for $BUSY_WHAT"
+    pg_phase waiting; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"
     wait $pid || rc=$?
     [ $rc = 0 ] && box_say "$UI_DIM" "        waited $(ui_dur $(( $(now) - t0 + 1 ))); deploying"
   else
@@ -156,6 +158,11 @@ agent_wait() {
   local pid wpid rc=0 v=$1
   [ "$v" = sudo ] && v=$2
   cat > "$TMPD/aw.in"
+  # (--progress-fd: phase=waiting while the call waits for the app's lock, phase=running once it
+  # is known to run, each once: aw_watch writes them as it learns, and marks running in aw.run
+# after writing it (killed in between, the line is there once more, never missing);
+  # a call that ended before aw_watch knew gets its running line here)
+  PG_RUN=1; rm -f "$TMPD/aw.run"
   agent_raw "$@" < "$TMPD/aw.in" > "$TMPD/aw.out" &
   pid=$!
   aw_watch "$v" < /dev/null > /dev/null &
@@ -166,7 +173,16 @@ agent_wait() {
   trap 'echo >&2; exit 130' INT
   trap 'exit 143' TERM
   cat "$TMPD/aw.out"
-  [ $rc = 0 ] || bail 1
+  # (ssh's own failure, 255: before the session opened the call never ran; a connection lost
+  # mid-call may have left it running on the server: unknown)
+  if [ $rc = 255 ]; then if ssh_before_session "${ERRF:-$TMPD/err}"; then PG_RUN=""; else PG_LOST=1; fi; fi
+  [ -n "$PG_RUN" ] && [ ! -f "$TMPD/aw.run" ] && pg_phase running
+  [ $rc = 0 ] || { pg_why call "${ERRF:-$TMPD/err}"; bail 1; }
+}
+# ssh_before_session errfile: ssh failed before a session opened (connect, name, host key, login,
+# a session refused), so no remote command ran
+ssh_before_session() {
+  grep -qE 'ssh: connect to host .*(Connection refused|timed out|No route to host|Network is unreachable)|Could not resolve hostname|nodename nor servname|Name or service not known|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Permission denied \(|Too many authentication failures|kex_exchange_identification|Session open refused by peer|MaxStartups' "$1" 2> /dev/null
 }
 # aw_watch verb: after 1 s, then every 2 s (at most 8 times), whether the call waits for the app's
 # lock: only a call that waits says so (busy_waiting=1; an agent without that field: any holder),
@@ -185,11 +201,173 @@ aw_watch() {
         BUSY_BY=$(printf '%s' "$K_busy_by" | tr -cd 'a-z -')
         busy_text
         note "tando: waiting for $BUSY_WHAT; then $1 runs"
+        [ -n "$PG_ON" ] && [ ! -f "$TMPD/aw.run" ] || return 0
+        pg_emit phase waiting; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"
+        aw_running
         return 0
       fi
+      [ -z "$PG_ON" ] || [ -f "$TMPD/aw.run" ] || { pg_emit phase running; : > "$TMPD/aw.run"; }
     fi
     sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
   done
+}
+# aw_running (--progress-fd): asks every 2 s until the call no longer waits for the lock, then
+# writes phase=running (the server holds a lock at most 300 s; agent_wait kills this at the end)
+aw_running() {
+  local q=0
+  while [ $q -lt 200 ]; do
+    q=$((q + 1))
+    sleep 2 > /dev/null 2>&1 & sp=$!; wait $sp
+    ERRF=$TMPD/aw.err agent_raw sudo busy "$APP" < /dev/null > "$TMPD/aw.busy" 2> /dev/null || continue
+    kv_read "$TMPD/aw.busy" busy busy_waiting
+    if [ -z "$K_busy" ] || [ "$K_busy_waiting" = 0 ]; then pg_emit phase running; : > "$TMPD/aw.run"; return 0; fi
+  done
+}
+
+# ---- --progress-fd N: the machine-readable progress stream (docs/COMMANDS.md, "Progress stream")
+# deploy, rollback, restart, stop and start write one key=value line per event for tando mcp.
+# Only lines pg_ok accepts are ever written: printable ASCII, a closed set of keys, each value
+# with its own grammar, at most 512 bytes. The caller's descriptor is moved to 9 (its own number
+# closed) and 9 is closed for the programs tando runs that run other code: the build, the
+# dependency install and the container engine at their call sites, ssh, rsync, git, node, npm
+# and the other package managers by the wrappers pg_open defines.
+# The stream is progress hints, not proof: that hygiene keeps a build from writing to it by
+# accident, not on purpose. Code that runs as this user (a build script) can still reach it:
+# /proc/<tando's pid>/fd/9 on Linux, the answer files in $TMPD (mode 700, but the same user),
+# or bin/tando itself, which bash reads as it runs. A consumer confirms every outcome with the
+# server (deploy-status, snapshot, history) and never decides from result= alone. (A socketpair
+# from the caller instead of a pipe makes the /proc reopen fail: tando mcp's side.)
+# bash 3.2: only `program args 9>&-` and `( ... ) 9>&-` close it for the child. On a function, a
+# { } group, a builtin or `command`, bash keeps a copy on fd 10 or above that the child inherits.
+PG_ON="" PG_CMD="" PG_LAST="" PG_SEEN=" " PG_REL="" PG_REFUSE="" PG_RUN="" PG_END="" PG_QW="" PG_FAIL="" PG_ACT="" PG_LOST=""
+pg_open() { # N command
+  case $1 in [3-9]) ;; *) usage_err "--progress-fd needs a descriptor from 3 to 9" "$2";; esac
+  # (open, and not read-only where /dev/fd tells: macOS; on Linux the first failed write says so)
+  { ( : >&"$1" ) && [ -w "/dev/fd/$1" ]; } 2> /dev/null ||
+    usage_err "--progress-fd $1: descriptor $1 is not open for writing" "$2"
+  # lint: allow RL03 $1 is one digit (checked above); the wrapper's path is quoted with %q
+  if [ "$1" != 9 ]; then exec 9>&"$1"; eval "exec $1>&-"; fi
+  PG_ON=1 PG_CMD=$2
+  local c p
+  # (node, npm and the package managers: npm reads the project's .npmrc; pnpm, yarn and bun run
+  # its scripts; tando calls npm pack and, through $NODE_INSTALL, the installs)
+  for c in ssh rsync git node npm npx pnpm yarn bun corepack; do
+    p=$(type -P "$c") || continue
+    # lint: allow RL03 a local program's path, quoted with %q
+    eval "$c() { $(printf '%q' "$p") \"\$@\" 9>&-; }"
+  done
+  return 0
+}
+# pg_ok key value: the grammar of a line (both must hold, else the line is not written)
+pg_ok() {
+  local LC_ALL=C
+  case $1 in
+    phase)
+      case $PG_CMD:$2 in
+        deploy:prepare|deploy:build|deploy:stage|deploy:waiting|deploy:upload|deploy:queued|deploy:copy) ;;
+        deploy:preflight|deploy:release|deploy:switch|deploy:verify|deploy:soak|deploy:done) ;;
+        rollback:waiting|rollback:running|rollback:done) ;;
+        restart:waiting|restart:running|restart:done|stop:waiting|stop:running|stop:done) ;;
+        start:waiting|start:running|start:done) ;;
+        *) return 1;;
+      esac;;
+    release) valid_id "$2" || return 1;;
+    waiting_for) [ -n "$2" ] && [ ${#2} -le 400 ] || return 1
+                 case $2 in *[!\ -~]*) return 1;; esac;;
+    already_live) [ "$2" = 1 ] || return 1;;
+    refused) case $2 in busy|not_on_host|app_too_large|not_started) ;; *) return 1;; esac;;
+    result)
+      case $2 in verified|superseded|live|already_live|failed|rolledback|bad|unknown) ;;
+        build_failed|not_started|refused|ok|unhealthy) ;; *) return 1;; esac;;
+    *) return 1;;
+  esac
+  return 0
+}
+# pg_text text: printable ASCII only, at most 400 bytes (for waiting_for)
+pg_text() { local LC_ALL=C v; v=${1//[^ -~]/}; printf '%s' "${v:0:400}"; }
+# pg_emit key value: one line. A reader that has gone (tando mcp exited) ends the stream, never
+# this command: the write is in a subshell with SIGPIPE ignored there only (children of tando
+# keep the default), and the descriptor is closed after a failed write
+pg_emit() {
+  [ -n "$PG_ON" ] || return 0
+  pg_ok "$1" "$2" || return 0
+  # (the whole subshell on 9: bash 3.2's printf keeps what a failed write left in its buffer and
+  # writes it to the subshell's stdout at its exit, which must not be the command's own)
+  ( trap '' PIPE; printf '%s=%s\n' "$1" "$2" ) >&9 2> /dev/null && return 0
+  PG_ON=""; exec 9>&-
+  note "tando: --progress-fd: the stream could not be written (its reader is gone, or the descriptor is not writable); $PG_CMD goes on without it"
+  return 0
+}
+# pg_phase phase: phase=<phase>, once per phase
+pg_phase() {
+  [ -n "$PG_ON" ] || return 0
+  case $PG_SEEN in *" $1 "*) return 0;; esac
+  PG_SEEN="$PG_SEEN$1 " PG_LAST=$1
+  pg_emit phase "$1"
+}
+# pg_result result: the last line, once
+pg_result() {
+  [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
+  PG_END=1
+  pg_emit result "$1"
+}
+# pg_why begin|call errfile: a refusal of the agent's that the stream names (PG_REFUSE), read
+# from the agent's own last line only (its die: "tando-agent: <message>"), never from other text
+# on stderr (ssh banners, an app's output relayed in a message). busy and app_too_large come
+# from begin only, not_on_host from a rollback or power call
+pg_why() {
+  [ -n "$PG_ON" ] && [ -f "$2" ] || return 0
+  local l
+  l=$(tail -n 1 "$2" 2> /dev/null)
+  case $1:$l in
+    "begin:tando-agent: the upload is "[0-9]*" MB, over this server's limit of "*) PG_REFUSE=app_too_large;;
+    "begin:tando-agent: another deploy is activating release "*|"begin:tando-agent: another deploy is uploading (started "*) PG_REFUSE=busy;;
+    "begin:tando-agent: another deploy of $APP from this machine ("*") is uploading now "*) PG_REFUSE=busy;;
+    "call:tando-agent: no such app: $APP") PG_REFUSE=not_on_host;;
+  esac
+  return 0
+}
+# pg_act: after each deploy-status answer (K_*), the phases the activation reached, in order and
+# once each (a phase that began and ended between two answers is still a line), and done
+pg_act() {
+  [ -n "$PG_ON" ] || return 0
+  if [ "$K_phase" = queued ]; then
+    pg_phase queued
+    if [ -n "$K_waiting_phase" ] && [ -z "$PG_QW" ]; then PG_QW=1; pg_emit waiting_for "$(pg_text "$BUSY_WHAT")"; fi
+    return 0
+  fi
+  local p t reach=""
+  for p in $PHASES; do
+    case $p in copy) t=$K_t_copy;; preflight) t=$K_t_preflight;; release) t=$K_t_release;;
+      switch) t=$K_t_switch;; verify) t=$K_t_verify;; *) t="";; esac
+    { [ -z "$t" ] && [ "$K_phase" != "$p" ]; } || reach=$p
+  done
+  case $K_phase:$K_result in soak:*|*:ok|*:verified|*:superseded) reach=soak;; esac
+  if [ -n "$reach" ]; then
+    for p in $PHASES soak; do pg_phase "$p"; [ "$p" = "$reach" ] && break; done
+  fi
+  case $K_result in ok|failed|rolledback|bad|verified|superseded|unknown) pg_phase done;; esac
+  return 0
+}
+# pg_end status: (EXIT) the result of a run that wrote none: a refusal, a build that failed (only
+# where PG_FAIL=build was set: the --ref checkout, the dependency install, the build), or a stop
+# before anything reached the server (refused=not_started); after release= or once activate was
+# sent: unknown. A power call whose ssh failed before its session (255) is not_started, one whose
+# connection was lost mid-call unknown, else failed
+pg_end() {
+  [ -n "$PG_ON" ] && [ -z "$PG_END" ] || return 0
+  if [ -n "$PG_REFUSE" ] && [ -z "$PG_REL$PG_ACT$PG_LOST" ]; then pg_emit refused "$PG_REFUSE"; pg_result refused
+  elif [ "$1" = 0 ]; then pg_result ok
+  elif [ -n "$PG_REL$PG_ACT$PG_LOST" ]; then pg_result unknown
+  elif [ -n "$PG_RUN" ]; then pg_result failed
+  else
+    case $1:$PG_LAST in
+      130:*|143:*) ;;   # (interrupted, cancelled: not a failed build)
+      *) [ "$PG_FAIL" = build ] && { pg_result build_failed; return 0; };;
+    esac
+    pg_emit refused not_started; pg_result not_started
+  fi
+  return 0
 }
 
 # node_major: the Node.js major this project asks for: node = in tando.conf, .nvmrc, or
@@ -269,7 +447,7 @@ upload() { # sets UPLOAD_SECS, UPLOAD_FILES, UPLOAD_BYTES, TOKEN
   local kb=""; [ -n "${DEPLOY_KEY:-}" ] || kb=$(du -sk "$STAGE" 2> /dev/null | awk '{ print $1 }')
   # (a begin that failed after it printed the token may have written the lease: given back)
   if ! agent_raw sudo begin "$APP" "$(client_name)" ${kb:+"$kb"} > "$TMPD/lease"; then
-    lease_giveback "$TMPD/lease"; bail 1
+    lease_giveback "$TMPD/lease"; pg_why begin "${ERRF:-$TMPD/err}"; bail 1
   fi
   kv_read "$TMPD/lease" token upload_as
   TOKEN=$K_token
@@ -354,7 +532,7 @@ target_guard() {
   local dir=${REF_ORIG:-$PWD}   # (a --ref deploy builds elsewhere: the project is where it was started)
   local last="" want="$HOST $APP $dir" a
   [ -n "${DEPLOY_KEY:-}${PREVIEW_DEPLOY:-}" ] && return 0
-  [ -f "$dir/.tando/target" ] && last=$(cat "$dir/.tando/target" 2> /dev/null)
+  [ -f "$dir/.tando/target" ] && [ ! -L "$dir/.tando/target" ] && [ ! -L "$dir/.tando" ] && last=$(cat "$dir/.tando/target" 2> /dev/null)
   # (the server renamed since: tando host rename left its old name as an alias of this one)
   case $last in "$HOST "*|"") ;; *) [ ! -f "$CFG/hosts/${last%% *}" ] && [ "$(host_alias "${last%% *}")" = "$HOST" ] && last="$HOST ${last#* }";; esac
   # (a copy of the directory elsewhere is a new project: only the same path counts)
@@ -374,9 +552,15 @@ target_guard() {
 # dir_lock: one deploy at a time from a project directory (both would build into .tando/stage).
 # A directory .tando/deploy.lock holds the pid; a lock whose process is gone is taken over. It is
 # not removed at exit (no trap to spare): the next deploy finds the pid dead.
+# A --ref deploy locks the directory it was started in (its build runs in a checkout of its own):
+# two deploys from one folder see each other however they build. The lock holds the pid and its
+# process's start time (start, written before pid): it is held while that pid is alive with that
+# start time. A pid reused since, a lock committed to the repository, or one without a start
+# time (from before) is stale; without ps to tell, a live pid holds it.
 dir_lock() {
-  local l=.tando/deploy.lock p n=0
-  mkdir -p .tando
+  local d=${REF_ORIG:-.} p n=0 l
+  l=$d/.tando/deploy.lock
+  mkdir -p "$d/.tando"
   # mkdir is the atomic step: whoever creates the directory holds the lock. A directory without a
   # pid yet belongs to a deploy that is just starting (wait for it to write one); a pid that is
   # gone is a stale lock, moved away by exactly one taker (dir_unstale).
@@ -384,7 +568,8 @@ dir_lock() {
     p=$(cat "$l/pid" 2> /dev/null)
     if is_num "$p"; then
       [ "$p" = $$ ] && break
-      if kill -0 "$p" 2> /dev/null; then
+      if kill -0 "$p" 2> /dev/null && lock_start_same "$l" "$p"; then
+        PG_REFUSE=busy
         die "another tando deploy is running in this directory (pid $p); wait for it, or run this one from another checkout"
       fi
       dir_unstale "$l" "$p"
@@ -394,7 +579,18 @@ dir_lock() {
       sleep 0.1
     fi
   done
+  proc_start $$ > "$l/start"
   printf '%s\n' $$ > "$l/pid"
+}
+# proc_start pid: when that process started ("" when ps cannot tell)
+proc_start() { LC_ALL=C ps -o lstart= -p "$1" 2> /dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
+# lock_start_same lock pid: the live pid is the process that took the lock
+lock_start_same() {
+  local want now
+  want=$(cat "$1/start" 2> /dev/null) || return 1
+  now=$(proc_start "$2")
+  [ -n "$now" ] || return 0
+  [ "$now" = "$want" ]
 }
 # dir_unstale lock pid: moves the lock away while it still holds that pid (the dead one). Two
 # deploys that found it dead at once do this one after the other (the directory lock.break), so
@@ -636,8 +832,10 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     if [ -n "${DRY_RUN:-}" ] && [ "$existed" != 1 ]; then
       note "dry run: $APP is not on $HOST yet (tando up creates it); building and staging it here, creating nothing there"
     fi
-    [ "$existed" = 1 ] || [ -n "${UP:-}" ] || [ -n "${DRY_RUN:-}" ] ||
+    if [ "$existed" != 1 ] && [ -z "${UP:-}" ] && [ -z "${DRY_RUN:-}" ]; then
+      PG_REFUSE=not_on_host
       die "$APP is not on $HOST (never created, or destroyed): tando up creates it"
+    fi
   fi
   [ -n "${DRY_RUN:-}" ] || target_guard   # (a dry run deploys nowhere: the last target stays)
   dir_lock
@@ -650,19 +848,21 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   if [ -n "$NODE_INSTALL" ]; then
     local ti lock=""; ti=$(clock)
     [ -f package-lock.json ] || [ "$NODE_INSTALL" != "npm install" ] || lock=", created package-lock.json"
-    if ! (cd "${NODE_INSTALL_DIR:-.}" && $NODE_INSTALL) > "$TMPD/build.log" 2>&1; then
+    pg_phase prepare
+    if ! (cd "${NODE_INSTALL_DIR:-.}" && $NODE_INSTALL) > "$TMPD/build.log" 2>&1 9>&-; then
       phase_line 1 build fail "$(since "$ti")"
       box_say "$UI_RED" "node_modules was missing and $NODE_INSTALL failed here:" \
         "run it yourself to see why, then deploy again"
       strip < "$TMPD/build.log" | grep . | tail -10 | while IFS= read -r l; do ui_box_line "  $l"; done
       ui_box_close "dependencies could not be installed; nothing was uploaded"
-      exit 1
+      PG_FAIL=build; exit 1
     fi
     local where=here why="node_modules was missing"; [ -z "$NODE_INSTALL_DIR" ] || where="in $NODE_INSTALL_DIR"
     [ -z "${REF_D:-}" ] || why="a clean checkout of $REF has none"
     box_say "" "        installed dependencies: $NODE_INSTALL, $where" \
       "($why$lock; $(ui_dur "$(since "$ti")"))"
   fi
+  needs_build && pg_phase build
   needs_build && step_start "build: running ${C_build:-$ENGINE build} here"
   ref_cache restore
   if ! needs_build; then
@@ -676,14 +876,18 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     # whole lines, wrapped (the reason is often at the end of a long one), and the full output
     # kept where it can be read after this command has gone
     strip < "$TMPD/build.log" | grep . | tail -15 | while IFS= read -r l; do ui_box_wrap "  $l"; done
-    if mkdir -p .tando 2> /dev/null && strip < "$TMPD/build.log" > .tando/build.log 2> /dev/null; then
+    # (never through a symlink: .tando or the log made one by the build points anywhere)
+    if [ ! -L .tando ] && mkdir -p .tando 2> /dev/null && rm -f .tando/build.log &&
+       strip < "$TMPD/build.log" > .tando/build.log 2> /dev/null; then
+      BUILD_LOG_OURS=1
       box_say "" "all of it: .tando/build.log"
     fi
     ui_box_close "build failed; nothing was uploaded"
-    exit 1
+    PG_FAIL=build; exit 1
   fi
 
   local t files stage_secs kb
+  pg_phase stage
   step_start "stage: copying the release into $STAGE, then the checks"
   t=$(clock)
   stage
@@ -705,6 +909,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     [ "$K_created" = 1 ] && : > "$TMPD/created"
   fi
 
+  pg_phase upload
   step_start "upload: sending the changes to $HOST"
   upload
   phase_line 3 upload ok "$UPLOAD_SECS" "$(plural "${UPLOAD_FILES:-0}" file) changed, $(ui_bytes "${UPLOAD_BYTES:-0}") sent"
@@ -716,6 +921,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   { printf '%s\n%s\n' "$TOKEN" "${K_conf:-}"; [ -z "${PROV:-}" ] || printf 'prov=%s\n' "$PROV"; [ -z "${FORCE:-}" ] || echo force=1; } > "$TMPD/token"
   # (an activate that failed before it wrote the release id leaves the lease: given back, so the
   # next deploy need not wait for it; one with the id keeps it, end leaves that alone)
+  PG_ACT=1   # (from here the activation may be running on the server: a failure is unknown)
   if ! agent_raw sudo activate "$APP" "$build_total" "$UPLOAD_SECS" < "$TMPD/token" > "$TMPD/act"; then
     lease_giveback "$TMPD/token"; bail 1
   fi
@@ -727,9 +933,11 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     phase_line 5 preflight skip ""; phase_line 6 switch skip ""; phase_line 7 verify skip ""
     ui_box_close "already live  $(sed -n 's/^link=//p' "$TMPD/cfg" 2> /dev/null)"
     note "nothing was restarted; to restart it anyway: tando restart"
+    pg_emit already_live 1; pg_result already_live
     return 0
   fi
   ui_box_line "        release $id"
+  PG_REL=$id; pg_emit release "$id"
   [ -z "$PROV" ] || ui_box_line "        commit  $(prov_label)"
   phase_start copy
 
@@ -742,6 +950,9 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
     case " $SHOWN " in *" $ph "*) ;; *) phase_line $n $ph skip "";; esac
     n=$((n + 1))
   done
+  case $K_result in
+    ok|verified) pg_result verified;; superseded|failed|rolledback|bad) pg_result "$K_result";; *) pg_result unknown;;
+  esac
   case $K_result in
     ok|verified)
       ui_box_close "live in $(ui_dur "$(since "$t0")")  $K_link"
@@ -800,6 +1011,7 @@ act_follow() {
     fi
     if [ -n "$K_venv" ] && [ -z "${VENV_SHOWN:-}" ]; then ui_box_line "        venv: $K_venv"; VENV_SHOWN=1; fi
     show_phases
+    pg_act
     if [ "$K_phase" = soak ] && [ -z "$SOAKING" ]; then
       SOAKING=1
       # live: the server keeps watching it (and rolls back if it falls over); --wait stays for that
@@ -809,6 +1021,7 @@ act_follow() {
         ui_box_close "live in $(ui_dur "$(since "$t0")")  $K_link"
         note "if it falls over within those ${K_soak:-30} s, the server rolls back by itself" \
           "(tando status; --wait waits)"
+        pg_result live
         after_live
         return 3
       fi
@@ -925,14 +1138,14 @@ plural() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "
 
 # ---- provenance: which code a release is made from; deploy --ref ---------------------------------
 
-REF_D="" REF_ORIG="" REF_SHA="" REF_BRANCH=""
+REF_D="" REF_ORIG="" REF_SHA="" REF_BRANCH="" BUILD_LOG_OURS=""
 PROV="" PROV_N=0
 
 # prov_detect: PROV = "<40 hex sha>:<changed files>:<branch>" when the app directory is in a git
 # repository with a commit (else ""), PROV_N = the files git status lists in the app directory (changed, staged, or
 # untracked and not ignored). With --ref: the ref's commit, no changes.
 prov_detect() {
-  local sha br n
+  local sha br n st
   PROV="" PROV_N=0
   if [ -n "$REF_SHA" ]; then PROV="$REF_SHA:0:${REF_BRANCH:--}"; return 0; fi
   command -v git > /dev/null 2>&1 || return 0
@@ -941,7 +1154,10 @@ prov_detect() {
   [ ${#sha} = 40 ] || return 0
   br=$(git symbolic-ref --short -q HEAD 2> /dev/null) || br=""
   br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
-  n=$(git status --porcelain -- . 2> /dev/null | wc -l | tr -d ' ')
+  # tando's own directory is never a change: it exists without its .gitignore until a stage (target, lock, ref cache)
+  # (a git too old for the exclude pathspec fails: then count with .tando, never report a clean tree)
+  st=$(git status --porcelain -- . ':(exclude).tando' 2> /dev/null) || st=$(git status --porcelain -- . 2> /dev/null) || st=""
+  n=$(printf '%s\n' "$st" | sed '/^$/d' | wc -l | tr -d ' ')
   case $n in ""|*[!0-9]*) n=0;; esac
   [ "$n" -le 999999 ] || n=999999
   PROV="$sha:$n:${br:--}" PROV_N=$n
@@ -982,6 +1198,12 @@ ref_checkout() {
   fi
   REF_SHA=$sha REF_BRANCH=$br
   cd "$REF_D/w/$pre" 2> /dev/null || { ref_cleanup; die "--ref $REF: this directory ($pre) does not exist at that commit"; }
+  # a .tando committed at the ref (a stage, a cache, a build.log, a symlink anywhere) is not
+  # tando's: it goes before anything reads or writes there
+  if [ -e .tando ] || [ -L .tando ]; then
+    rm -rf .tando || { ref_cleanup; die "--ref $REF: could not remove the .tando committed at that commit"; }
+    note "tando: .tando is committed at $REF: not used (it is tando's working directory)"
+  fi
   if [ ! -f tando.conf ]; then
     if [ -f "$REF_ORIG/tando.conf" ] && ! git -C "$REF_ORIG" ls-files --error-unmatch tando.conf > /dev/null 2>&1; then
       cp "$REF_ORIG/tando.conf" tando.conf || die "--ref: could not copy tando.conf"
@@ -1028,7 +1250,11 @@ ref_cleanup() {
   [ -n "${REF_D:-}" ] || return 0
   local d=$REF_D
   REF_D=""
-  if [ -f .tando/build.log ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
+  # (only the log this run wrote: a .tando/build.log committed at the ref is not this build's)
+  # (regular files only, at both ends: a symlink would copy another file in, or write through it)
+  if [ -n "${BUILD_LOG_OURS:-}" ] && [ ! -L .tando ] && [ -f .tando/build.log ] && [ ! -L .tando/build.log ] &&
+     [ ! -L "$REF_ORIG/.tando" ] && mkdir -p "$REF_ORIG/.tando" 2> /dev/null; then
+    rm -f "$REF_ORIG/.tando/build.log"
     cp .tando/build.log "$REF_ORIG/.tando/build.log" 2> /dev/null
   fi
   cd "$REF_ORIG" 2> /dev/null || cd /

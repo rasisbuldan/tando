@@ -154,6 +154,10 @@ func (w Watch) Set(o *out.Writer, stdin io.Reader) error {
 				if app != "" || (v != "yes" && v != "no" && v != "") {
 					return errf("notify_reboot must be yes or no")
 				}
+			case "notify_deploys":
+				if v != "on" && v != "off" && v != "" {
+					return errf("%s must be on or off", k)
+				}
 			case "include_log_lines":
 				if app != "" || (v != "on" && v != "off" && v != "") {
 					return errf("include_log_lines must be on or off")

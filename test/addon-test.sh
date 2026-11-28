@@ -11,7 +11,14 @@
 #   r1 checksum mismatch refused, nothing installed, nothing de-quarantined
 #   r2 no checksum refused; --sha256 accepts; a wrong --sha256 refused   r3 unsafe paths refused
 #   r4 --version that the archive does not hold refused                  r5 a foreign ~/.local/bin/tando-dash is left alone
-#   d1 file:// URL download with its .sha256                             u1 uninstall stops a running tando-dash and leaves nothing
+#   d1 file:// URL download with its .sig (a throwaway release key)     d2 a URL without a .sig is refused
+#   d3 a changed signed archive is refused (SIGNATURE CHECK FAILED)      d4 a URL without .sig installs with --sha256
+#   d5 a key that is not a release key is refused
+#   c1 a checkout's own build (X.Y.Z+<sha>) installs from a path; status names the other commit; a version mismatch
+#      in the binary (not the VERSION file) shows in status
+#   g0 install.sh (checkout) leaves a stale add-on without --build-dashboard; g1 with it, one built for this tando;
+#      g2 not again; g3 not for another prefix
+#   s1 install stops a running tando-dash (the next start is the new one) u1 uninstall stops a running tando-dash and leaves nothing
 # One PASS/FAIL/SKIP line per check. Needs Go and perl (SKIP without Go).
 set -u
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -29,11 +36,18 @@ mkdir -p "$H" "$STUB" "$A"
 export HOME=$H
 
 # ---- the archive -------------------------------------------------------------------------------
-"$ROOT/scripts/release-dashboard.sh" --skip-web --only "$PLAT" --out "$A" > "$E/rel.out" 2>&1; rc=$?
+# a release must be signed: without TANDO_SIGN_KEY and --unsigned it stops before building (review S6)
+env -u TANDO_SIGN_KEY "$ROOT/scripts/release-dashboard.sh" --skip-web --only "$PLAT" --out "$E/nokey" > "$E/nokey.out" 2>&1; rc=$?
+check "a0u release-dashboard.sh without TANDO_SIGN_KEY or --unsigned fails and builds nothing (rc=$rc)" \
+  eval '[ $rc != 0 ] && grep -q "must be signed" "$E/nokey.out" && [ ! -e "$E/nokey" ]'
+env -u TANDO_SIGN_KEY "$ROOT/scripts/release.sh" --out "$E/nokey2" > "$E/nokey2.out" 2>&1; rc=$?
+check "a0v release.sh likewise (rc=$rc)" eval '[ $rc != 0 ] && grep -q "must be signed" "$E/nokey2.out" && [ ! -e "$E/nokey2" ]'
+"$ROOT/scripts/release-dashboard.sh" --unsigned --skip-web --only "$PLAT" --out "$A" > "$E/rel.out" 2>&1; rc=$?
 [ "$rc" = 0 ] || cat "$E/rel.out" >&2
 check "a0 release-dashboard.sh builds $ASSET and its .sha256 (rc=$rc, $(wc -c < "$A/$ASSET" 2> /dev/null | tr -d ' ') bytes)" \
   eval 'test "$rc" = 0 && test -s "$A/$ASSET" && test -s "$A/$ASSET.sha256" && grep -q "$ASSET\$" "$A/$ASSET.sha256"'
 [ -s "$A/$ASSET" ] || t_done
+SUM=$(cut -d' ' -f1 < "$A/$ASSET.sha256")   # an unsigned local archive installs only with its --sha256
 tar -tzf "$A/$ASSET" > "$E/list" 2>&1
 check "a0b the archive holds one directory with tando-dash, VERSION (sorted, nothing else of the repo)" \
   eval 'grep -qx "tando-dash-$V-$PLAT/tando-dash" "$E/list" && grep -qx "tando-dash-$V-$PLAT/VERSION" "$E/list" && ! grep -q "addons\|\\.go" "$E/list"'
@@ -58,7 +72,7 @@ export PATH=$STUB:$PATH
 r() { "$R" "$@"; }
 r addon status > "$E/st0" 2>&1
 check "i0 status before: not installed, the command to install it" eval 'grep -q "not installed (tando addon install dashboard)" "$E/st0" && grep -q "running *no" "$E/st0"'
-r addon install dashboard --from "$A/$ASSET" > "$E/i1.out" 2>&1; rc=$?
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/i1.out" 2>&1; rc=$?
 LIB=$H/.local/lib/tando-dash
 check "i1 install --from the archive (rc=$rc): $V/tando-dash, the current link, ~/.local/bin/tando-dash" \
   eval 'test "$rc" = 0 && test -x "$LIB/$V/tando-dash" && test "$(readlink "$LIB/current")" = "$V" && test -L "$H/.local/bin/tando-dash" && grep -q "checksum ok" "$E/i1.out"'
@@ -76,7 +90,7 @@ if [ "$(uname -s)" = Darwin ]; then
   check "q1 the quarantine attribute is removed from the files of the verified archive and from nothing else ($(wc -l < "$E/xattr.log" | tr -d ' ') calls)" \
     eval 'test -s "$E/xattr.log" && test -z "$bad" && grep -q "^-d com.apple.quarantine $LIB/$V/tando-dash\$" "$E/xattr.log"'
 else skip "q1 quarantine: macOS only"; fi
-r addon install dashboard --from "$A/$ASSET" > "$E/i1b.out" 2>&1
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/i1b.out" 2>&1
 check "i5 installing again is fine and leaves one version directory" \
   eval 'test "$(ls "$LIB" | grep -vc current)" = 1 && test -x "$LIB/$V/tando-dash"'
 r addon install > "$E/n1.out" 2>&1; rc=$?
@@ -89,13 +103,19 @@ fresh() { rm -rf "${E:?}/h2"; mkdir -p "$E/h2"; HOME=$E/h2; export HOME; : > "$E
 untouched() { [ ! -e "$E/h2/.local" ] && [ ! -s "$E/xattr.log" ]; }
 fresh
 cp "$A/$ASSET" "$E/bad.tar.gz"; cp "$A/$ASSET.sha256" "$E/bad.tar.gz.sha256"; printf 'x' >> "$E/bad.tar.gz"
-r addon install dashboard --from "$E/bad.tar.gz" > "$E/r1.out" 2>&1; rc=$?
+r addon install dashboard --from "$E/bad.tar.gz" --sha256 "$SUM" > "$E/r1.out" 2>&1; rc=$?
 check "r1 a changed archive (checksum mismatch) is refused: nothing installed, nothing de-quarantined (rc=$rc)" \
   eval 'test $rc != 0 && grep -q "checksum mismatch" "$E/r1.out" && untouched'
 cp "$A/$ASSET" "$E/nosum.tar.gz"
 r addon install dashboard --from "$E/nosum.tar.gz" > "$E/r2.out" 2>&1; rc=$?
-check "r2 no checksum (no .sha256, no --sha256) is refused, nothing installed (rc=$rc)" \
-  eval 'test $rc != 0 && grep -q "no checksum" "$E/r2.out" && untouched'
+check "r2 no signature and no --sha256 is refused, nothing installed (rc=$rc)" \
+  eval 'test $rc != 0 && grep -q "no signature" "$E/r2.out" && untouched'
+# a .sha256 beside an archive proves nothing: whoever changed the archive changed it too (review B2)
+cp "$E/bad.tar.gz" "$E/swap.tar.gz"; ad_sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
+printf '%s  swap.tar.gz\n' "$(ad_sum "$E/swap.tar.gz")" > "$E/swap.tar.gz.sha256"
+r addon install dashboard --from "$E/swap.tar.gz" > "$E/r2e.out" 2>&1; rc=$?
+check "r2e a local archive with a matching .sha256 beside it but no .sig and no --sha256 is refused (rc=$rc)" \
+  eval 'test $rc != 0 && grep -q "no signature" "$E/r2e.out" && untouched'
 sum=$(cut -d' ' -f1 < "$A/$ASSET.sha256")
 r addon install dashboard --from "$E/nosum.tar.gz" --sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$E/r2b.out" 2>&1; rc=$?
 check "r2b a wrong --sha256 is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "checksum mismatch" "$E/r2b.out" && untouched'
@@ -114,23 +134,114 @@ t.close()
 PY
 r addon install dashboard --from "$E/evil.tar.gz" --sha256 "$(shasum -a 256 "$E/evil.tar.gz" | cut -d' ' -f1)" > "$E/r3.out" 2>&1; rc=$?
 check "r3 a verified archive with a path outside its directory is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "unsafe paths" "$E/r3.out" && untouched && test ! -e "$E/evil"'
-r addon install dashboard --from "$A/$ASSET" --version 9.9.9 > "$E/r4.out" 2>&1; rc=$?
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" --version 9.9.9 > "$E/r4.out" 2>&1; rc=$?
 check "r4 --version that the archive does not hold is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "not 9.9.9" "$E/r4.out" && untouched'
 mkdir -p "$E/h2/.local/bin"; echo mine > "$E/h2/.local/bin/tando-dash"
-r addon install dashboard --from "$A/$ASSET" > "$E/r5.out" 2>&1; rc=$?
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/r5.out" 2>&1; rc=$?
 check "r5 a tando-dash of its own in ~/.local/bin is not overwritten (rc=$rc)" \
   eval 'test $rc != 0 && test "$(cat "$E/h2/.local/bin/tando-dash")" = mine && test ! -e "$E/h2/.local/lib/tando-dash/$V"'
+# downloads: trusted by a signature made with a release key (a throwaway one here)
 fresh
-r addon install dashboard --from "file://$A/$ASSET" > "$E/d1.out" 2>&1; rc=$?
-check "d1 --from file:// downloads the archive and its .sha256 (rc=$rc)" eval 'test $rc = 0 && grep -q "checksum ok" "$E/d1.out" && test -x "$E/h2/.local/lib/tando-dash/$V/tando-dash"'
+ssh-keygen -q -t ed25519 -N '' -C test -f "$E/key" < /dev/null
+printf 'tando-release namespaces="tando-release" %s\n' "$(cut -d' ' -f1,2 "$E/key.pub")" > "$E/keys"
+mkdir -p "$E/rel"; cp "$A/$ASSET" "$E/rel/"
+ssh-keygen -Y sign -f "$E/key" -n tando-release "$E/rel/$ASSET" 2> /dev/null
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/rel/$ASSET" > "$E/d1.out" 2>&1; rc=$?
+check "d1 --from file:// downloads the archive and its .sig, signature checked (rc=$rc)" \
+  eval 'test $rc = 0 && grep -q "signature ok" "$E/d1.out" && test -x "$E/h2/.local/lib/tando-dash/$V/tando-dash"'
+fresh
 rm -f "$E/gone.tar.gz"; cp "$A/$ASSET" "$E/gone.tar.gz"
-r addon install dashboard --from "file://$E/gone.tar.gz" > "$E/d2.out" 2>&1; rc=$?
-check "d2 a URL without a .sha256 next to it is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "no checksum" "$E/d2.out"'
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/gone.tar.gz" > "$E/d2.out" 2>&1; rc=$?
+check "d2 a URL without a .sig next to it is refused, even with a .sha256 there (rc=$rc)" \
+  eval 'test $rc != 0 && grep -q "has no signature" "$E/d2.out" && untouched'
+mkdir -p "$E/bad"; cp "$E/rel/$ASSET" "$E/rel/$ASSET.sig" "$E/bad/"; printf 'x' >> "$E/bad/$ASSET"
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/bad/$ASSET" > "$E/d3.out" 2>&1; rc=$?
+check "d3 a changed signed archive is refused: SIGNATURE CHECK FAILED, nothing installed (rc=$rc)" \
+  eval 'test $rc != 0 && grep -q "SIGNATURE CHECK FAILED" "$E/d3.out" && untouched'
+ssh-keygen -q -t ed25519 -N '' -C other -f "$E/key2" < /dev/null
+printf 'tando-release namespaces="tando-release" %s\n' "$(cut -d' ' -f1,2 "$E/key2.pub")" > "$E/keys2"
+TANDO_RELEASE_KEYS=$E/keys2 r addon install dashboard --from "file://$E/rel/$ASSET" > "$E/d5.out" 2>&1; rc=$?
+check "d5 a signature by a key that is not a release key is refused (rc=$rc)" \
+  eval 'test $rc != 0 && grep -q "SIGNATURE CHECK FAILED" "$E/d5.out" && untouched'
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/gone.tar.gz" --sha256 "$sum" > "$E/d4.out" 2>&1; rc=$?
+check "d4 an unsigned URL installs with the --sha256 given (rc=$rc)" eval 'test $rc = 0 && grep -q "checksum ok" "$E/d4.out"'
 
-# ---- uninstall: stops a running tando-dash, leaves nothing ------------------------------------
+# no downgrade by surprise from a URL (re-review R5): the installed binary says 9.9.9
+fresh
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/dg0.out" 2>&1
+printf '#!/bin/sh\necho tando-dash 9.9.9\n' > "$E/h2/.local/lib/tando-dash/current/tando-dash"
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/rel/$ASSET" > "$E/dg1.out" 2>&1; rc=$?
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/rel/$ASSET" --allow-downgrade > "$E/dg2.out" 2>&1; rc2=$?
+check "d6 an older add-on from a URL is refused over 9.9.9 (rc=$rc); --allow-downgrade installs it (rc=$rc2)" \
+  eval '[ $rc != 0 ] && grep -q "refusing to replace the dashboard 9.9.9 with the older $V" "$E/dg1.out" && [ $rc2 = 0 ] &&
+        [ "$("$E/h2/.local/bin/tando-dash" --version)" = "tando-dash $V" ]'
+
+# a checkout's own build (install.sh makes one when the add-on is stale): X.Y.Z+<sha>, from a path
+fresh
+"$ROOT/scripts/release-dashboard.sh" --unsigned --skip-web --only "$PLAT" --version "$V+abc1234" --out "$E/co" > "$E/co.out" 2>&1
+r addon install dashboard --from "$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz" --sha256 "$(cut -d' ' -f1 < "$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz.sha256")" > "$E/c1.out" 2>&1; rc=$?
+r addon status > "$E/c1s.out" 2>&1
+check "c1 a checkout's build $V+abc1234 installs from a path; status shows the binary's version and the other commit (rc=$rc)" \
+  eval 'test $rc = 0 && test "$("$E/h2/.local/bin/tando-dash" --version)" = "tando-dash $V+abc1234" &&
+        grep -q "dashboard *$V+abc1234" "$E/c1s.out" && grep -q "another commit" "$E/c1s.out"'
+TANDO_RELEASE_KEYS=$E/keys r addon install dashboard --from "file://$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz" --sha256 \
+  "$(cut -d' ' -f1 < "$E/co/tando-dash-$V+abc1234-$PLAT.tar.gz.sha256")" > "$E/c1d.out" 2>&1; rc=$?
+check "c1b a download whose VERSION is not plain X.Y.Z is refused (rc=$rc)" eval 'test $rc != 0 && grep -q "not X.Y.Z" "$E/c1d.out"'
+printf '#!/bin/sh\necho tando-dash 0.0.1\n' > "$E/h2/.local/lib/tando-dash/current/tando-dash"
+r addon status > "$E/c2s.out" 2>&1
+check "c2 status reads the binary's version, not the VERSION file: 0.0.1 differs" \
+  eval 'grep -q "dashboard *0.0.1" "$E/c2s.out" && grep -q "versions differ" "$E/c2s.out"'
+
+# ---- install.sh replaces a stale add-on (review G3), from a checkout only when asked (S7) ------
+# A stub npm that logs its calls: the web app's build is release-dashboard.sh's business (the
+# placeholder page is embedded); what counts is that install.sh builds tando-dash for this exact
+# tando, and runs npm only with --build-dashboard. The prefix is ~/.local, the one the dashboard uses.
+rm -rf "${E:?}/h3"; mkdir -p "$E/h3" "$E/stubnpm"; HOME=$E/h3; export HOME
+printf '#!/bin/sh\necho "$*" >> "%s/npm.log"\nexit 0\n' "$E" > "$E/stubnpm/npm"; chmod +x "$E/stubnpm/npm"; : > "$E/npm.log"
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/g0.out" 2>&1
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions > "$E/g0b.out" 2>&1; rc=$?
+check "g0 without --build-dashboard (and no terminal) the stale add-on is left, npm not run, the flag named (rc=$rc)" \
+  eval '[ $rc = 0 ] && grep -q -- "--build-dashboard rebuilds it" "$E/g0b.out" && [ ! -s "$E/npm.log" ] &&
+        [ "$("$E/h3/.local/bin/tando-dash" --version)" = "tando-dash $V" ]'
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions --build-dashboard > "$E/g1.out" 2>&1; rc=$?
+cat "$E/g1.out" >&2
+cv=$("$E/h3/.local/bin/tando" version 2> /dev/null | head -1); cv=${cv#tando }
+dv=$("$E/h3/.local/bin/tando-dash" --version 2> /dev/null)
+check "g1 --build-dashboard replaces the stale add-on ($V) with one built for this tando: '$dv', saying npm runs (rc=$rc)" \
+  eval '[ $rc = 0 ] && [ -n "$cv" ] && [ "$dv" = "tando-dash $cv" ] && grep -q "replacing it" "$E/g1.out" &&
+        grep -q "building the dashboard add-on: npm ci" "$E/g1.out" && grep -q "^ci" "$E/npm.log"'
+PATH=$E/stubnpm:$PATH /bin/bash "$ROOT/install.sh" --prefix "$E/h3/.local" --no-completions --build-dashboard > "$E/g2.out" 2>&1; rc=$?
+check "g2 installing the same tree again leaves the add-on alone (rc=$rc)" eval '[ $rc = 0 ] && ! grep -q "replacing it" "$E/g2.out"'
+/bin/bash "$ROOT/install.sh" --prefix "$E/pi2" --no-completions > "$E/g3.out" 2>&1
+check "g3 an install into a prefix the dashboard does not use leaves the add-on alone" \
+  eval '! grep -q "dashboard add-on" "$E/g3.out" && [ "$("$E/h3/.local/bin/tando-dash" --version)" = "$dv" ]'
+
+# ad_isdash reads ps however it pads its columns (macOS: leading blanks), and a zombie is not running
+# (re-review R4): a stub ps prints what it is told
+mkdir -p "$E/stubps"
+printf '#!/bin/sh\nprintf "%%s\\n" "$PSLINE"\n' > "$E/stubps/ps"; chmod +x "$E/stubps/ps"
+isd() { PSLINE=$1 PATH=$E/stubps:$PATH /bin/bash -c '. "$1/lib/cmd-addon.sh"; ad_isdash 4242' _ "$ROOT" && echo y || echo n; }
+got="$(isd '   Ss   /Users/x/.local/lib/tando-dash/0.2.3/tando-dash') $(isd 'S tando-dash') $(isd '   Z    /x/tando-dash') $(isd 'Z+ tando-dash') $(isd '   Ss   /x/tando-dashboard') $(isd '  S  /x/My Apps/tando-dash')"
+check "s0 ad_isdash: padded and plain ps lines, zombies and other names ($got)" t_eq "$got" "y y n n n y"
+
+# ---- install and uninstall stop a running tando-dash; uninstall leaves nothing --------------------
 HOME=$H; export HOME
 mkdir -p "$TANDO_CONFIG_DIR/hosts" "$TANDO_CONFIG_DIR/cache"
 echo keep > "$TANDO_CONFIG_DIR/cache/apps.vps"
+r dashboard --no-open > "$E/dash0.out" 2>&1 &
+dpid=$!
+t_until 20 test -s "$TANDO_CONFIG_DIR/dash.lock"
+lp=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$TANDO_CONFIG_DIR/dash.lock" | head -1)
+# (tando dashboard execs tando-dash: this shell is its parent and reaps it only at the wait below,
+# so once stopped it is a zombie that kill -0 still finds; the stop must see its lock free, review S4)
+t0=$SECONDS
+r addon install dashboard --from "$A/$ASSET" --sha256 "$SUM" > "$E/s1.out" 2>&1; rc=$?
+# shellcheck disable=SC2034  # (read in the eval below)
+took=$((SECONDS - t0))
+wait "$dpid" 2> /dev/null
+check "s1 install stops the running tando-dash (pid $lp) in ${took}s, not waiting out its zombie: the next start is the new program (rc=$rc)" \
+  eval 'test $rc = 0 && test -n "$lp" && ! kill -0 "$lp" 2> /dev/null && grep -q "stopped tando-dash" "$E/s1.out" && [ "$took" -lt 8 ]'
+: > "$TANDO_CONFIG_DIR/dash.lock"
 r dashboard --no-open > "$E/dash.out" 2>&1 &
 dpid=$!
 t_until 20 test -s "$TANDO_CONFIG_DIR/dash.lock"

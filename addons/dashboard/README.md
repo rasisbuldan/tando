@@ -19,19 +19,25 @@ archive. Its version matches the tando CLI it is installed for (`VERSION`).
 ## Install, run, uninstall
 
 ```sh
-tando addon install dashboard      # the asset of this tando's version, checksum verified
+tando addon install dashboard      # the asset of this tando's version, signature verified
 tando dashboard                    # opens the browser with a one-time link (--no-open prints it)
 tando addon status                 # installed version against the client's, running or not
 tando addon uninstall dashboard    # stops it; removes binary, links, dash.lock, the cache files
 ```
 
 `tando addon install dashboard` puts `tando-dash` in `~/.local/lib/tando-dash/<v>/` (with a
-`current` link) and links it as `~/.local/bin/tando-dash`; `--from PATH|URL` and `--sha256 HEX` install
-a downloaded or local archive (a checksum is always needed), `--version V` another version.
-The release assets are `tando-dash-<v>-darwin-universal.tar.gz`, `-linux-amd64.tar.gz` and
-`-linux-arm64.tar.gz`, each with a `.sha256`, built by `scripts/release-dashboard.sh` (web app,
-then `tando-dash`; `--check` proves two builds give the same bytes). The add-on's version is the
-client's: after a tando update run `tando addon install dashboard` again.
+`current` link) and links it as `~/.local/bin/tando-dash`, and stops a running `tando-dash` (the next
+start is the new one); `--from PATH|URL` and `--sha256 HEX` install a downloaded or local archive,
+`--version V` another version. A download must carry a signature (`<asset>.sig`, checked with
+`lib/release-keys`, docs/RELEASING.md) or come with `--sha256 HEX`; so must a local archive (its
+`.sig` next to it, else `--sha256`; a `.sha256` file beside it is not read). The release assets are `tando-dash-<v>-darwin-universal.tar.gz`,
+`-linux-amd64.tar.gz` and `-linux-arm64.tar.gz`, each with a `.sha256` and `.sig`, built by
+`scripts/release-dashboard.sh` (web app, then `tando-dash`; `--check` proves two builds give the
+same bytes). The add-on's version is the client's, and `install.sh` keeps it so: an update replaces
+an installed add-on that is not this exact build (from a checkout it builds one, `X.Y.Z+<sha>`).
+`tando addon status` compares the binary's own `--version`. A tando-dash started while another
+version runs stops that one and takes its place; when a CLI command is unknown, the page names the
+side that is behind ("update the dashboard" when tando is newer).
 
 ### The Mac app
 

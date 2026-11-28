@@ -234,7 +234,15 @@ adopt_scan() {
     [[ -n $l ]] && ad_row risk medium "${F[env_file]} is not root-safe ($l): adopt copies its values into $D/env, so the app cannot swap the file for another one later (it would be read by root at every restart)"
     F[env_mode]=$(stat -c '%U:%G %a' "${F[env_file]}" 2> /dev/null)
     F[env_names]=$(envfile_names "${F[env_file]}")
+    # (the app's own user could have written any value into it: its values become $D/env)
+    [[ -n ${F[user]} && ${F[user]} != root ]] && runuser -u "${F[user]}" -- test -w "${F[env_file]}" 2> /dev/null &&
+      ad_row risk high "${F[env_file]} is writable by ${F[user]}, the app's own user: whatever the app wrote into it is copied into $D/env; check its names and values before adopting"
   fi
+  # names an app's env may not hold (env_name_refused: bash's, systemd's stop values): refused here,
+  # as tando env set refuses them, before anything changes
+  local bad="" x
+  for x in ${F[env_extra]//,/ } ${F[env_names]//,/ }; do env_name_refused "$x" && bad+=" $x"; done
+  [[ -z $bad ]] || block "the service's environment has${bad} (names an app's env may not hold under tando): remove them from ${F[env_file]:-$unit.service} first"
 
   # Caddy: the site that proxies to the port, and files it serves from the release path
   local cf=/etc/caddy/Caddyfile site="" pub=() r
@@ -754,10 +762,13 @@ cmd_adopt_run() { # unit health jobs owner (inside its own transient unit)
   app_perms   # tando-m-<app>: the app's metadata readable by its user (and a deploy user) only
   local -A E=()
   while IFS= read -r l; do case ${l%%=*} in PORT|HOSTNAME) ;; *) E[${l%%=*}]=${l#*=};; esac; done < <(unit_env "$unit.service")
+  # (the plan blocks these names; here as well, should the service have changed since)
+  for l in "${!E[@]}"; do env_name_refused "$l" && afail 3 register "$l is in the service's environment: an app's env may not hold it"; done
   # the env file's values exactly as systemd gave them to the running app (no re-parsing of the file)
   while IFS= read -r -d '' l; do
     [[ ,${F[env_names]:-}, == *,"${l%%=*}",* ]] || continue
     no_ctrl "${l#*=}" || afail 3 register "a value in ${F[env_file]} has control characters; it cannot be copied"
+    env_name_refused "${l%%=*}" && afail 3 register "${l%%=*} is in ${F[env_file]}: an app's env may not hold it"
     E[${l%%=*}]=${l#*=}
   done < "/proc/$pid/environ"
   env_save E

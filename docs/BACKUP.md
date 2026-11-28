@@ -5,7 +5,7 @@ tando.conf) on the server itself. Those backups go with the server if it is lost
 copies** put every backup into object storage (Cloudflare R2, or any S3-compatible store),
 encrypted on the server before it leaves, so that a new server can be rebuilt from them.
 
-Contents: [What is backed up](#what-is-backed-up) · [Local backups](#local-backups) ·
+Contents: [What is backed up](#what-is-backed-up) · [Local backups](#local-backups) · [Interval backups and the recovery point](#interval-backups-and-the-recovery-point) ·
 [Offsite: Cloudflare R2, step by step](#offsite-cloudflare-r2-step-by-step) ·
 [Other S3 stores](#other-s3-stores) · [Commands](#commands) · [The recovery key](#the-recovery-key) ·
 [Disaster recovery runbook](#disaster-recovery-runbook) · [Retention](#retention) ·
@@ -38,11 +38,46 @@ alert report a drill that failed. What it checks and when it runs: docs/PREVIEWS
 ## Local backups
 
 `/var/backups/tando/<app>/<YYYYMMDD-HHMMSS>-<kind>/` (root 700): `data.tar.gz`, `db.dump`, `meta`.
-Kinds: `daily` (timer), `manual` (`tando backup now`), `predeploy` (before a deploy switches a release
+Kinds: `daily` (timer), `interval` ([below](#interval-backups-and-the-recovery-point)), `manual` (`tando backup now`), `predeploy` (before a deploy switches a release
 in), `safety` (before a restore), `final` (on `tando destroy`). Kept: the newest 7 daily and the newest
 of each of the 4 weeks before them, the newest 5 of each other kind, every final. A `predeploy` backup
 taken before a release command (docs/COMMANDS.md, "Migrations") carries `release=<release id>` in its
 `meta`, shows as `pre-release <id>` in `tando backup ls`, and only the newest 3 of those are kept.
+
+## Interval backups and the recovery point
+
+By default an app is backed up once a night, so after a loss the newest backup can be a day old: the
+**recovery point objective (RPO) is up to 24 hours**, plus the time of the backup. For an app with
+PostgreSQL (its own, or on a [data node](DATA-NODE.md)) that is often too much. A host setting
+shortens it:
+
+```
+tando host setup <host> backup_interval=1h       # 5m to 59m, or 1h to 23h; daily is the default
+```
+
+`backup_interval` adds a second timer next to the nightly queue: `tando-backups-interval.timer`
+(`OnBootSec` and `OnUnitActiveSec` = the interval, so a run starts that long after the last one
+started; no `OnCalendar`), which runs `tando-backups-interval.service` (`tando-agent
+backup-interval`). It backs up, one app after the other, every app with `backup = daily` and
+`database = postgres`: the same backup as the nightly one (database dump and data directory,
+kind `interval`), each under the app's lock, so it waits for a deploy or a restore and is skipped
+for a held app. Other apps stay on the nightly backup. With the default `daily` no timer exists, and
+setting `daily` again removes it.
+
+- **RPO** with an interval `N`: at most `N` plus the time one backup takes (a dump of a few GB: minutes),
+  for as long as the server and its disk are up. A backup that did not finish is not a recovery
+  point: `tando doctor` and the `backup` alert still watch the nightly one. With offsite copies on, a
+  copy is in the bucket when its upload ends (`tando backup offsite status`): the RPO against the
+  loss of the whole server is the interval plus that upload.
+- **Retention stays bounded.** The newest **24** interval backups per app are kept locally (1h: the
+  last day; 15m: the last 6 hours), on top of the dailies, which are kept as before (7 daily, 4
+  weekly); an interval backup never counts against them and never takes a daily's place. Offsite,
+  `interval` is an "other" kind: `keep_other` (default 5) of them. Raise it to keep more
+  (`tando backup offsite set keep_other=24`), at the price of more storage.
+- **Cost.** Every run dumps the whole database and archives the data directory again (at `1h`,
+  24 times a night's work), and uploads it when offsite copies are on. Take the interval a backup
+  needs, not the smallest one. The backups are full ones, not WAL archiving: a recovery point
+  between two backups does not exist.
 
 ## Offsite: Cloudflare R2, step by step
 
@@ -132,7 +167,8 @@ answered with a redirect").
   once as `tando-key-xxxx-xxxx-...` (14 groups of 4; a checksum catches a typo when it is typed back).
 - **Without it the offsite backups cannot be read**, by anyone. The bucket's credentials do not help.
   Keep it outside the server; tando cannot recover it for you.
-- `tando doctor` warns until `tando backup offsite key --saved`.
+- `tando doctor` warns until `tando backup offsite key --saved`. So does the end of `tando host setup`
+  and `tando go`, once per server: it prints the two commands (`key --show`, then `key --saved`).
 - Several servers may share a bucket, each with its own key, or the same one (`key --import` it on each).
 - Rotation (`key --rotate`): new uploads use the new key; old keys stay in the key file to read
   what they encrypted (each object names its key by id). Keep every key whose backups you may need.
@@ -195,6 +231,14 @@ and to delete it:
 | | `not tested` | the bucket keeps versions, so a delete only hides an object; whether the key may delete a *version* is not tested by tando: check its policy |
 
 `tando backup offsite status` shows the last result (`this key`).
+
+**tando doctor** repeats the check for you: the `offsite key` row is a warning while the key can
+delete or overwrite, and recommends a bucket lock or a key that can only add objects. Doctor uses the
+same probe as `test` (the one tiny object above, written under this server's own
+`.tando-key-test/` directory, replaced, deleted), at most once a day: the result is kept in the
+server's offsite state and `set` and `test` refresh it, so `tando doctor` stays fast, and it gives up
+after 20 seconds without ever failing the doctor. A bucket that cannot be reached shows
+`not checked yet` until it can.
 
 **Retention then belongs to the bucket.** tando prunes old offsite copies with the same key
 ([Retention](#retention)). When the storage refuses those deletes, nothing fails and uploads go
@@ -259,7 +303,8 @@ removing the delete markers or restoring the older versions with the provider's 
   when a backup made here has not reached the bucket after `alert_hours` (6), or the credentials stop
   working. (The watch side of this is being added separately; until then `tando doctor` and
   `tando status <app>` show it.)
-- **`tando doctor`**: `offsite` (bucket, encrypted, credentials failing), `offsite queue` (waiting,
+- **`tando doctor`**: `offsite key` (warns when the bucket's key can delete or overwrite the offsite
+  backups; see [below](#backups-the-server-cannot-erase)), `offsite` (bucket, encrypted, credentials failing), `offsite queue` (waiting,
   failed, last upload; a warning when one is late), `offsite retention` (only while the storage
   refuses tando's deletes), `offsite timer`, `recovery key` (saved or not).
 - **The backup ping** (`tando alerts backup-ping`, docs/MONITORING.md "From outside"): an outside

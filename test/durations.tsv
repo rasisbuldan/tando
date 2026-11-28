@@ -47,3 +47,5 @@ e2e-faults-h2	1773
 runner-test	8
 e2e-neighbours	600
 e2e-ref	240
+e2e-progress	150
+e2e-signed	420

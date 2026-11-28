@@ -32,7 +32,7 @@ calls: work happens in commands, transient units and one per-minute timer.
 | `test/e2e*.sh`, `test/all.sh` | end-to-end suites, each on its own test server (docs/TESTING.md) |
 
 `tando host setup` takes a fresh Ubuntu 24.04+ (sshd and a sudo login) to a ready server, in
-steps the client shows as they finish: the server programs in `/opt/tando/bin` (root 755: `tando-agent`, `tando-logs`, `tando-metrics`, `tando-watch`, `tandod`, `tando-status`, `tando-offsite`, `tando-host`, `tando-studio`, `tando-gate`, `tando-install-recover`)
+steps the client shows as they finish: the server programs in `/opt/tando/bin` (root 755: `tando-agent`, `tando-logs`, `tando-metrics`, `tando-watch`, `tandod`, `tando-status`, `tando-offsite`, `tando-host`, `tando-studio`, `tando-gate`, `tando-hook`, `tando-install-recover`)
 with `/opt/tando/VERSION`; rsync, curl, nftables, openssl and Caddy (the distribution's package)
 from apt; the Caddyfile's `import` and admin socket; the firewall unit (and 80/443 in ufw when ufw
 is active); recover/down units, journals, a swap file under 2 GB of RAM; the alert timer. Every

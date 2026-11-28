@@ -433,6 +433,9 @@ rq_gmt() {
     grep -qE " $(TZ=UTC date '+%m-%d') [0-9]{2}:[0-9]{2}:[0-9]{2} " "$E/rqt.80"
 }
 check "7i requests tail and errors: TIME (GMT) in UTC with seconds, LATENCY for the answer time" rq_gmt
+"$R" requests errors -a req --last 15m --json -n 5 > "$E/rqe.json" 2>&1
+check "7j requests errors --json: 5 rows of 500, fields t/status/ms/method/path only, no client address" \
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["errors"]; assert d["window_s"]==900 and len(e)==5 and all(set(x)=={"t","status","ms","method","path"} and x["status"]==500 and x["path"].startswith("/status/") for x in e)' "$E/rqe.json"
 check "7h requests errors lists the 20 5xx answers" test "$(grep -c ' 500 ' "$E/rqe.120")" = 20
 
 # ---- 8. rotation of the request log -------------------------------------------------------------

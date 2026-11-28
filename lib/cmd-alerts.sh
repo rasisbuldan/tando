@@ -389,3 +389,41 @@ cmd_alerts() {
     *) die "alerts: (no argument), enable, disable, test, set, notifier, history, silence, heartbeat or backup-ping";;
   esac
 }
+
+# setup_safety_hints: the end of `tando host setup` and `tando go`. Two things a new server lacks
+# that one only misses on the worst day: a heartbeat (the server cannot report its own death) and,
+# with offsite copies on, a recovery key that is saved elsewhere. Short lines under the box. On a
+# terminal (not in CI, not with --yes) the heartbeat is asked for now; otherwise the command is
+# printed. The key is mentioned once per server (a marker in the client's config), never asked for.
+setup_safety_hints() {
+  local hb="" nagged="$CFG/nag/key-$HOST" ask=""
+  [ -n "$(type -t offsite_raw)" ] || . "$TANDO_HOME/lib/offsite.sh"
+  if watch_raw sudo show 1 > "$TMPD/sh.al" 2> /dev/null; then
+    awk -F '\t' '$1 == "heartbeat" { f = 1 } END { exit !f }' "$TMPD/sh.al" || hb=none
+  fi
+  if [ -t 0 ] && [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${YES:-}" ] && [ -z "${GO_YES:-}" ]; then ask=1; fi
+  if [ -n "$hb" ]; then
+    echo
+    note "No heartbeat: if $HOST goes down, so does its alerting, and nobody is told."
+    if [ -n "$ask" ]; then
+      printf 'Set one up now (healthchecks.io or similar, free)? [y/N] ' >&2
+      IFS= read -r hb || hb=""
+      case $hb in
+        y|Y|yes|YES) "$TANDO_HOME/bin/tando" alerts heartbeat -H "$HOST" || note "  not set: tando alerts heartbeat -H $HOST";;
+        *) note "  later: tando alerts heartbeat -H $HOST";;
+      esac
+    else
+      note "  tando alerts heartbeat -H $HOST"
+    fi
+  fi
+  if offsite_raw sudo status > "$TMPD/sh.os" 2> /dev/null; then
+    kv_read "$TMPD/sh.os" configured encrypt key_saved
+    if [ "$K_configured" = 1 ] && [ "$K_encrypt" != off ] && [ "${K_key_saved:-0}" = 0 ] && [ ! -f "$nagged" ]; then
+      echo
+      note "The recovery key of the offsite backups is not confirmed saved; without it they cannot be read."
+      note "  tando backup offsite key --show -H $HOST   then   tando backup offsite key --saved -H $HOST"
+      mkdir -p "$CFG/nag" 2> /dev/null && : > "$nagged" 2> /dev/null
+    fi
+  fi
+  return 0
+}

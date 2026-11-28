@@ -40,7 +40,7 @@ func TestProbe(t *testing.T) {
 	os.WriteFile(hdr, []byte("X-Tando-Probe: 0123abcd\n"), 0o600)
 	p := httpProber{header: hdr, loopback: "127.0.0.1"}
 	base := "http://hog.example.test:" + port // the name does not resolve: the connection goes to the loopback address
-	res := p.Probe(context.Background(), []probeReq{{base + "/health"}, {base + "/redirect"}, {base + "/slow"}, {base + "/big"}}, time.Second)
+	res := p.Probe(context.Background(), []probeReq{{url: base + "/health"}, {url: base + "/redirect"}, {url: base + "/slow"}, {url: base + "/big"}}, time.Second)
 	if res[0].code != 200 || res[0].exit != 0 || res[0].body != "ok\n" {
 		t.Errorf("health: %+v", res[0])
 	}
@@ -66,7 +66,7 @@ func TestProbe(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 	_, free, _ := net.SplitHostPort(addr)
-	if r := p.Probe(context.Background(), []probeReq{{"http://x.test:" + free + "/"}}, time.Second); r[0].exit != 7 || r[0].code != 0 {
+	if r := p.Probe(context.Background(), []probeReq{{url: "http://x.test:" + free + "/"}}, time.Second); r[0].exit != 7 || r[0].code != 0 {
 		t.Errorf("refused: %+v", r[0])
 	}
 	if c := p.Direct(context.Background(), srv.URL+"/redirect"); c != 302 {
@@ -112,5 +112,27 @@ func TestSenderKeepsSecretsOutOfErrors(t *testing.T) {
 	}
 	if err := s.Ping(context.Background(), "http://"+u.Host+"/hb/S3CR3T"); err == nil || strings.Contains(err.Error(), "S3CR3T") {
 		t.Errorf("ping: %v", err)
+	}
+}
+
+// a probe straight at an app's port (idle_stop, an adopted app) never carries the secret probe
+// header: the app would learn it, and for a preview the header opens its password
+func TestProbeDirectSendsNoSecret(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got[r.URL.Path] = r.Header.Get("X-Tando-Probe")
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	hdr := filepath.Join(t.TempDir(), "probe.header")
+	os.WriteFile(hdr, []byte("X-Tando-Probe: 0123abcd\n"), 0o600)
+	p := httpProber{header: hdr, loopback: "127.0.0.1"}
+	p.Probe(context.Background(), []probeReq{{url: srv.URL + "/via-caddy"}, {url: srv.URL + "/direct", direct: true}}, time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if got["/via-caddy"] != "0123abcd" || got["/direct"] != "" {
+		t.Errorf("probe header: through Caddy %q, direct %q", got["/via-caddy"], got["/direct"])
 	}
 }
