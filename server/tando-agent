@@ -2755,7 +2755,7 @@ watch_notice() {
 deploy_notice() {
   local id=$1 kind=$2 res=$3 pv=${S[git_$1]:-} br="" t ac=/opt/tando/alerts.conf
   grep -qsE '^([a-z][a-z0-9-]*\.)?notify_deploys=on$' "$ac" || return 0
-  [[ $pv =~ ^([0-9a-f]{7})[0-9a-f]{33}:[0-9]+:(.+)$ ]] && br="${BASH_REMATCH[2]}@${BASH_REMATCH[1]}"
+  [[ $pv =~ ^([0-9a-f]{7})[0-9a-f]{33}([0-9a-f]{24})?:[0-9]+:(.+)$ ]] && br="${BASH_REMATCH[3]}@${BASH_REMATCH[1]}"
   case $kind:$res in
     deploy:ok) t="release $id live (${br:+$br, }${HIST_TOTAL:-?}s)"; watch_notice deployok "$id" "$t";;
     deploy:failed|deploy:rolledback)
