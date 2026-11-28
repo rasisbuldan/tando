@@ -53,7 +53,8 @@ func TestLiveAgent(t *testing.T) {
 	  WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m') LOOP EXECUTE 'ALTER TABLE ' || r || ' OWNER TO ` + role + `'; END LOOP; END $$;`)
 	newS := func(p *Policy) *Studio {
 		s, err := New(ctx, Config{App: "x", Host: "h", Admin: "a", Role: role, Database: app[2], Password: os.Getenv("PGWIRE_LIVE_PW"),
-			Port: port, Idle: time.Hour, StmtLimit: 3 * time.Second, PGAddr: app[0], Out: io.Discard, Log: io.Discard, Agent: p})
+			Port: port, Idle: time.Hour, StmtLimit: 3 * time.Second, PGAddr: app[0], Out: io.Discard, Log: io.Discard, Agent: p,
+			Overcommit: "2"}) // (a database in a container: the host gate is TestAgentHardenedGate's)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +75,7 @@ func TestLiveAgent(t *testing.T) {
 	want := map[string]string{
 		// read-only
 		"DELETE FROM items_a": "read_only",
-		"WITH d AS (DELETE FROM items_a RETURNING *) SELECT * FROM d": "read_only",
+		"WITH d AS (DELETE FROM items_a RETURNING *) SELECT * FROM d": "scope", // (a write: refused before it runs)
 		"COPY items_a TO STDOUT":           "read_only",
 		"COPY (SELECT 1) TO PROGRAM 'id'":  "read_only",
 		"SET statement_timeout = 0":        "read_only",
@@ -130,7 +131,8 @@ func TestLiveAgent(t *testing.T) {
 		}
 	}
 	// re-review RN3: an app function made an extension's member is still the app's
-	sql(`CREATE EXTENSION IF NOT EXISTS hstore; ALTER EXTENSION hstore ADD FUNCTION nap_pl(float8)`)
+	// (as the app would have it: its own function; a superuser's member of an extension is an extension's)
+	sql(`CREATE EXTENSION IF NOT EXISTS hstore; ALTER FUNCTION nap_pl(float8) OWNER TO ` + role + `; ALTER EXTENSION hstore ADD FUNCTION nap_pl(float8)`)
 	if _, got, body := run(s, "SELECT nap_pl(0.01)"); got != "scope" {
 		t.Errorf("a member by ALTER EXTENSION: %s", body)
 	}
@@ -152,7 +154,7 @@ func TestLiveAgent(t *testing.T) {
 		sql(c[1])
 	}
 	// a timeout
-	if _, got, body := run(s, "SELECT count(*) FROM generate_series(1, 1e9)"); got != "statement_timeout" {
+	if _, got, body := run(s, "SELECT count(*) FROM generate_series(1, 1000000) a, generate_series(1, 1000000) b"); got != "statement_timeout" {
 		t.Errorf("timeout: %s", body)
 	}
 	// a partition made mid-session is denied at once (the expansion runs per request)
