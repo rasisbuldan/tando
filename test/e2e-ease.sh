@@ -73,7 +73,7 @@ check "1b the app answers on its link and on https://shop.test" \
         srvA "sudo curl -s --cacert $ca --resolve shop.test:443:127.0.0.1 https://shop.test/" | grep -q "hello v"'
 check "1c the Done screen gives the live link" grep -q "hello is live  https://shop.test" "$E/go1.out"
 check "1d every line of go's output fits 80 columns" t_assert_width "$E/go1.out" 80
-snap() { srvA 'sudo cksum /etc/caddy/Caddyfile /etc/caddy/tando/*.caddy /opt/tando/host.conf /opt/tando/apps/*/app.conf
+snap() { srvA 'sudo cksum /etc/caddy/Caddyfile /etc/caddy/tando/*.caddy /opt/tando/host.conf /opt/tando/apps/*/app.conf \
   /opt/tando/apps/*/state; systemctl show -P ActiveEnterTimestampMonotonic caddy tando-hello'; }
 snap > "$E/snap1"
 s0=$(date +%s)
