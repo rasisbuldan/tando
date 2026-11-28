@@ -625,6 +625,7 @@ check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^c
 # loopback address, as a `handle` that comes first (before the assets and the proxy), without a
 # credential too (fail closed)
 pnew() { "$BASH" -c 'eval "$1"; PREVIEW_USER=preview; preview_pass_new && printf "%s %s\n" "$PV_PASS" "$PV_CRED"' _ "$(agent_fn valid_cred preview_pass_new)"; }
+# shellcheck disable=SC2034  # (read in the check's eval)
 read -r pw c52 <<< "$(pnew)"
 vc() { "$BASH" -c 'eval "$1"; valid_cred "$2"' _ "$(agent_fn valid_cred)" "$1"; }
 nvc() { ! vc "$1"; }

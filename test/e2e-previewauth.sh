@@ -81,6 +81,7 @@ check "A9 the plaintext is in no file under /opt/tando, /etc/caddy, /var/log, /v
 
 # the probe secret opens nothing from outside the server: it is honoured from a loopback address only
 # (the request from this machine reaches the server through Docker's address, not 127.0.0.1)
+# shellcheck disable=SC2034  # (read in the check's eval)
 SECRET=$("$SSH" "sudo sed -n 's/^X-Tando-Probe: //p' /opt/tando/probe.header")
 # lint: allow RL07 the probe secret of a test server, sent from outside on purpose
 check "A9b the probe secret from outside the server is 401, from the server's loopback it is 200" \
@@ -136,6 +137,7 @@ check "A19 production stayed open through all of it" eval '[ "$(code pa /)" = 20
 check "A19 after host setup (rc=$rc) a preview with no credential answers 401 for the page and the fingerprinted assets, even with the old password" \
   eval '[ $rc = 0 ] && [ "$(code $PV /)" = 401 ] && [ "$(code $PV /assets/index-Abc123de.js)" = 401 ] && [ "$(codeu $PV /assets/index-Abc123de.js preview:$P3)" = 401 ]'
 (cd "$PA" && "$R" preview password --branch feat-a > "$E/pa.pw3" 2>&1)
+# shellcheck disable=SC2034  # (read in the check's eval)
 P4=$(password_of "$E/pa.pw3")
 check "A20 tando preview password gives it one: the assets open with it" eval '[ -n "$P4" ] && [ "$(codeu $PV /assets/index-Abc123de.js preview:$P4)" = 200 ]'
 check "A21 production stayed open through all of it" eval '[ "$(code pa /)" = 200 ]'
