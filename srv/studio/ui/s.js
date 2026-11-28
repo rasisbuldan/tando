@@ -416,7 +416,7 @@ async function boot() {
   try { S.token = sessionStorage.getItem('tando.studio.token') || ''; S.app = sessionStorage.getItem('tando.studio.app') || ''; } catch { }
   if (m) {
     try {
-      const r = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: m[1] }) });
+      const r = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: m[1], mode: 'ro' }) });
       if (r.ok) { const j = await r.json(); S.token = j.token; S.app = m[2] || j.app || ''; try { sessionStorage.setItem('tando.studio.token', S.token); } catch { } }
     } catch { }
   }

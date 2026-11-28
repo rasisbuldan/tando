@@ -20,6 +20,8 @@ import (
 // The service's helper (service.go starts it as the app's user):
 //
 //	serve --fd --app APP --host NAME --admin USER --port N --idle-s SECONDS [--env FILE]
+//	      [--mode agent --ext NAME,... --deny SCHEMA.TABLE,...]   (an agent session: agent.go; "-": none)
+//	      [--overcommit 0|1|2]                                    (tests: the kernel's mode for agent.go hardened)
 //
 // listens on the socket passed as fd 3, reads the app's DATABASE_URL from its env file
 // (/opt/tando/apps/<app>/env; --env for tests) and has no heartbeat (stdin's EOF still ends it).
@@ -94,6 +96,27 @@ func ParseArgs(a []string) (Args, error) {
 		case "--timeout":
 			d, err = num(1, 30)
 			r.Cfg.StmtLimit = d * time.Second
+		case "--mode":
+			if v != "agent" {
+				return r, errors.New("bad value for --mode")
+			}
+			if r.Cfg.Agent == nil {
+				r.Cfg.Agent = &Policy{}
+			}
+		case "--ext", "--deny":
+			if r.Cfg.Agent == nil {
+				return r, errors.New(k + " needs --mode agent before it")
+			}
+			if k == "--ext" {
+				r.Cfg.Agent.Extensions = SplitList(v)
+			} else {
+				r.Cfg.Agent.Deny = SplitList(v)
+			}
+		case "--overcommit": // (tests: the mode instead of the kernel's; root's studio.test)
+			if v != "0" && v != "1" && v != "2" {
+				return r, errors.New("bad value for --overcommit")
+			}
+			r.Cfg.Overcommit = v
 		case "--cred":
 			r.Cred, anySock = v, true
 		case "--pg":
@@ -114,6 +137,10 @@ func ParseArgs(a []string) (Args, error) {
 		return r, errArgs
 	case r.FD && r.Sock != "":
 		return r, errors.New("--fd or --sock, not both")
+	case r.Cfg.Agent != nil && !r.FD:
+		return r, errors.New("--mode agent is for the service's helper (--fd) only")
+	case r.Cfg.Agent != nil && r.Cfg.Agent.Check() != nil:
+		return r, r.Cfg.Agent.Check()
 	case !r.FD && !sockRe.MatchString(r.Sock) && !(anySock && strings.HasSuffix(r.Sock, "/s")):
 		return r, errors.New("bad socket path")
 	}

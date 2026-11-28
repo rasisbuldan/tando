@@ -63,7 +63,7 @@ st_start() {
   until grep -q '^http://127.0.0.1:' "$O/client.out" 2> /dev/null; do kill -0 $SPID 2> /dev/null || { cat "$O/client.out" >&2; exit 1; }; sleep 0.05; done
   t1=$(now); LAPTOP=$(perl -e "printf '%.2f', $t1 - $t0")
   url=$(grep '^http://127.0.0.1:' "$O/client.out"); PORT=${url#http://127.0.0.1:}; PORT=${PORT%%/*}
-  TOKEN=$(printf '{"code":"%s"}' "${url#*#c=}" | curl -s -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$PORT/api/session" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+  TOKEN=$(printf '{"code":"%s","mode":"ro"}' "${url#*#c=}" | curl -s -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$PORT/api/session" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
   UNIT=$(srv "systemctl list-units --plain --no-legend 'tando-shop-studio-*' | awk '{ print \$1 }'")
   case $UNIT in tando-shop-studio-[0-9a-f]*.service) ;; *) echo "bench: no studio unit ($UNIT)" >&2; exit 1;; esac
 }
