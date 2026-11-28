@@ -942,3 +942,25 @@ func TestReviewP3S7Inherit(t *testing.T) {
 		t.Fatalf("an unrelated child got more descriptors: %q, before %q", out, base)
 	}
 }
+
+// review S8: a .tando/build.log that is a link is never read
+func TestReviewP3S8BuildLogLink(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "credentials")
+	_ = os.WriteFile(secret, []byte("aws_secret_access_key = not-for-agents\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "p", ".tando"), 0o755)
+	_ = os.Symlink(secret, filepath.Join(dir, "p", ".tando", "build.log"))
+	if got := buildLog(filepath.Join(dir, "p"), 40); got != "" {
+		t.Fatalf("read through a link: %q", got)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "q"), 0o755)
+	_ = os.Symlink(filepath.Join(dir, "p", ".tando"), filepath.Join(dir, "q", ".tando"))
+	if got := buildLog(filepath.Join(dir, "q"), 40); got != "" {
+		t.Fatalf("a .tando that is a link: %q", got)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "r", ".tando"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "r", ".tando", "build.log"), []byte("a\nerror TS2322\n"), 0o644)
+	if got := buildLog(filepath.Join(dir, "r"), 40); !strings.Contains(got, "TS2322") {
+		t.Fatalf("a plain build log: %q", got)
+	}
+}

@@ -842,7 +842,7 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 		case st.refused != "" && st.refused != "not_started":
 			return "refused", "the server refused it (" + st.refused + ")", "call app_status", tail(10)
 		case st.refused == "" && (st.phase == "prepare" || st.phase == "build" || st.phase == ""):
-			bl := lastLines(filepath.Join(o.dir, ".tando", "build.log"), 40)
+			bl := buildLog(o.dir, 40)
 			if st.phase != "build" || bl == "" {
 				bl = tail(40)
 			}
@@ -872,6 +872,25 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 	return "unknown", "the outcome is not known", "call app_status", ev.row.Get("note").Str()
 }
 
+// buildLog: the last n lines of the folder's .tando/build.log, never through a link: .tando must
+// be a directory and build.log a regular file (opened with O_NOFOLLOW, checked with fstat), else
+// nothing (review S8: a commit could track it as a link to a credentials file)
+func buildLog(dir string, n int) string {
+	d := filepath.Join(dir, ".tando")
+	if fi, err := os.Lstat(d); err != nil || !fi.IsDir() {
+		return ""
+	}
+	f, err := os.OpenFile(filepath.Join(d, "build.log"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return tailOf(f, n)
+}
+
 // lastLines: the file's last n lines (the operation's log, the build log)
 func lastLines(path string, n int) string {
 	if path == "" {
@@ -882,10 +901,14 @@ func lastLines(path string, n int) string {
 		return ""
 	}
 	defer f.Close()
+	return tailOf(f, n)
+}
+
+func tailOf(f *os.File, n int) string {
 	if fi, err := f.Stat(); err == nil && fi.Size() > 256<<10 {
 		_, _ = f.Seek(-256<<10, io.SeekEnd)
 	}
-	b, _ := io.ReadAll(f)
+	b, _ := io.ReadAll(io.LimitReader(f, 256<<10))
 	ls := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 	var keep []string
 	for _, l := range ls {
