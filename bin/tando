@@ -53,7 +53,9 @@ parse() {
         # --wait: deploy/up wait out the soak (lib/deploy.sh); domain add polls DNS (lib/cmd-domain.sh)
         case $1 in --json) JSON=1;; --yes) YES=1;; --force) FORCE=1;; --wait) WAIT_VERIFIED=1 DNS_WAIT=1;; esac
         [ -n "${PLUGIN:-}" ] && ARGS+=("$1"); shift;;
-      -n) is_num "$2" || usage_err "-n needs a number" "${ARGS[0]:-}"; NLINES=$2; NSET=1; shift 2;;
+      -n) is_num "$2" || usage_err "-n needs a number" "${ARGS[0]:-}"; NLINES=$2
+        # shellcheck disable=SC2034  # NSET: errors and requests (lib/cmd-*.sh) tell -n 100 from no -n
+        NSET=1; shift 2;;
       --) shift; ARGS+=("$@"); break;;
       *) ARGS+=("$1"); shift;;
     esac
