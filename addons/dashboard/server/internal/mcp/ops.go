@@ -291,6 +291,17 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 		delete(s.opt.ops, o.id)
 		s.opt.mu.Unlock()
 	}
+	defer func() { // a panic from here on does not leave the app held (re-review R4)
+		if v := recover(); v != nil {
+			if o.started2() {
+				s.finishOp(o, "", newErr(ecInternal, "tando-mcp failed while it started the write", "a person runs `tando mcp audit -n 5`", false))
+			} else {
+				drop()
+				s.unreserve(c.host, c.app)
+			}
+			panic(v)
+		}
+	}()
 	if e := c.writeLimits(action); e != nil {
 		drop()
 		return fail(e)
@@ -613,6 +624,9 @@ func (s *Server) startOp(o *op) {
 	s.markWritten(o.host, o.app)
 	o.mu.Lock()
 	o.pgid = cmd.Process.Pid
+	if o.cancelReq { // a cancel that came while it started (re-review R1)
+		defer s.terminate(o, o.pgid)
+	}
 	o.setPhase(first, s.o.Now())
 	o.mu.Unlock()
 	lines := make(chan string, 64)
@@ -861,6 +875,8 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 		switch {
 		case st.release != "":
 			return "unknown", "the CLI said it uploaded a release, but the server has no row of it", "call deployments and app_status", tail(10)
+		case ev.other: // a row of the app since the child started that is not this one's: not "nothing reached the server" (re-review R3)
+			return "unknown", "the server shows a deploy since this one started that is not provably this one", "call deployments and app_status", tail(10)
 		case exit == 0 && (st.alreadyLive || o.plan.From.Commit == o.plan.To.Commit):
 			return "already_live", "nothing changed, nothing was restarted: what this commit builds is live already", "", ""
 		case exit == 0:
@@ -1135,8 +1151,8 @@ func runOpCancel(c *Call) *Out {
 	c.host, c.app = o.host, o.app
 	o.mu.Lock()
 	ph, done, pg, approved := o.phase, o.done, o.pgid, o.approved
-	if !done && approved && pg == 0 {
-		o.cancelReq = true // approved, its child not started yet: it will not start (review S3)
+	if !done && pg == 0 {
+		o.cancelReq = true // its child not started yet: it will not start (review S3, re-review R1)
 	}
 	o.mu.Unlock()
 	if done {
@@ -1220,9 +1236,15 @@ func (s *Server) terminate(o *op, pg int) {
 	}
 	_ = syscall.Kill(-pg, syscall.SIGTERM)
 	go func() {
-		time.Sleep(termGrace)
-		// the group, whatever the leader did: members that ignore TERM (build tools, rsync) go too;
-		// nothing is left to signal once the group is empty (ESRCH)
+		// until the group is seen empty (ESRCH): then nothing more is sent, so a group id reused
+		// meanwhile is never signalled (re-review R2); after the grace, SIGKILL to the group
+		end := time.Now().Add(termGrace)
+		for time.Now().Before(end) {
+			if err := syscall.Kill(-pg, 0); err == syscall.ESRCH {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
 		if err := syscall.Kill(-pg, syscall.SIGKILL); err == nil && !o.isDone() {
 			o.mu.Lock()
 			o.killed = true

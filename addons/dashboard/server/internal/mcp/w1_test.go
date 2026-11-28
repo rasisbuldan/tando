@@ -987,3 +987,25 @@ func TestReviewP3N1Conf(t *testing.T) {
 		t.Fatalf("%v", env)
 	}
 }
+
+// re-review R4: a panic after the registration releases the app
+func TestP3R4Panic(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	prev := e.f.dyn
+	boom := true
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		if boom {
+			boom = false
+			panic("a bug in the limits")
+		}
+		return prev(argv)
+	}
+	func() {
+		defer func() { _ = recover() }()
+		e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d["confirm_token"]})
+	}()
+	if h := e.s.holder("web-1", "shop"); h != nil {
+		t.Fatal("the app stayed held after a panic")
+	}
+}
