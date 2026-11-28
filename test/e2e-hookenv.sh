@@ -106,7 +106,7 @@ srv "sudo sed -i 's#^ExecCondition=+/opt/tando/bin/tando-hook wake-admit hk#Exec
 "$R" doctor test > "$E/doc2.out" 2>&1
 grep 'root hooks' "$E/doc2.out" | sed 's/^/  /' >&2
 check "HE5b tando doctor fails on a unit with an old root command, names it and says what fixes it" \
-  eval 'grep -q "root hooks.*tando-hk.service.*tando host setup" "$E/doc2.out"'
+  eval 'tr -d "│\n" < "$E/doc2.out" | tr -s " " | grep -q "root hooks: 1 unit(s) run a root command with the app.s env (tando-hk.service): tando host setup test rewrites them"'
 "$R" host setup test public_port="$T_HTTP_PORT" > "$E/setup3.out" 2>&1; rc=$?
 check "HE5c host setup rewrites it (rc=$rc): the unit starts tando-hook again, no warning left" \
   eval '[ $rc = 0 ] && srv "grep -q ^ExecCondition=+/opt/tando/bin/tando-hook /etc/systemd/system/tando-hk.service" &&
