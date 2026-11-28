@@ -33,7 +33,7 @@ type Spawner struct {
 	Run   string
 	Root  string
 	Bin   string
-	Lower func(app string, pid int)
+	Lower func(app string, pid int, agent bool) // agent: an agent session's backend (MemoryHigh too)
 }
 
 // appUser: the app's user (app.conf user=, else tando-<app>) -> uid, gid
@@ -66,12 +66,17 @@ func (sp *Spawner) knobs() []string {
 	if b, err := os.ReadFile(filepath.Join(sp.Root, "studio.test")); err == nil {
 		for _, w := range strings.Fields(string(b)) {
 			k, v, _ := strings.Cut(w, "=")
-			if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 9999 {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 9999 {
 				continue
 			}
 			switch k {
 			case "timeout", "conn-idle":
 				r = append(r, "--"+k, v)
+			case "overcommit": // (the test servers are containers: their kernel is not theirs to set)
+				if n <= 2 {
+					r = append(r, "--overcommit", v)
+				}
 			case "idle-s":
 				idle = v
 			}
@@ -128,6 +133,9 @@ func (sp *Spawner) Spawn(h *studio.Helper) error {
 	}
 	args := []string{"--app", h.App, "--host", h.Host, "--admin", h.Admin, "--port", strconv.Itoa(h.Port)}
 	args = append(args, sp.knobs()...)
+	if h.Agent != nil { // (names only, checked by the front and again by the helper's ParseArgs)
+		args = append(args, "--mode", "agent", "--ext", studio.JoinList(h.Agent.Extensions), "--deny", studio.JoinList(h.Agent.Deny))
+	}
 	cmd := exec.Command(sp.Bin, "serve", "--fd")
 	cmd.Args = append(cmd.Args, args...)
 	cmd.ExtraFiles = []*os.File{f}
@@ -164,7 +172,7 @@ func (sp *Spawner) Spawn(h *studio.Helper) error {
 				}
 			case strings.HasPrefix(l, "backend pid="):
 				if pid, err := strconv.Atoi(strings.TrimPrefix(l, "backend pid=")); err == nil && pid > 0 && sp.Lower != nil {
-					sp.Lower(h.App, pid)
+					sp.Lower(h.App, pid, h.Agent != nil)
 				}
 			}
 		}
@@ -238,13 +246,18 @@ func helperToken(h *studio.Helper, code string) (string, error) {
 }
 
 // LowerFile: the request for the root agent (a path unit runs `tando-agent db-studio-lower`):
-// an empty file Run/lower/<app>.<pid>. Never trusted there: the agent checks the pid.
-func LowerFile(run string) func(app string, pid int) {
-	return func(app string, pid int) {
+// an empty file Run/lower/<app>.<pid>, or <app>.<pid>.m for an agent session's backend (its scope
+// also gets MemoryHigh: srv/studio/agent.go hardened). Never trusted there: the agent checks the pid.
+func LowerFile(run string) func(app string, pid int, agent bool) {
+	return func(app string, pid int, agent bool) {
 		d := filepath.Join(run, "lower")
 		if os.MkdirAll(d, 0o700) != nil {
 			return
 		}
-		os.WriteFile(filepath.Join(d, app+"."+strconv.Itoa(pid)), nil, 0o600)
+		n := app + "." + strconv.Itoa(pid)
+		if agent {
+			n += ".m"
+		}
+		os.WriteFile(filepath.Join(d, n), nil, 0o600)
 	}
 }

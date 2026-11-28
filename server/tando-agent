@@ -3957,6 +3957,9 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
       pg_restart=yes) PG_RESTART_OK=1;;   # tando host setup --pg-restart (asked first): pg_tune may restart
       pg_max_connections=auto) unset 'H[pg_max_connections]';;
+      pg_overcommit=on|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit: opt-in)
+      studio_mem_high=*) [[ ${kv#*=} =~ ^[1-9][0-9]{1,5}[MG]$ ]] && H[studio_mem_high]=${kv#*=} && studio_mem_high > /dev/null ||
+        die "bad studio_mem_high: 64M to 64G (an agent session's database process, MemoryHigh)";;
       data_pool_max=*|data_conn_per_node=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       data_temp_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}[MG]$ ]] || die "bad data_temp_max (like 8G)"; H[data_temp_max]=${kv#*=};;
       data_timeout_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}[smh]$ ]] || die "bad data_timeout_max (like 1h)"; H[data_timeout_max]=${kv#*=};;
@@ -4205,6 +4208,7 @@ EOF
   done
   DR_FLAG=$drf prio_sync
   DR_FLAG=$drf core_protect
+  [[ ${H[postgres]:-} == yes ]] && pg_overcommit
   [[ -f $drf ]] && { rm -f "$drf"; systemctl daemon-reload; }
   backup_sched_install || die "could not enable the backup queue (tando-backups.timer)"
   drill_sched_install || die "could not set up the restore drill timer (tando-drill.timer)"
@@ -4541,6 +4545,8 @@ cmd_doctor() {
     if systemctl is-active -q tando-studio.service; then
       row check ok "studio" "$(studio_rows | awk -F'\t' 'BEGIN { s = "running, no session" } { s = "running, " $2 " session(s), open: " ($3 == "-" ? "none" : $3) } END { print s }')"
     else row check warn "studio" "not running: tando host setup <host>"; fi
+    # (re-review RN6: the test servers' knobs; overcommit=2 lets agents past the memory gate)
+    [[ -f $R/studio.test ]] && row check warn "studio test knobs" "$R/studio.test is for tando's test servers ($(tr -s ' \n' ' ' < "$R/studio.test" | head -c 80)): on any other server, sudo rm $R/studio.test"
   fi
   if [[ -x $R/bin/tando-gate ]]; then   # CI: sshd reads deploy keys as tando-keys (docs/CI.md)
     if getent passwd tando-keys > /dev/null && [[ -f /etc/ssh/sshd_config.d/50-tando-ci.conf ]]; then
@@ -7366,12 +7372,84 @@ pg_setup() {
   pg_pin || die "$PG_PIN_ERR"
   pg_protect || die "could not write $PG_DROPIN"
   pg_tune || die "$PG_TUNE_ERR"
+  pg_overcommit
   systemctl enable -q postgresql
   # apps reach only their own database: no default CONNECT on the shared databases
   pgsql -c "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC" -c "REVOKE CONNECT ON DATABASE template1 FROM PUBLIC" ||
     die "could not configure postgresql"
   # (in a subshell: a pgbouncer that cannot be installed is a warning; the apps then connect directly)
   ( pgb_setup ) || echo "tando-agent: pgbouncer could not be set up; apps connect to PostgreSQL directly until host setup sets it up (tando doctor)" >&2
+}
+
+# pg_overcommit (a server with PostgreSQL: an app node with postgres=yes, a data node), opt-in:
+# host setup pg_overcommit=on sets strict memory overcommit, as PostgreSQL's docs advise ("Linux
+# Memory Overcommit"). A backend's huge allocation then fails with "out of memory" in that
+# backend, instead of the OOM killer killing one, after which the postmaster ends every
+# connection and runs crash recovery. vm.overcommit_ratio = 100: the limit is swap + all of RAM.
+# It is host-wide: a process that reserves much more than it uses (Node, Go, the JVM), or the
+# fork of a large one, can now fail with ENOMEM; not measured against tando's apps, hence not a
+# default. Not set when what is committed now is over 80% of that limit, nor in a container (the
+# kernel is the host's). pg_overcommit=off removes the file; unset, nothing is touched (a file an
+# earlier setup wrote stays). The studio's agent mode needs this or its own per-backend
+# MemoryHigh (studio_lower): srv/studio/agent.go hardened.
+PG_OVERCOMMIT_CONF=/etc/sysctl.d/60-tando-postgres.conf
+pg_overcommit() {
+  pg_overcommit_set
+  pg_memory_fact
+}
+# pg_memory_strict: on when the kernel's overcommit is strict now and its limit is no more than
+# RAM + swap (mode 2 with overcommit_ratio = 1000 protects nothing), else off
+pg_memory_strict() {
+  local mode lim ram swap
+  mode=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  read -r lim ram swap < <(awk '/^CommitLimit:/ { l = $2 } /^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } END { print l, m, s }' /proc/meminfo)
+  if [[ $mode == 2 && $lim =~ ^[0-9]+$ && $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ ]] && ((lim <= ram + swap)); then echo on; else echo off; fi
+}
+# pg_memory_fact: PostgreSQL's own record of the server's memory mode, tando.memory_strict in
+# conf.d/tando-memory.conf (reloaded when it changes): the studio's agent mode reads it on every
+# request, as pg_settings shows it from the configuration file (a role's or database's own SET of
+# it has another source and does not count), on this server or on a data node. Written at every
+# host setup; tando doctor says when the kernel no longer matches it (a sysctl changed by hand).
+pg_memory_fact() {
+  local v=${H[postgres_version]:-} f
+  [[ -n $v && -d /etc/postgresql/$v/main/conf.d ]] || return 0
+  f=/etc/postgresql/$v/main/conf.d/tando-memory.conf
+  printf "# written by tando (host setup): the server's memory overcommit (srv/studio agent mode)\ntando.memory_strict = '%s'\n" "$(pg_memory_strict)" |
+    write_if_changed "$f" || { echo "tando-agent: could not write $f" >&2; return 0; }
+  chmod 644 "$f"
+  pgsql -c "SELECT pg_reload_conf()" > /dev/null 2>&1 || true
+}
+pg_overcommit_set() {
+  local f=$PG_OVERCOMMIT_CONF ram swap cas lim cur
+  cur=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  case ${H[pg_overcommit]:-} in
+    off)
+      [[ -f $f ]] || return 0
+      rm -f "$f"; sysctl -q -w vm.overcommit_memory=0 vm.overcommit_ratio=50 > /dev/null 2>&1
+      echo "tando-agent: strict memory overcommit removed (pg_overcommit=off)" >&2
+      return 0;;
+    on) ;;
+    *) return 0;;
+  esac
+  read -r ram swap cas < <(awk '/^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } /^Committed_AS:/ { c = $2 } END { print m, s, c }' /proc/meminfo)
+  [[ $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ && $cas =~ ^[0-9]+$ ]] || { echo "tando-agent: could not read /proc/meminfo: strict memory overcommit not set" >&2; return 0; }
+  lim=$((ram + swap))
+  if [[ $cur != 2 ]] && ((cas * 10 > lim * 8)); then
+    echo "tando-agent: strict memory overcommit not set: $((cas / 1024)) MB are committed, over 80% of the $((lim / 1024)) MB it would allow (RAM + swap); add swap (host setup swap=yes) or memory, then host setup again" >&2
+    return 0
+  fi
+  # in a container the kernel is the host's (and every other container's): never set there
+  if systemd-detect-virt -c -q 2> /dev/null; then
+    [[ $cur == 2 ]] || echo "tando-agent: in a container: strict memory overcommit is the host's to set (vm.overcommit_memory=2): not set" >&2
+    return 0
+  fi
+  # (the ratio first: with mode 2 and the default ratio of 50, half of RAM would be the limit)
+  printf '%s\n' "# tando host setup: PostgreSQL on this server (pg_overcommit; docs/COMMANDS.md)" \
+    "vm.overcommit_ratio = 100" "vm.overcommit_memory = 2" > "$f.tmp" && chmod 644 "$f.tmp" && mv -f "$f.tmp" "$f" ||
+    { rm -f "$f.tmp"; echo "tando-agent: could not write $f" >&2; return 0; }
+  sysctl -q -p "$f" > /dev/null 2>&1 ||
+    echo "tando-agent: could not apply $f" >&2
+  return 0
 }
 
 # pg_sizing: PostgreSQL's memory settings from the server's RAM (MemTotal, or the cgroup's limit
@@ -7664,7 +7742,11 @@ pg_host_sync() {
 
 # pg_doctor: rows for tando doctor
 pg_doctor() {
-  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj
+  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj fact
+  fact=$(sed -n "s/^tando.memory_strict = '\(on\|off\)'$/\1/p" "/etc/postgresql/$ver/main/conf.d/tando-memory.conf" 2> /dev/null)
+  if [[ -n $fact && $fact != "$(pg_memory_strict)" ]]; then
+    row check warn "memory overcommit" "PostgreSQL's record (tando.memory_strict = $fact) no longer matches the kernel (vm.overcommit_memory changed by hand?): tando host setup <host> records it again"
+  fi
   if pg_isready -q -h 127.0.0.1; then row check ok postgresql "${ver:+$ver/main, }accepting connections"
   else row check fail postgresql "not running: sudo systemctl start postgresql (sudo journalctl -u 'postgresql@*' -n 20 says why)"; fi
   if [[ -z $ver ]]; then
@@ -8419,13 +8501,16 @@ EOF
 # from the studio (application_name). Then it is moved into a scope of its own at the top of the
 # cgroup tree with CPUWeight=1 and IOWeight=1 (against 100 for system.slice, where PostgreSQL and
 # the app's backends are, and for tando.slice, where the apps are): on a busy CPU it gets about 1%,
-# on an idle one all of it. No memory limit on it: an OOM kill of a backend makes the postmaster
-# restart every session of every app; its memory is bounded by its settings (srv/studio). Nice 19
+# on an idle one all of it. No hard memory limit on it (MemoryMax): an OOM kill of a backend makes
+# the postmaster restart every session of every app. An agent session's backend (mem=1, the front's
+# <app>.<pid>.m) gets MemoryHigh (host setup studio_mem_high=, default 256M) and MemorySwapMax=0: above it the kernel
+# reclaims and throttles the backend's allocations instead of killing it, and the studio's clock
+# cancels the statement (srv/studio/agent.go hardened checks that memory.high is set). Nice 19
 # and the idle I/O class besides (the I/O class only counts with BFQ; PostgreSQL 18's io workers
 # do most reads anyway). The scope goes when the backend exits; checked again for every new
 # connection. The studio itself runs at Nice=10, CPUWeight=50.
 studio_lower() {
-  local pid=$1 r=$DB_ROLE v=${H[postgres_version]:-} pm t
+  local pid=$1 mem=${2:-0} r=$DB_ROLE v=${H[postgres_version]:-} pm t high n=5 memp=()
   [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
   pm=$(head -1 "/run/postgresql/$v-main.pid" 2> /dev/null)
   [[ $pm =~ ^[0-9]+$ && $(stat -c %U "/proc/$pid" 2> /dev/null) == postgres ]] || return 1
@@ -8433,10 +8518,32 @@ studio_lower() {
   t=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null)
   [[ $t == "postgres: $v/main: $r $r 127.0.0.1("* ]] || return 1
   [[ $(pgsql -c "SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND usename = '$r' AND datname = '$r' AND application_name LIKE 'tando studio (%'") == 1 ]] || return 1
+  if [[ $mem == 1 ]]; then
+    high=$(studio_mem_high) || return 1
+    # (no swap for it either: above MemoryHigh, reclaim would otherwise swap the backend's own
+    # pages out and let it grow at the disk's speed, filling the host's swap)
+    n=7 memp=(MemoryHigh t "$high" MemorySwapMax t 0)
+  fi
+  # (no memory controller: the scope without MemoryHigh, so the priority holds; the studio then
+  # finds no memory.high and refuses the agent's queries, host_not_hardened)
   busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail "$n" PIDs au 1 "$pid" Slice s -.slice \
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" "${memp[@]}" 0 > /dev/null 2>&1 ||
+  { ((n == 7)) && busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail 5 PIDs au 1 "$pid" Slice s -.slice \
-    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 || return 1
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 &&
+    echo "tando-agent: no MemoryHigh for the studio's database process $pid ($A): agents' queries stay refused" >&2; } || return 1
   renice -n 19 -p "$pid" > /dev/null 2>&1 && ionice -c 3 -p "$pid" > /dev/null 2>&1
+}
+# studio_mem_high: an agent session's backend's MemoryHigh in bytes (host setup studio_mem_high=,
+# 64M to 64G, default 256M)
+studio_mem_high() {
+  local v=${H[studio_mem_high]:-256M}
+  [[ $v =~ ^([1-9][0-9]{1,5})([MG])$ ]] || return 1
+  local n=${BASH_REMATCH[1]}
+  [[ ${BASH_REMATCH[2]} == G ]] && n=$((n * 1024))
+  ((n >= 64 && n <= 65536)) || return 1
+  echo $((n * 1048576))
 }
 # db-studio: the per-session verb of older clients
 cmd_db_studio() {
@@ -8466,12 +8573,14 @@ cmd_db_studio_code() {
 # db-studio-lower: (tando-studio-lower.service) every <app>.<pid> the front dropped in lower/
 cmd_db_studio_lower() {
   need_root
-  local f n a pid
+  local f n a pid mem
   for f in "$STUDIO_RUN"/lower/*; do
     [[ -f $f ]] || continue
-    n=${f##*/}; rm -f "$f"; a=${n%.*} pid=${n##*.}
+    n=${f##*/}; rm -f "$f"; mem=0
+    [[ $n == *.m ]] && { mem=1; n=${n%.m}; }   # (an agent session's backend: MemoryHigh too)
+    a=${n%.*} pid=${n##*.}
     valid_app "$a" && [[ -f $R/apps/$a/app.conf ]] || continue
-    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" ) ||
+    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" "$mem" ) ||
       echo "tando-agent: warning: could not lower the priority of the studio's database process $pid ($a)" >&2
   done
   return 0

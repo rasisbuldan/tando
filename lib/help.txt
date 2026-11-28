@@ -400,6 +400,9 @@ setup asks first (--yes does not ask). PostgreSQL's memory settings come from
 the server's RAM (max_connections 100 and shared_buffers 15% on 8 GB;
 pg_max_connections=N sets the first); when they change on a server whose apps
 already have databases, they wait for --pg-restart (asked first, as above).
+pg_overcommit=on (opt-in) sets strict memory overcommit (vm.overcommit_memory=2,
+ratio 100: a huge query fails alone instead of the OOM killer resetting every
+connection; host-wide, see docs/COMMANDS.md); pg_overcommit=off removes it.
 Setup also runs pgbouncer on 127.0.0.1:6432; each app moves to it on its next
 deploy (tando help db).
 role=data makes the server a data node: PostgreSQL and pgbouncer for other

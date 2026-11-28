@@ -55,6 +55,7 @@ type Service struct {
 	helpers []*Helper
 	lns     map[string]net.Listener // admin -> the socket of that admin
 	srvs    []*http.Server
+	rates   map[string]*rate // agent mode's limits per admin and app, across sessions and helpers
 }
 
 type svcCode struct {
@@ -67,12 +68,14 @@ type svcSession struct {
 	id, token, admin, app, host string
 	port                        int
 	last                        time.Time
+	agent                       *Policy // agent mode (agent.go): its helpers run with it; one app only
 }
 
 // Helper: one app's studio for one browser session.
 type Helper struct {
 	App, Host, Admin, Sess string
 	Port                   int
+	Agent                  *Policy // the session's agent mode (nil: the dashboard's studio)
 	Dial                   func(ctx context.Context) (net.Conn, error)
 	Token                  string
 	Stop                   func()
@@ -289,7 +292,7 @@ func (v *Service) helper(s *svcSession, app string) (*Helper, error) {
 		}
 		v.dropHelper(lru)
 	}
-	h := &Helper{App: app, Host: s.host, Admin: s.admin, Sess: s.id, Port: s.port, ready: make(chan struct{}), busy: 1, last: v.cfg.Now(), starting: true}
+	h := &Helper{App: app, Host: s.host, Admin: s.admin, Sess: s.id, Port: s.port, Agent: s.agent, ready: make(chan struct{}), busy: 1, last: v.cfg.Now(), starting: true}
 	v.helpers = append(v.helpers, h)
 	v.mu.Unlock()
 	h.err = v.cfg.Spawn(h)
@@ -415,8 +418,12 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		bw := bufio.NewWriter(w)
 		j := (&jw{w: bw}).obj().k("app").s(s.app).k("host").s(s.host).k("apps").arr()
-		for _, a := range v.Apps() {
-			j.s(a)
+		if s.agent != nil { // (an agent session reads its own app only: the others are not its business)
+			j.s(s.app)
+		} else {
+			for _, a := range v.Apps() {
+				j.s(a)
+			}
 		}
 		j.aend().end()
 		bw.Flush()
@@ -443,6 +450,13 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 404, "not_found", "no such endpoint")
 		return
 	}
+	if s.agent != nil && app != s.app { // an agent's policy is the one app's, from its mcp.conf
+		apiErr(w, 403, "scope", "an agent session reads its own app only")
+		return
+	}
+	if s.agent != nil && !v.agentRate(s, rest, w) {
+		return
+	}
 	if !v.hasDB(app) {
 		apiErr(w, 404, "no_app", "no app "+app+" with a database on this server")
 		return
@@ -461,10 +475,67 @@ func (v *Service) serve(admin string, w http.ResponseWriter, r *http.Request) {
 	h.rp.ServeHTTP(w, r)
 }
 
+// AgentCatalogPerMinute: agent mode's schema and policy requests a minute (each runs the prelude)
+const AgentCatalogPerMinute = 30
+
+// agentRate: agent mode's queries (AgentPerMinute) and catalog requests (AgentCatalogPerMinute)
+// a minute, per admin and app, whatever the session or helper: a new session (a fresh mint) or a
+// helper's restart does not reset them, and two sessions share them. false: answered (429).
+func (v *Service) agentRate(s *svcSession, rest string, w http.ResponseWriter) bool {
+	kind, per := "", 0
+	switch rest {
+	case "query":
+		kind, per = "q", AgentPerMinute
+	case "tables", "table", "policy":
+		kind, per = "c", AgentCatalogPerMinute
+	default:
+		return true
+	}
+	key := s.admin + "/" + s.app + "/" + kind
+	v.mu.Lock()
+	if v.rates == nil {
+		v.rates = map[string]*rate{}
+	}
+	r := v.rates[key]
+	if r == nil {
+		r = &rate{}
+		v.rates[key] = r
+	}
+	v.mu.Unlock()
+	ok, after := r.take(v.cfg.Now(), per)
+	if !ok {
+		retryAfter(w, after)
+		apiErr(w, 429, "rate_limited", "agents run at most "+strconv.Itoa(per)+" of these a minute on this app")
+	}
+	return ok
+}
+
 // session: a code for a token, on the admin's socket the code was minted for and with its port
 func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http.Request) {
-	var q struct{ Code string }
+	var q struct {
+		Code       string
+		Mode       string   // "ro": the dashboard's studio; "agent": agent.go (required: the server never guesses)
+		Extensions []string `json:"db_extensions"`
+		Deny       []string `json:"db_deny"`
+	}
 	if !decode(w, r, &q) {
+		return
+	}
+	var agent *Policy
+	switch q.Mode {
+	case "ro":
+		if q.Extensions != nil || q.Deny != nil {
+			apiErr(w, 400, "bad_request", "db_extensions and db_deny are for mode agent")
+			return
+		}
+	case "agent":
+		agent = &Policy{Extensions: q.Extensions, Deny: q.Deny}
+		if err := agent.Check(); err != nil {
+			apiErr(w, 400, "bad_request", err.Error())
+			return
+		}
+	default:
+		apiErr(w, 400, "bad_request", `mode is "ro" (the page) or "agent" (tando mcp)`)
 		return
 	}
 	now := v.cfg.Now()
@@ -482,12 +553,13 @@ func (v *Service) session(admin string, port int, w http.ResponseWriter, r *http
 		apiErr(w, 401, "auth", "this link was already used or has expired: run tando db studio again")
 		return
 	}
-	s := &svcSession{id: rnd(9), token: rnd(32), admin: c.admin, app: c.app, host: c.host, port: c.port, last: now}
+	s := &svcSession{id: rnd(9), token: rnd(32), admin: c.admin, app: c.app, host: c.host, port: c.port, last: now, agent: agent}
 	v.sess = append(v.sess, s)
 	v.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	bw := bufio.NewWriter(w)
-	(&jw{w: bw}).obj().k("token").s(s.token).k("app").s(s.app).end()
+	j := (&jw{w: bw}).obj().k("token").s(s.token).k("app").s(s.app).k("mode").s(q.Mode)
+	j.end()
 	bw.Flush()
 }
 

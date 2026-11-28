@@ -66,6 +66,15 @@ type Config struct {
 	Log              io.Writer // stderr (the journal): start, stop, internal errors
 	Dial             func(ctx context.Context) (DB, error)
 	Now              func() time.Time
+	Agent            *Policy // agent mode (agent.go); nil: the dashboard's studio
+	// agent mode's memory gate (agent.go hardened): Overcommit "2" stands in for a server that
+	// records strict overcommit (the test servers are containers: --overcommit from root's
+	// studio.test); CgroupRoot, where the root agent puts an agent session's backend in a scope
+	// with MemoryHigh (default /sys/fs/cgroup), and how long to wait for it after a connection
+	Overcommit string
+	CgroupRoot string
+	MemWait    time.Duration
+	BusyWait   time.Duration // how long another agent backend of the app may take to end (2 s)
 }
 
 // Studio is one session.
@@ -89,18 +98,23 @@ type Studio struct {
 	// connection closed (5 s; tests shorten it)
 	killAfter time.Duration
 	types     sync.Map // oid -> type name (format_type), filled as results need it
+	arate     rate     // agent mode: queries in the last minute
 }
 
 // startupParams: every studio connection's settings (source "client": they override the role's
 // ALTER ROLE ... SET). default_transaction_read_only is a second layer under the studio's own
 // BEGIN READ ONLY; the timeouts are a second layer under the studio's clock.
 func startupParams(c Config) [][2]string {
+	lock := "2s"
+	if c.Agent != nil { // (review S7: an agent's statement waits for no one's lock for long)
+		lock = "1s"
+	}
 	return [][2]string{
 		{"application_name", cut("tando studio ("+c.Admin+")", 60)},
 		{"default_transaction_read_only", "on"},
 		// (2 s after the studio's own clock, which is the limit: this is the layer under it)
 		{"statement_timeout", fmt.Sprintf("%dms", (c.StmtLimit + 2*time.Second).Milliseconds())},
-		{"lock_timeout", "2s"},
+		{"lock_timeout", lock},
 		{"idle_in_transaction_session_timeout", "60s"},
 		// the backend's memory: one sort or hash node at most 2 MB before it spills to a temp
 		// file (the role's temp_file_limit, 1 GB, is a superuser setting: it stays); one process
@@ -109,11 +123,19 @@ func startupParams(c Config) [][2]string {
 		// set_config are refused (sqlsplit)
 		{"work_mem", "2MB"},
 		{"hash_mem_multiplier", "1"},
+		// (also what keeps an agent's backend whole in its MemoryHigh scope: a parallel worker
+		// would be a process outside it; agent.go hardened)
 		{"max_parallel_workers_per_gather", "0"},
 		{"max_parallel_workers", "0"},
 		{"temp_buffers", "1MB"},
 		{"jit", "off"},
 		{"client_encoding", "UTF8"},
+		// how '...' is read: the studio's scans (sqlsplit) read a backslash as a plain character;
+		// a role or database set to standard_conforming_strings = off would make the server read
+		// \' as an escaped quote and the scans see code as a string. dial refuses a session where
+		// the server does not report it on
+		{"standard_conforming_strings", "on"},
+		{"backslash_quote", "safe_encoding"},
 		{"DateStyle", "ISO"},
 		{"IntervalStyle", "postgres"},
 		{"extra_float_digits", "3"},
@@ -220,6 +242,14 @@ func New(ctx context.Context, cfg Config) (*Studio, error) {
 	if cfg.StmtLimit <= 0 {
 		cfg.StmtLimit = DefaultLimit
 	}
+	if cfg.Agent != nil {
+		if err := cfg.Agent.Check(); err != nil {
+			return nil, err
+		}
+		// (review S7: a long read holds its AccessShareLock; a migration's ALTER queues behind it
+		// and the app's queries behind that)
+		cfg.StmtLimit = min(cfg.StmtLimit, AgentLimit)
+	}
 	if cfg.Dial == nil {
 		cfg.Dial = PGDial(cfg)
 	}
@@ -296,6 +326,10 @@ func (s *Studio) dial(ctx context.Context) (DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if db.Param("standard_conforming_strings") != "on" {
+		db.Kill()
+		return nil, errors.New("PostgreSQL did not take standard_conforming_strings = on for the studio's session: the studio does not run without it")
+	}
 	c := &collect{}
 	r, err := db.Exec(slotsSQL, nil, 0, 100, 1000, c)
 	if err != nil || r.Err != nil || len(c.rows) != 1 || len(c.rows[0]) != 4 {
@@ -326,7 +360,15 @@ func (s *Studio) End(reason string) {
 
 // Ready is the line the client waits for (stdout); the code is single-use (POST /api/session).
 func (s *Studio) Ready() string {
-	return fmt.Sprintf("ready code=%s probe=%s mode=ro pg=%s", s.code, s.probe, safeWord(s.pgver))
+	return fmt.Sprintf("ready code=%s probe=%s mode=%s pg=%s", s.code, s.probe, s.mode(), safeWord(s.pgver))
+}
+
+// mode: "agent" (agent.go) or "ro"
+func (s *Studio) mode() string {
+	if s.cfg.Agent != nil {
+		return "agent"
+	}
+	return "ro"
 }
 
 func safeWord(v string) string {

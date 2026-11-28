@@ -25,6 +25,10 @@ import (
 //     current_setting(), a regclass cast). Fail closed: no plan, a plan too large, an unknown
 //     node type, a relation without a schema: refused.
 //
+// Expressions EXPLAIN does not print (a Limit node's count, the quals of a subplan pruned at
+// startup) are seen by the lexical half only; with standard_conforming_strings pinned on
+// (studio.go), they can hide only inside a view of the app's.
+//
 // It is a guard that keeps the studio to the app's tables, not a sandbox: a function the app
 // defined that reads a catalog inside its body shows in a plan only by its own name (documented).
 
@@ -59,7 +63,21 @@ var errPlan = errors.New("the studio could not check this statement (its plan co
 
 // planScope reads EXPLAIN (FORMAT JSON) output: the first out-of-scope name ("schema.name" for a
 // relation) and why, or "" when everything is in scope; an error when the plan cannot be read.
-func planScope(plan []byte) (name, why string, err error) {
+func planScope(plan []byte) (name, why string, err error) { return (&planRules{}).scope(plan) }
+
+// planRules: what the plan walker refuses besides the system names. Zero: the dashboard's
+// studio. agent (agent mode, agent.go): also a Foreign Scan (it reads from outside the
+// database), LockRows and ModifyTable (never in a read-only plan; refused rather than trusted),
+// the names of sqlsplit.AgentName in every expression, and any relation in deny ("schema.name"
+// as the catalog spells them: the db_deny tables with their partitions, inheritance children
+// and the views and materialised views built on them, agent.go expandDeny).
+type planRules struct {
+	agent bool
+	deny  map[string]bool
+	funcs map[string]bool // the app's own functions (agent.go appFunctions): any name of one refused
+}
+
+func (p *planRules) scope(plan []byte) (name, why string, err error) {
 	if len(plan) > PlanBytes {
 		return "", "", errPlan
 	}
@@ -71,25 +89,43 @@ func planScope(plan []byte) (name, why string, err error) {
 	if !ok {
 		return "", "", errPlan
 	}
-	return walkNode(root, 0)
+	return p.walkNode(root, 0)
 }
 
 // walkNode: the relations and functions of the node and its children first (their message
 // names the schema), then the text of every expression; keys in order, so the answer is stable
-func walkNode(n map[string]any, depth int) (string, string, error) {
-	if name, why, err := walkRels(n, depth); name != "" || err != nil {
+func (p *planRules) walkNode(n map[string]any, depth int) (string, string, error) {
+	if name, why, err := p.walkRels(n, depth); name != "" || err != nil {
 		return name, why, err
 	}
-	name, why := walkExprs(n)
+	name, why := p.walkExprs(n)
 	return name, why, nil
 }
 
-func walkRels(n map[string]any, depth int) (string, string, error) {
+// agentNodes: node types agent mode refuses, and why
+var agentNodes = map[string]string{
+	"Foreign Scan": "a foreign table or join (it reads from outside the database; refused for agents)",
+	"LockRows":     "a row lock (refused for agents)",
+	"ModifyTable":  "a write (refused for agents)",
+	// (only extensions make one, and none on the allow-list does)
+	"Custom Scan": "a scan an extension provides (refused for agents)",
+}
+
+func (p *planRules) walkRels(n map[string]any, depth int) (string, string, error) {
 	if depth > 200 {
 		return "", "", errPlan
 	}
-	if t, _ := n["Node Type"].(string); !planNodes[t] {
+	t, _ := n["Node Type"].(string)
+	if !planNodes[t] {
 		return "", "", errPlan
+	}
+	if why := agentNodes[t]; p.agent && why != "" {
+		name := t
+		if r, _ := n["Relation Name"].(string); r != "" {
+			sch, _ := n["Schema"].(string)
+			name = sch + "." + r
+		}
+		return name, why, nil
 	}
 	if rel, ok := n["Relation Name"]; ok {
 		r, _ := rel.(string)
@@ -100,11 +136,20 @@ func walkRels(n map[string]any, depth int) (string, string, error) {
 		if systemSchema(sch) {
 			return sch + "." + r, "a system table", nil
 		}
+		if p.deny[sch+"."+r] {
+			return sch + "." + r, denyWhy, nil
+		}
 	}
 	if fn, ok := n["Function Name"].(string); ok {
 		sch, _ := n["Schema"].(string)
 		if why := sqlsplit.SystemName(fn); why != "" {
 			return sch + "." + fn, why, nil
+		}
+		if why := sqlsplit.AgentCall(fn); p.agent && why != "" {
+			return sch + "." + fn, why, nil
+		}
+		if p.funcs[sqlsplit.Ident63(strings.ToLower(fn))] {
+			return sch + "." + fn, funcWhy, nil
 		}
 	}
 	if v, ok := n["Plans"]; ok {
@@ -117,7 +162,7 @@ func walkRels(n map[string]any, depth int) (string, string, error) {
 			if !ok {
 				return "", "", errPlan
 			}
-			if name, why, err := walkRels(m, depth+1); name != "" || err != nil {
+			if name, why, err := p.walkRels(m, depth+1); name != "" || err != nil {
 				return name, why, err
 			}
 		}
@@ -129,7 +174,7 @@ func walkRels(n map[string]any, depth int) (string, string, error) {
 // Call, Index Cond, Sort Key, ...: expressions as the server prints them, a view's included).
 // A node's Schema is left out: a relation's was checked by walkRels, and a function's may be
 // pg_catalog (generate_series). The tree's shape was checked by walkRels.
-func walkExprs(n map[string]any) (string, string) {
+func (p *planRules) walkExprs(n map[string]any) (string, string) {
 	for _, k := range sortedKeys(n) {
 		switch k {
 		case "Schema":
@@ -137,13 +182,13 @@ func walkExprs(n map[string]any) (string, string) {
 			kids, _ := n[k].([]any)
 			for _, c := range kids {
 				if m, ok := c.(map[string]any); ok {
-					if name, why := walkExprs(m); name != "" {
+					if name, why := p.walkExprs(m); name != "" {
 						return name, why
 					}
 				}
 			}
 		default:
-			if name, why := exprScope(n[k], 0); name != "" {
+			if name, why := p.exprScope(n[k], 0); name != "" {
 				return name, why
 			}
 		}
@@ -152,24 +197,31 @@ func walkExprs(n map[string]any) (string, string) {
 }
 
 // exprScope: the name check on a value: a text, or the texts in a list or an object
-func exprScope(v any, depth int) (string, string) {
+func (p *planRules) exprScope(v any, depth int) (string, string) {
 	if depth > 20 {
 		return "(plan)", "too deep to check"
 	}
 	switch x := v.(type) {
 	case string:
-		if name, why, _ := sqlsplit.Scope(x); name != "" {
+		scope := sqlsplit.Scope
+		if p.agent {
+			scope = sqlsplit.AgentScope
+		}
+		if name, why, _ := scope(x); name != "" {
 			return name, why
+		}
+		if name, _ := appFunc(p.funcs, x); name != "" {
+			return name, funcWhy
 		}
 	case []any:
 		for _, e := range x {
-			if name, why := exprScope(e, depth+1); name != "" {
+			if name, why := p.exprScope(e, depth+1); name != "" {
 				return name, why
 			}
 		}
 	case map[string]any:
 		for _, k := range sortedKeys(x) {
-			if name, why := exprScope(x[k], depth+1); name != "" {
+			if name, why := p.exprScope(x[k], depth+1); name != "" {
 				return name, why
 			}
 		}
@@ -246,7 +298,7 @@ func (x *txn) planCheck(stmt string) (*pgwire.Error, error) {
 	if ps.rows != 1 || ps.cut || res.Stopped {
 		return scopeErr(errPlan.Error(), 0), nil
 	}
-	name, why, perr := planScope(ps.cell)
+	name, why, perr := x.rules().scope(ps.cell)
 	if perr != nil {
 		return scopeErr(perr.Error(), 0), nil
 	}
