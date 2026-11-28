@@ -26,6 +26,7 @@ A=$E/w/pgdemo
 g() { git -C "$A" "$@"; }
 get() { curl -s -m 5 "$(t_url pgdemo "$1")"; }
 newest() { (cd "$A" && "$R" releases --json) | python3 -c 'import json,sys; print(json.load(sys.stdin)["releases"][0]["id"])'; }
+cur_rel() { (cd "$A" && "$R" releases --json) | python3 -c 'import json,sys; print([r["id"] for r in json.load(sys.stdin)["releases"] if r["current"]][0])'; }
 # run <name> args...: tando <args> in the project with the stream on fd 3 into $E/<name>.pg; the
 # stream as one line, the id replaced, in $E/<name>.seq; status returned
 run() {
@@ -46,7 +47,7 @@ for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 
   eval "echo already_live=1 >&$i; echo result=verified >&$i; echo refused=busy >&$i" 2> /dev/null
 done
 test ! -f fail.flag || { echo "error: the build fails on purpose"; exit 1; }
-mkdir -p dist && cp index.html dist/index.html
+mkdir -p dist && cp -p index.html dist/index.html
 EOF
 chmod +x "$A/forge.sh"
 printf 'app = pgdemo\nhost = test\nrecipe = static\nout = dist\nbuild = sh forge.sh\n' > "$A/tando.conf"
@@ -68,9 +69,15 @@ check "G1d the build's forged lines are not in the stream (it ran: the site is v
   eval '! grep -q "already_live\|refused" "$E/g1.pg" && [ "$(grep -c "^result=" "$E/g1.pg")" = 1 ]'
 
 # ---- G2 the same upload: already live
-run g2 deploy --ref main --wait; rc=$?
-check "G2a the same commit again (rc=$rc): already_live, no release line" seq_is g2 \
-  "phase=prepare phase=build phase=stage phase=upload already_live=1 result=already_live"
+# (from the working tree: a --ref checkout is a new worktree with new file times each time, so the
+# upload never matches the live release's; one deploy of the tree first, then the same tree again)
+# shellcheck disable=SC2034  # (read in the checks' eval)
+RG1=$R2
+(cd "$A" && "$R" deploy --wait) > "$E/g2p.out" 2>&1
+R2=$(newest)
+run g2 deploy --wait; rc=$?
+check "G2a the same tree again (rc=$rc): already_live, no release line" eval '[ $rc = 0 ] && seq_is g2 \
+  "phase=build phase=stage phase=upload already_live=1 result=already_live" && [ "$(newest)" = "$R2" ]'
 
 # ---- G3 a failed build (the working tree, no --ref)
 : > "$A/fail.flag"
@@ -102,7 +109,7 @@ check "G4c deploy --ref while another deploy runs from the folder (rc=$rc): refu
 # ---- G5 rollback and restart
 run g5 rollback; rc=$?
 check "G5a rollback (rc=$rc): running, the release now live, done, ok" \
-  eval '[ $rc = 0 ] && seq_is g5 "phase=running release=ID phase=done result=ok" && grep -qx "release=$R1" "$E/g5.pg" && [ "$(get /index.html)" = v1 ]'
+  eval '[ $rc = 0 ] && seq_is g5 "phase=running release=ID phase=done result=ok" && grep -qx "release=$RG1" "$E/g5.pg" && [ "$(cur_rel)" = "$RG1" ]'
 run g5r restart; rc=$?
 check "G5b restart (rc=$rc): running, done, ok" eval '[ $rc = 0 ] && seq_is g5r "phase=running phase=done result=ok"'
 
