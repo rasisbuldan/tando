@@ -153,6 +153,23 @@ mb_conf() {
 
 mb_launchctl() { [ -z "${TANDO_MENUBAR_NO_LAUNCHCTL:-}" ] && launchctl "$@"; }
 
+# mb_dash_fresh: the dashboard app just rebuilt opens tando-dash: a running one, or a running
+# dashboard app, is the old program (stopped; the next open starts the new ones), and the add-on
+# must be this tando's version (said when it is not: install.sh or tando addon install replaces it)
+mb_dash_fresh() {
+  local bv cv
+  . "$TANDO_HOME/lib/cmd-addon.sh"
+  [ -x "$AD_LIB/current/tando-dash" ] || return 0
+  bv=$(ad_binver); cv=$(ad_client_build)
+  [ "${bv%%+*}" = "${cv%%+*}" ] ||
+    echo "note: the dashboard add-on is ${bv:-unreadable}, this tando is $cv: run tando addon install dashboard (./install.sh in a checkout)"
+  [ -n "${TANDO_MENUBAR_NO_LAUNCHCTL:-}" ] && return 0
+  ad_stop
+  pgrep -x tando-dashboard > /dev/null 2>&1 && osascript -e 'quit app id "'"$DA_ID"'"' > /dev/null 2>&1 &&
+    echo "quit the running dashboard app: open it again for the new one"
+  return 0
+}
+
 mb_install() {
   local t
   mb_darwin
@@ -171,6 +188,7 @@ mb_install() {
   fi
   mb_build "$MB_APP"
   mb_build_dash "$DA_APP"
+  mb_dash_fresh
   mkdir -p "$CFG" "$(dirname "$MB_PLIST")" "$(dirname "$MB_LOG")" || die "menubar: cannot create the directories"
   mb_conf "$t" || die "menubar: cannot write $MB_CONF"
   mb_agent_plist | write_file "$MB_PLIST" || die "menubar: cannot write $MB_PLIST"

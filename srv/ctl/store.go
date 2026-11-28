@@ -208,6 +208,7 @@ func (s *Store) Do(req Request, wait time.Duration, run func() Response) Respons
 	}
 	held, err := lock.Acquire(s.lck(req.RequestID), 0)
 	if err != nil {
+		s.bump(s.NS, -1) // (room counted it)
 		sl.Release()
 		return fail(req, "busy", "request "+req.RequestID+" is being started by another session: try again")
 	}
@@ -225,9 +226,12 @@ func (s *Store) Do(req Request, wait time.Duration, run func() Response) Respons
 			err = os.WriteFile(q, nil, 0o600)
 		}
 	}
-	sl.Release()
 	if err != nil {
 		os.Remove(s.rec(req.RequestID))
+		s.bump(s.NS, -1) // (room counted it)
+	}
+	sl.Release()
+	if err != nil {
 		return fail(req, "internal", "the request store cannot be written: "+err.Error())
 	}
 	s.waitTurn(req.App, seq)

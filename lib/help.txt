@@ -225,14 +225,15 @@ and history; start, stop, restart and rollback from the keyboard (not with
 q quits.
 
 @@ env
-flags: -a= -H= --show --names --note= --json
-subs: ls=0-1 set=1+ unset=1+ import=0-1 log=0-1 default=ls
+flags: -a= -H= --show --names --note= --with= --json
+subs: ls=0-1 set=1+ unset=1+ import=0-1 log=0-1 diff=0-1 default=ls
 usage: tando env ls [app] [--show | --names] [--json]
 usage: tando env set KEY=VALUE ... [--note "text"]
 usage: tando env set KEY [--note "text"]
 usage: tando env unset KEY ... [--note "text"]
 usage: tando env import [.env] [--note "text"]
 usage: tando env log [n] [-a app] [--json]
+usage: tando env diff [.env | --with other-app] [-a app] [--json]
 The app's environment variables, stored on the server (root, 640), never in
 the release or in git. set and unset restart the app once; set KEY alone reads
 the value from the terminal without echo (or from stdin). import sets every
@@ -246,6 +247,12 @@ without it the list says "set 2 keys". tando env log prints [time] [note] >
 per entry, newest first (at a terminal, pick one to open its page; piped, it
 only prints); tando env log 3 opens entry 3 (1 is the newest); --json names
 only. The newest 200 are kept; destroy removes the log.
+diff compares variable NAMES: a local .env-style file (default .env) with the
+app, or with --with, the app with another app (production against a preview).
+Per name: only in the first, only in the second, or "differs" (the value is not
+the same); the comparison is done on the server on hashes, so no value, length
+or hash is printed or sent to the laptop (a file's lines go to the server, as
+env import sends them). --json lists the names.
 Before the first tando up, set and import are staged on the server and applied
 when the app is created.
 Set by tando: PORT, HOME, TANDO_DATA_DIR (and DATABASE_URL with database =).
@@ -541,7 +548,7 @@ flags: -a= -H= --last= --since= -n= -f --4xx --json
 subs: summary=0-1 tail=0-1 errors=0-1 default=summary
 usage: tando requests [summary [app]] [--since 15m|1h|24h] [--json]
 usage: tando requests tail [app] [-n N] [-f]
-usage: tando requests errors [app] [--since W] [--4xx]
+usage: tando requests errors [app] [--since W] [--4xx] [-n N] [--json]
 The app's request log as Caddy wrote it: counts, status codes, latency
 percentiles and the slowest paths; tail shows the last requests; errors the
 failing ones. (--last is the same as --since.)

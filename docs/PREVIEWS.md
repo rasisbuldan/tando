@@ -37,6 +37,8 @@ it; `tando env set -a <preview>` sets more), minus `preview_skip`. Never copied,
 production's), `DATABASE_PATH`, `TANDO_DATA_DIR`, `PORT`, `HOME`, and any value that names the
 parent's database role (`tando_<app>`) or its directory. Give a preview a staging database by
 naming a variable that holds one (`STAGING_DATABASE_URL`), or set it on the preview.
+`tando env diff --with <preview>` shows which names the preview lacks, has extra, or holds a different
+value for, against the parent: names only, the comparison made on the server (docs/COMMANDS.md, env).
 The first `up` says how many variables were copied and how many left out. The lists live on the
 server (sent with the parent's deploy), so a CI key gets the same rule.
 

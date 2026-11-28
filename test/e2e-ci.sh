@@ -290,6 +290,13 @@ check "3b tando up (configuration) with the key is refused" sh -c "grep -q 'not 
 check "3c tando rollback with the key is refused" test $? != 0
 (cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" ci setup > /dev/null 2>&1)
 check "3d tando ci setup with the key is refused" test $? != 0
+# 3e/3f: the audit origin "mcp" (N5): the admin's CLI run by tando mcp is recorded as from=mcp; a
+# deploy key cannot set it (the gate refuses the command, so no audit line is written for it)
+(cd "$E/w/alpha" && TANDO_FROM=mcp "$R" env set MCP_AUDIT_MARK=1 > /dev/null 2>&1)
+(cd "$E/w/alpha" && "$R" audit alpha -n 20 > "$E/audit.mcp" 2>&1)
+check "3e tando audit shows from=mcp (or 'mcp') for a write with TANDO_FROM=mcp" sh -c "grep -E 'env-set' '$E/audit.mcp' | grep -Eq '(^|[^a-z])mcp([^a-z]|$)'"
+refused_by "3f a deploy key cannot set TANDO_FROM=mcp" "tando-gate: (not allowed|bad request)" ka "TANDO_FROM=mcp sudo -n $AG status alpha"
+refused_by "3f a deploy key cannot set TANDO_FROM=dashboard" "tando-gate: (not allowed|bad request)" ka "TANDO_FROM=dashboard sudo -n $AG status alpha"
 
 # ---- 4. no shell, no forwarding, no tty ---------------------------------------------------------
 log "4. ssh restrictions"

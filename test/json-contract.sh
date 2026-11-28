@@ -68,6 +68,7 @@ alerts|alerts --json
 health|health --json
 errors|errors shop --json
 requests|requests -a shop --json
+requests-errors|requests errors -a shop --json
 host-status|host status web-1 --json'
 while IFS='|' read -r v args; do
   # web-2 is down (connection refused); a schema has one shape per array, so ls-all-down is the
@@ -124,6 +125,12 @@ check "N10b app.origin: where it was last deployed from (the releases verb's ori
 : > "$T/log"; TANDO_FROM=dashboard tando releases shop -H web-1 > /dev/null 2>&1
 check "N10c TANDO_FROM=dashboard (tando-dash's writes) goes in front of sudo in the ssh command" grep -q "TANDO_FROM=dashboard sudo -n /opt/tando/bin/tando-agent releases shop" "$T/log"
 : > "$T/log"; TANDO_FROM=dashboard2 tando releases shop -H web-1 > /dev/null 2>&1; TANDO_FROM='' tando releases shop -H web-1 > /dev/null 2>&1
+: > "$T/log"; TANDO_FROM=mcp tando releases shop -H web-1 > /dev/null 2>&1
+check "N5a TANDO_FROM=mcp goes in front of sudo, like dashboard" grep -q "TANDO_FROM=mcp sudo -n /opt/tando/bin/tando-agent releases shop" "$T/log"
+: > "$T/log"; DEPLOY_KEY=x TANDO_FROM=mcp tando releases shop -H web-1 > /dev/null 2>&1
+check "N5b never with a deploy key" eval '! grep -q TANDO_FROM "$T/log"'
+: > "$T/log"; TANDO_FROM=mcp2 tando releases shop -H web-1 > /dev/null 2>&1; TANDO_FROM='mcp;id' tando releases shop -H web-1 > /dev/null 2>&1
+check "N5c a value outside the allow-list is dropped" eval '! grep -q TANDO_FROM "$T/log"'
 check "N10d any other TANDO_FROM, or none: not in the ssh command" eval '! grep -q TANDO_FROM "$T/log" && test "$(grep -c "tando-agent releases" "$T/log")" = 2'
 check "N11 health: uptime, p95, 24 hourly probe points (null where none), incidents, database" \
   q "$SA" 'd["app"]["health"]["p95_ms"] == 85 and len(d["app"]["health"]["series"]["points"]) == 24 and d["app"]["health"]["series"]["points"][2]["avg_ms"] is None and d["app"]["health"]["incidents"][0]["check"] == "down" and d["app"]["database"]["connection_limit"] == 20'
@@ -175,12 +182,36 @@ check "E1 env ls --json lists names through env-names, never env-ls (values neve
   eval 'grep -q "tando-agent env-names shop" "$T/log" && ! grep -q "env-ls" "$T/log" && q "$T/env.json" "d[\"names\"] == [\"DATABASE_URL\", \"SESSION_SECRET\", \"PUBLIC_BASE_URL\"]"'
 : > "$T/log"; tando env ls shop --names > /dev/null 2>&1
 check "E2 env ls --names: names only, through env-names" eval 'grep -q "env-names" "$T/log" && ! grep -q "env-ls" "$T/log"'
+# env diff: names only. A file's lines go to the server (as env import's do); what comes back and
+# what is printed holds names, never a value, a length or a hash.
+printf 'SESSION_SECRET=hunter2-s3cret\nLOCAL_ONLY="quoted-v4lue"\n# c\n' > "$T/work/.env"
+: > "$T/log"; tando env diff -a shop --json > "$T/envdiff.json" 2> "$T/envdiff.err"; tando env diff -a shop > "$T/envdiff.txt" 2>&1
+check "D1 env diff --json: names in three lists and a count, through env-diff only (never env-ls or env-names)" \
+  eval 'grep -q "tando-agent env-diff - shop" "$T/log" && ! grep -q "env-ls" "$T/log" && q "$T/envdiff.json" "d[\"differs\"] == [\"SESSION_SECRET\"] and d[\"only_left\"] == [\"LOCAL_ONLY\"] and d[\"only_right\"] == [\"PUBLIC_BASE_URL\"] and d[\"same\"] == 2 and d[\"left\"] == \".env\" and d[\"right\"] == \"shop\""'
+check "D2 env diff prints no value (not hunter2-s3cret, not quoted-v4lue), in --json, the table or stderr" \
+  eval '! grep -q "hunter2\|v4lue" "$T/envdiff.json" "$T/envdiff.txt" "$T/envdiff.err" && grep -q "SESSION_SECRET" "$T/envdiff.txt" && grep -q "differs" "$T/envdiff.txt"'
+check "D3 the file is parsed like env import: quotes and comments gone, KEY=VALUE lines sent on stdin" \
+  eval 'grep -qx "LOCAL_ONLY=quoted-v4lue" "$T/diff.stdin" && ! grep -q "^#" "$T/diff.stdin"'
+: > "$T/log"; tando env diff -a shop --with shop-pr1 --json > "$T/envdiff2.json" 2>&1
+check "D4 env diff --with: app against app, nothing sent on stdin" \
+  eval 'grep -q "tando-agent env-diff shop shop-pr1" "$T/log" && q "$T/envdiff2.json" "d[\"left\"] == \"shop\" and d[\"right\"] == \"shop-pr1\""'
+check "D5 env diff --show is refused (it never prints values)" eval '! tando env diff -a shop --show > /dev/null 2>&1'
 now=$(date +%s)
 STUB_T=$now tando errors shop --json > "$T/er.json" 2> /dev/null
 check "E3 errors --json: a series per group, one point per hour of the window, its counts from the server" \
   q "$T/er.json" "len(d['errors'][0]['series']) in (24, 25) and sum(p['count'] for p in d['errors'][0]['series']) == 3 and sum(p['count'] for p in d['errors'][1]['series']) == 1 and all(b['t'] - a['t'] == 3600 for a, b in zip(d['errors'][0]['series'], d['errors'][0]['series'][1:]))"
 check "E4 requests --json: a series point per bucket (requests, 5xx), the class totals" \
   q "$T/out/requests.json" 'len(d["series"]) == 15 and sum(p["c5xx"] for p in d["series"]) == 5 and d["series"][1]["t"] - d["series"][0]["t"] == 60 and d["status_classes"]["4xx"] == 10'
+check "E3b errors --json: sample per group, 30 lines at most of 240 bytes, tab and quotes escaped, blank kept" \
+  q "$T/er.json" "len(d['errors'][0]['sample']) == 30 and d['errors'][0]['sample'][0] == 'TypeError: x is null' and d['errors'][0]['sample'][1] == '    at handler (/app/server.js:12:5) \"quoted\" \\\\ back' and d['errors'][0]['sample'][2] == '' and d['errors'][0]['sample'][3] == 'x' * 240 and d['errors'][1]['sample'] == ['ERROR {db} timeout after 100 ms']"
+: > "$T/log"; tando requests errors -a shop --json --since 1h -n 2 > "$T/re.json" 2> /dev/null
+check "E4b requests errors --json: window, at most -n rows, fields only (no client, no size)" \
+  eval 'grep -q "req-errors shop 3600 2" "$T/log" && q "$T/re.json" "d[\"window_s\"] == 3600 and len(d[\"errors\"]) == 2 and set(d[\"errors\"][0]) == {\"t\", \"status\", \"ms\", \"method\", \"path\"} and d[\"errors\"][0][\"status\"] == 502 and d[\"errors\"][1][\"path\"] == chr(47) + \"cart\" + chr(34) + \"x\"" && ! grep -q 198.51 "$T/re.json"'
+tando requests errors -a shop --json > "$T/re2.json" 2> /dev/null
+check "E4c requests errors --json: all rows by default, -n 100 is honoured" \
+  eval 'q "$T/re2.json" "len(d[\"errors\"]) == 3 and d[\"errors\"][2][\"path\"] == \"/a b\" and d[\"window_s\"] == 900" && { : > "$T/log"; tando requests errors -a shop --json -n 100 > /dev/null 2>&1; grep -q "req-errors shop 900 100" "$T/log"; }'
+check "E4d requests errors: -n 0 and -n 201 are refused" \
+  eval '! tando requests errors -a shop --json -n 0 > /dev/null 2>&1 && ! tando requests errors -a shop --json -n 201 > /dev/null 2>&1'
 check "E5 alerts --json: the recent history, newest first" \
   q "$T/out/alerts.json" '[h["event"] for h in d["history"]] == ["fire", "resolve", "fire"]'
 check "E6 health --json: 24 hourly probe points per app" q "$T/out/health.json" 'len(d["apps"][0]["series"]) == 24 and d["apps"][0]["series"][2]["avg_ms"] is None'

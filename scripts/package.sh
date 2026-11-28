@@ -11,12 +11,12 @@
 # missing), so all of them ship exactly what scripts/release.sh lists: bin/, lib/, server/ with
 # the Go programs in server/linux-{amd64,arm64}/, templates/, completions/ and the top-level files.
 # The checksum next to the archive is verified first.
-# TANDO_REPO=<owner>/<repo> sets the GitHub URLs (default OWNER/tando, like install.sh);
+# TANDO_REPO=<owner>/<repo> sets the GitHub URLs (default rasisbuldan/tando, like install.sh);
 # TANDO_MAINTAINER sets the deb Maintainer field. Templates: packaging/.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-REPO=${TANDO_REPO:-OWNER/tando}
+REPO=${TANDO_REPO:-rasisbuldan/tando}
 MAINTAINER=${TANDO_MAINTAINER:-tando maintainers <maintainers@tando.invalid>}
 
 die() { echo "package: $*" >&2; exit 1; }
@@ -37,7 +37,9 @@ sha256() {
 archive() {
   if [ ! -f "$A" ]; then
     say "building dist/tando-$V.tar.gz (scripts/release.sh)" >&2
-    scripts/release.sh > /dev/null || die "scripts/release.sh failed"
+    # (signed when TANDO_SIGN_KEY is set; the packages carry no .sig)
+    us=--unsigned; [ -z "${TANDO_SIGN_KEY:-}" ] || us=""
+    scripts/release.sh ${us:+"$us"} > /dev/null || die "scripts/release.sh failed"
   fi
   local want got
   want=$(cut -d' ' -f1 < "$A.sha256" 2> /dev/null) || die "missing $A.sha256"

@@ -444,3 +444,37 @@ func TestParseEnvCredRemote(t *testing.T) {
 		}
 	}
 }
+
+// a session dropped while its helper is still starting: the helper is stopped when it is up
+func TestServiceRevokeDuringSpawn(t *testing.T) {
+	g := newSvc(t, map[string]bool{"shop": true})
+	tok := g.open("admin", "shop")
+	entered, gate := make(chan struct{}), make(chan struct{})
+	g.v.cfg.Spawn = func(h *Helper) error {
+		close(entered)
+		<-gate
+		return g.spawn(h)
+	}
+	res := make(chan int, 1)
+	go func() { _, code := svcQuery(g, tok, "/api/query", "select 1"); res <- code }()
+	<-entered
+	if n := g.v.Revoke(""); n != 1 {
+		t.Fatalf("revoked %d", n)
+	}
+	close(gate)
+	<-res
+	g.mu.Lock()
+	var h *Helper
+	for k := range g.live {
+		h = k
+	}
+	g.mu.Unlock()
+	if h == nil {
+		t.Fatal("no helper started")
+	}
+	select {
+	case <-h.Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the helper of a revoked session keeps running")
+	}
+}

@@ -89,7 +89,7 @@ again).
 
 - **Backups** run on the app node as before, with the app's own role: `pg_dump` connects to the
   data node over TLS (verify-full) and the dump goes into the same backup as the app's files
-  (`db.dump`), copied offsite as usual (docs/BACKUP.md). One backup per project.
+  (`db.dump`), copied offsite as usual (docs/BACKUP.md). One backup per project. `backup_interval=1h` (`tando host setup` on the app node) also takes that backup every hour for such an app: the recovery point drops from a day to the interval (docs/BACKUP.md, "Interval backups").
 - **Restore** stops the app, takes the safety backup and runs `pg_restore --clean` against the data
   node with the app's role. On a single server tando lifts the role's `temp_file_limit` for the
   restore; on a data node it cannot (that needs the superuser), so a restore that needs more

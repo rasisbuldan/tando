@@ -744,7 +744,40 @@ check "M9 the pre-release backup fails (pg_dump stand-in): the deploy is refused
 "$R" deploy --force > "$E/m10.out" 2>&1; rc=$?; cat "$E/m10.out" >&2
 rel9=$(newest)
 check "M10 deploy --force goes on without the backup (rc=$rc): v9 serves, migrated = $(relinfo "$rel9" migrated) (unknown: the schema could not be read either)"   eval '[ $rc = 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ "$(relinfo "$rel9" migrated)" = None ]'
+# without a release command the backup is the plain pre-deploy one: --force and release_backup = off
+# do not apply to it, so the failure must not offer them
+echo 2 > "$W/hpg/VERSION"
+(cd "$W/hpg" && "$R" deploy > "$E/m10a.out" 2>&1); rc=$?; cat "$E/m10a.out" >&2
+check "M10a the pre-deploy backup of an app with no release command fails (rc=$rc): refused, and the message does not offer --force or release_backup = off" \
+  eval '[ $rc != 0 ] && flat "$E/m10a.out" | grep -q "pre-deploy backup failed" && ! flat "$E/m10a.out" | grep -q "up --force" && ! flat "$E/m10a.out" | grep -q "release_backup = off"'
 srv 'sudo rm -f /usr/local/bin/pg_dump'
+# a deploy whose release command changed the schema and that then fails to switch (fault point
+# link.mv, as a full disk would) is dropped, v9 keeps serving, but the schema stays changed: a
+# rollback past it must still warn
+echo 'ALTER TABLE migrated ADD COLUMN IF NOT EXISTS extra2 text' > SCHEMA; echo 10 > VERSION
+srv 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=notes\n" | sudo tee /run/tando-test/fault > /dev/null'
+"$R" deploy > "$E/m10b.out" 2>&1; rc=$?; cat "$E/m10b.out" >&2
+srv 'sudo rm -rf /run/tando-test /etc/tando-test-server'; rm -f SCHEMA
+"$R" rollback < /dev/null > "$E/m10c.out" 2>&1; rc2=$?; cat "$E/m10c.out" >&2
+check "M10b a migrating deploy that fails to switch (rc=$rc) is dropped, v9 keeps serving; a rollback past it still warns that the schema is newer (rc=$rc2)" \
+  eval '[ $rc != 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] && [ $rc2 != 0 ] && flat "$E/m10c.out" | grep -q "schema of notes is newer than the code of" &&
+        flat "$E/m10c.out" | grep -q "tando backup restore [0-9]*-[0-9]*-predeploy -a notes"'
+# M10c. the same after a rollback: a failed migrating deploy made on the CURRENT release, while a newer
+# release (C) is still listed, must be named by the rollback warning too (its migx row says it ran on
+# the current release, not on C: S[migbase_<id>])
+relA=$(newest)
+echo 11 > VERSION; "$R" deploy > "$E/m10d.out" 2>&1
+relC=$(newest)
+"$R" rollback "$relA" --yes > "$E/m10e.out" 2>&1; rcb=$?
+echo 'ALTER TABLE migrated ADD COLUMN IF NOT EXISTS extra3 text' > SCHEMA; echo 12 > VERSION
+srv 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=notes\n" | sudo tee /run/tando-test/fault > /dev/null'
+"$R" deploy > "$E/m10f.out" 2>&1; rcx=$?
+srv 'sudo rm -rf /run/tando-test /etc/tando-test-server'; rm -f SCHEMA
+nmx=$(srv "sudo $AGENT releases notes" | awk -F '\t' -v a="$relA" '$1 == "migx" && $4 == a' | wc -l | tr -d ' ')
+"$R" rollback < /dev/null > "$E/m10g.out" 2>&1; rcw=$?; cat "$E/m10g.out" >&2
+check "M10c after a rollback from $relC to $relA (rc=$rcb), a migrating deploy made on $relA fails and is dropped (rc=$rcx); its migx row names $relA (rows naming it: $nmx, the earlier M10b one included), and a rollback to the release before warns (rc=$rcw)" \
+  eval '[ $rcb = 0 ] && [ $rcx != 0 ] && [ "$nmx" = 2 ] && [ $rcw != 0 ] && [ "$(page)" = "notes v9 db=3 file=3" ] &&
+        flat "$E/m10g.out" | grep -q "schema of notes is newer than the code of"'
 printf 'release_backup = maybe\n' >> tando.conf
 out=$("$R" deploy 2>&1); sed -i.bak '/^release_backup/d' tando.conf; rm -f tando.conf.bak
 # shellcheck disable=SC2034  # (read in the check's eval)
@@ -819,6 +852,26 @@ check "D11m host setup backup_drill=off removes the timer; backup-drill-all then
   eval '! srv "systemctl is-enabled -q tando-drill.timer" && test "$(srv "sudo $AGENT backup-drill-all" 2> /dev/null | head -1)" = drilled=0'
 "$R" host setup test backup_drill=monthly > /dev/null 2>&1
 check "D11n ... and monthly puts it back" srv "systemctl is-enabled -q tando-drill.timer"
+
+# D17. backup_interval: a timer of its own (OnUnitActiveSec), a run backs up the app with PostgreSQL,
+# and the interval backups stay bounded (24 kept; the daily and manual ones are not touched)
+"$R" host setup test backup_interval=1h > "$E/bi.out" 2>&1
+check "D17a backup_interval=1h installs tando-backups-interval.timer with OnUnitActiveSec=1h (no OnCalendar)" \
+  eval 'srv "systemctl is-enabled -q tando-backups-interval.timer" && srv "systemctl cat tando-backups-interval.timer" | grep -qx "OnUnitActiveSec=1h" &&
+        ! srv "systemctl cat tando-backups-interval.timer" | grep -q OnCalendar'
+"$R" host setup test backup_interval=3x > /dev/null 2>&1; rc=$?
+check "D17b a bad backup_interval is refused (rc=$rc)" test "$rc" != 0
+srv "sudo bash -c 'for i in \$(seq 10 35); do mkdir -p -m 700 $BK/notes/20200101-0000\$i-interval; done'"
+lb0=$(srv "sudo grep -m1 ^last_backup= /opt/tando/apps/notes/state" 2> /dev/null)
+isum=$(srv "sudo $AGENT backup-interval" 2> /dev/null | tr '\n' ' ')
+lb1=$(srv "sudo grep -m1 ^last_backup= /opt/tando/apps/notes/state" 2> /dev/null)
+nint=$(srv "sudo ls $BK/notes" | grep -c -- "-interval$")
+check "D17c backup-interval ($isum) took an interval backup of notes; $nint interval backups kept (24 at most), the manual one stays" \
+  eval 'echo "$isum" | grep -Eq "started=[1-9]" && echo "$isum" | grep -q "failed=0" && [ "$nint" = 24 ] && srv "sudo ls $BK/notes" | grep -q -- "-manual$" &&
+        srv "sudo ls $BK/notes" | grep -v 20200101 | grep -q -- "-interval$"'
+check "D17c2 an interval backup leaves last_backup as it was ($lb0 -> $lb1): the 50 h alert keys off the daily backups" eval '[ -n "$lb0" ] && [ "$lb0" = "$lb1" ]'
+"$R" host setup test backup_interval=daily > /dev/null 2>&1
+check "D17d back to daily: the interval timer is gone" eval '! srv "test -e /etc/systemd/system/tando-backups-interval.timer"'
 
 echo
 cat "$E/pgmem"

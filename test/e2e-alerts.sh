@@ -507,6 +507,8 @@ check "28r tando errors: TIME (GMT) columns, the release, a sample with its stac
 "$R" errors -a boom --json > "$E/errors.json" 2>&1
 check "28s tando errors --json is valid JSON with the groups" \
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["errors"]) >= 4' "$E/errors.json"
+check "28s2 tando errors --json: a real error has a sample (at most 30 strings of 240 bytes, the stack in it, no control bytes)" \
+  python3 -c 'import json,sys,re; d=json.load(open(sys.argv[1])); g=[x for x in d["errors"] if x["kind"]=="node"]; assert g and all(isinstance(l,str) and len(l.encode())<=240 and not re.search("[\x00-\x1f\x7f]",l) for x in d["errors"] for l in x["sample"]); assert all(1<=len(x["sample"])<=30 for x in d["errors"]); assert any("at Server.<anonymous>" in l for l in g[0]["sample"])' "$E/errors.json"
 aset err_spike=8; mark
 breq "/err/plain?n=12"; wrun
 check "28t error spike: 12 error events within 5 min fire errors once" eq "$(nev firing boom errors)" 1
@@ -777,6 +779,56 @@ check "32l the URL's secret is in no output" not grep -qs S3CR3T "$E"/bp-*.out "
 "$R" alerts > "$E/bp-alerts4.out" 2>&1
 check "32m backup-ping off: the row is gone, the URL file too" \
   sh -c "! grep -q 'backups .*ping' '$E/bp-alerts4.out' && ! $SSHX 'sudo test -e /opt/tando/alerts.d/backup-ping'"
+
+# ---- 33. deploy events (notify_deploys, opt-in): through the same notifiers and queue, never a secret ----
+srv 'sudo systemctl stop tando-watch.timer'
+aset sample_seconds=0 deploy_grace=5
+(cd "$W/hello" && "$R" env set DEPLOY_SECRET=Sup3rS3cretValue9 > /dev/null 2>&1)
+v=40
+mark
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n1.out" 2>&1); wruns 2
+# (count deploy events only: a real alert from an earlier section may still resolve in these runs)
+ndep() { since_mark | grep -o '"[a-z]* [^ "]* deploy"' | wc -l | tr -d ' '; }
+since_mark | grep -v '"[a-z]* [^ "]* deploy"' | sed 's/^/     other message: /' >&2
+check "33a notify_deploys is off by default: a deploy sends no deploy event" eq "$(ndep)" 0
+aset hello.notify_deploys=on
+mark
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n2.out" 2>&1); wruns 2
+check "33b on for one app: a successful deploy sends one message, with release, duration" \
+  eval '[ "$(nev deployok hello deploy)" = 1 ] && jdet "DEPLOYED hello: release [0-9]\{8\}-[0-9]\{6\} live (\([^,]*, \)\?[0-9.]*s)"'
+check "33c the other apps stay quiet (hog has no opt-in)" eq "$(nev deployok hog deploy)" 0
+mark
+echo $((++v)) > "$W/hello/VERSION"
+(cd "$W/hello" && "$R" env set UNHEALTHY_VERSION=$v@4100 > /dev/null 2>&1)
+(cd "$W/hello" && "$R" deploy --wait > "$E/n3.out" 2>&1); sleep 8; wruns 3
+check "33d a failed or rolled back deploy sends exactly one message (once, not as a deploy and a rollback)" \
+  eq "$(( $(nev deployfail hello deploy) + $(nev rollback hello deploy) ))" 1
+(cd "$W/hello" && "$R" env unset UNHEALTHY_VERSION > /dev/null 2>&1)
+echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n4.out" 2>&1); wruns 2
+mark
+(cd "$W/hello" && "$R" rollback > "$E/n5.out" 2>&1); sleep 8; wruns 2
+check "33e a manual rollback sends one message" eq "$(nev rollbackman hello deploy)" 1
+check "33f the messages carry no env value, in any notifier or the history" \
+  srv 'sudo sh -c "! grep -q Sup3rS3cretValue9 /root/recv.log /var/lib/tando/watch/history* 2>/dev/null"'
+mark
+get hog /sick > /dev/null; wruns 3
+check "33g deploy events do not touch the alert state: a real alert still fires once" eq "$(nev firing hog health)" 1
+get hog /well > /dev/null; wruns 3
+(cd "$W/hello" && "$R" env unset DEPLOY_SECRET > /dev/null 2>&1); aset hello.notify_deploys=
+
+# ---- 34. tando env diff: names only, the comparison on the server ----
+(cd "$W/hog" && "$R" env set SHARED_SAME=identical-v4l ONLY_HOG=hogval DIFF_ME=hog-secret-aaa > /dev/null 2>&1)
+(cd "$W/hello" && "$R" env set SHARED_SAME=identical-v4l ONLY_HELLO=helloval DIFF_ME=hello-secret-bbb > /dev/null 2>&1)
+(cd "$W/hog" && "$R" env diff --with hello --json > "$E/ed1.json" 2> "$E/ed1.err"; "$R" env diff --with hello > "$E/ed1.txt" 2>&1)
+check "34a app against app: only-left, only-right and differs, by name, with the count of the same" \
+  eval 'grep -q "\"differs\":\[\"DIFF_ME\"\]" "$E/ed1.json" && grep -q "\"only_left\":\[.*\"ONLY_HOG\"" "$E/ed1.json" && grep -q "\"only_right\":\[.*\"ONLY_HELLO\"" "$E/ed1.json" && grep -q "\"same\":[1-9]" "$E/ed1.json"'
+printf 'SHARED_SAME=identical-v4l\nDIFF_ME="local-secret-ccc"\nONLY_LOCAL=localval\n' > "$W/hog/.env.cmp"
+(cd "$W/hog" && "$R" env diff .env.cmp --json > "$E/ed2.json" 2> "$E/ed2.err"; "$R" env diff .env.cmp > "$E/ed2.txt" 2>&1)
+check "34b local file against the app: ONLY_LOCAL only-left, ONLY_HOG only-right, DIFF_ME differs, SHARED_SAME not listed" \
+  eval 'grep -q "\"differs\":\[\"DIFF_ME\"\]" "$E/ed2.json" && grep -q "\"only_left\":\[\"ONLY_LOCAL\"\]" "$E/ed2.json" && grep -q "ONLY_HOG" "$E/ed2.json" && ! grep -q "SHARED_SAME" "$E/ed2.json"'
+check "34c no value (nor a hash) in any output of either diff" \
+  eval '! grep -qE "identical-v4l|hog-secret|hello-secret|local-secret|hogval|helloval|localval|[0-9a-f]{40}" "$E"/ed1.* "$E"/ed2.*'
+(cd "$W/hog" && "$R" env unset SHARED_SAME ONLY_HOG DIFF_ME > /dev/null 2>&1); (cd "$W/hello" && "$R" env unset SHARED_SAME ONLY_HELLO DIFF_ME > /dev/null 2>&1)
 
 # ---- 29 (tandod), 27h, 27i (the dead man's check in a local time zone): test/e2e-alerts-daemon.sh ----
 srv 'sudo systemctl start tando-watch.timer'

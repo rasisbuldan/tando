@@ -269,10 +269,14 @@ const MB = 1024 * 1024;
 export function memoryTicks(maxBytes: number): number[] { return roundTicks(maxBytes, 4, maxBytes >= 2048 * MB ? 1024 * MB : MB); }
 /** CPU axis scaled to the data: at least 10 %, at most 100 %, a round number above the data */
 export function cpuMax(dataMax: number | null): number { return Math.min(100, Math.max(10, niceMax(dataMax))); }
-/** the previous verified release: the newest one that is not live and was verified */
+/** the release `tando rollback` picks without an id (cmd_rollback in the agent): walking newest first,
+ *  skip until the live one, then take the first verified one. Null when the live release is the
+ *  oldest verified one (or none is live). */
 export function rollbackTarget(releases: Release[]): string | null {
-  const t = [...releases].filter((r) => !r.current && (r.status === "verified" || r.status === "ok")).sort((a, b) => (b.deployed_at ?? 0) - (a.deployed_at ?? 0))[0];
-  return t?.id ?? null;
+  const byAge = [...releases].sort((a, b) => (b.deployed_at ?? 0) - (a.deployed_at ?? 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  const live = byAge.findIndex((r) => r.current);
+  if (live < 0) return null;
+  return byAge.slice(live + 1).find((r) => r.status === "verified" || r.status === "ok")?.id ?? null;
 }
 /** the "No restarts in 24 h" state: data present and all zero */
 export function allZero(points: ChartPoint[]): boolean { const v = points.filter((p) => p.v != null); return v.length > 0 && v.every((p) => p.v === 0); }

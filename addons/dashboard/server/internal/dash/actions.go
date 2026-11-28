@@ -488,6 +488,7 @@ func lastError(out string) string {
 func (s *Server) reattach(rec *idemRec, lockKey string) {
 	defer s.wg.Done()
 	defer s.writes.unlock(lockKey)
+	defer s.forgetWrites(rec.Host, writeApp(rec))
 	deadline := rec.Started.Add(s.cfg.WriteTimeout + time.Minute)
 	for rec.Pid > 0 && pidAlive(rec.Pid) && time.Now().Before(deadline) {
 		select {
@@ -562,6 +563,9 @@ func verdict(rec *idemRec, o *outcome, exit int, out string) (status, code, msg 
 // hello ({key, action, host, app, status, started_at}), line ({n, text}; id: n, so a
 // reconnecting EventSource's Last-Event-ID gets only what it missed), end (the record: status,
 // exit, code, message, outcome; the last event). A comment every 15 s keeps it open.
+// maxStreamLine: the longest line a progress stream holds or sends
+const maxStreamLine = 4 << 10
+
 func (s *Server) actionStream(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
 	if !keyRe.MatchString(key) {
@@ -621,11 +625,19 @@ func (s *Server) actionStream(w http.ResponseWriter, r *http.Request) {
 		part = append(part, b...)
 		for {
 			i := bytes.IndexByte(part, '\n')
-			if i < 0 {
+			if i < 0 && len(part) < maxStreamLine {
 				break
 			}
-			line := part[:i]
-			part = part[i+1:]
+			// a line over maxStreamLine (a progress bar that only writes \r) is cut at exactly that
+			// length: the cut depends on the bytes, not on how they arrived, so a reconnect's skip
+			// count still lines up, and `part` stays small
+			var line []byte
+			switch {
+			case i < 0 || i > maxStreamLine:
+				line, part = part[:maxStreamLine], part[maxStreamLine:]
+			default:
+				line, part = part[:i], part[i+1:]
+			}
 			n++
 			if n > skip {
 				put("line", n, map[string]any{"n": n, "text": cleanLine(line)})

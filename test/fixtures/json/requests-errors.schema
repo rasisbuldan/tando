@@ -1,0 +1,10 @@
+:object
+app:string
+errors:array
+errors[].method:string
+errors[].ms:null-or-number
+errors[].path:string
+errors[].status:number
+errors[].t:number
+host:string
+window_s:number
