@@ -68,6 +68,7 @@ alerts|alerts --json
 health|health --json
 errors|errors shop --json
 requests|requests -a shop --json
+requests-errors|requests errors -a shop --json
 host-status|host status web-1 --json'
 while IFS='|' read -r v args; do
   # web-2 is down (connection refused); a schema has one shape per array, so ls-all-down is the
@@ -201,6 +202,16 @@ check "E3 errors --json: a series per group, one point per hour of the window, i
   q "$T/er.json" "len(d['errors'][0]['series']) in (24, 25) and sum(p['count'] for p in d['errors'][0]['series']) == 3 and sum(p['count'] for p in d['errors'][1]['series']) == 1 and all(b['t'] - a['t'] == 3600 for a, b in zip(d['errors'][0]['series'], d['errors'][0]['series'][1:]))"
 check "E4 requests --json: a series point per bucket (requests, 5xx), the class totals" \
   q "$T/out/requests.json" 'len(d["series"]) == 15 and sum(p["c5xx"] for p in d["series"]) == 5 and d["series"][1]["t"] - d["series"][0]["t"] == 60 and d["status_classes"]["4xx"] == 10'
+check "E3b errors --json: sample per group, 30 lines at most of 240 bytes, tab and quotes escaped, blank kept" \
+  q "$T/er.json" "len(d['errors'][0]['sample']) == 30 and d['errors'][0]['sample'][0] == 'TypeError: x is null' and d['errors'][0]['sample'][1] == '    at handler (/app/server.js:12:5) \"quoted\" \\\\ back' and d['errors'][0]['sample'][2] == '' and d['errors'][0]['sample'][3] == 'x' * 240 and d['errors'][1]['sample'] == ['ERROR {db} timeout after 100 ms']"
+: > "$T/log"; tando requests errors -a shop --json --since 1h -n 2 > "$T/re.json" 2> /dev/null
+check "E4b requests errors --json: window, at most -n rows, fields only (no client, no size)" \
+  eval 'grep -q "req-errors shop 3600 2" "$T/log" && q "$T/re.json" "d[\"window_s\"] == 3600 and len(d[\"errors\"]) == 2 and set(d[\"errors\"][0]) == {\"t\", \"status\", \"ms\", \"method\", \"path\"} and d[\"errors\"][0][\"status\"] == 502 and d[\"errors\"][1][\"path\"] == chr(47) + \"cart\" + chr(34) + \"x\"" && ! grep -q 198.51 "$T/re.json"'
+tando requests errors -a shop --json > "$T/re2.json" 2> /dev/null
+check "E4c requests errors --json: all rows by default, -n 100 is honoured" \
+  eval 'q "$T/re2.json" "len(d[\"errors\"]) == 3 and d[\"errors\"][2][\"path\"] == \"/a b\" and d[\"window_s\"] == 900" && { : > "$T/log"; tando requests errors -a shop --json -n 100 > /dev/null 2>&1; grep -q "req-errors shop 900 100" "$T/log"; }'
+check "E4d requests errors: -n 0 and -n 201 are refused" \
+  eval '! tando requests errors -a shop --json -n 0 > /dev/null 2>&1 && ! tando requests errors -a shop --json -n 201 > /dev/null 2>&1'
 check "E5 alerts --json: the recent history, newest first" \
   q "$T/out/alerts.json" '[h["event"] for h in d["history"]] == ["fire", "resolve", "fire"]'
 check "E6 health --json: 24 hourly probe points per app" q "$T/out/health.json" 'len(d["apps"][0]["series"]) == 24 and d["apps"][0]["series"][2]["avg_ms"] is None'

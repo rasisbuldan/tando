@@ -609,13 +609,14 @@ Example: `tando health shop`
 The app's error lines and stack traces (Node, Python, Go) grouped by type and first app frame: count,
 last and first seen (GMT), the release it appeared in, one sample each (docs/MONITORING.md).
 `--json` has per group `series`: its errors in each hour of the window (`t` the hour's start,
-`count`), oldest first; null from a server older than this client.
+`count`), oldest first; null from a server older than this client. `sample`: the group's sample lines (at most 30 of 240 bytes, control bytes gone; `[]` from an older server).
 Example: `tando errors shop --since 6h`
 
 ### requests
 `tando requests [summary [app]] [--since 15m|1h|24h] [--json]` · `tando requests tail [app] [-n N] [-f]` ·
-`tando requests errors [app] [--since W] [--4xx]` (the app after the subcommand). Flags: `-a -H --last --since -n -f --4xx`.
+`tando requests errors [app] [--since W] [--4xx] [-n N] [--json]` (the app after the subcommand). Flags: `-a -H --last --since -n -f --4xx`.
 Subcommands: summary (default), tail, errors.
+`errors --json`: `{host, app, window_s, errors: [{t, status, ms, method, path}]}`, oldest first, `-n` 1 to 200 (default 20); no client address, no size.
 The app's Caddy request log: counts, status codes, latency percentiles of the real requests in
 the window (`real requests, 1h`), slowest paths. `--last` =
 `--since`. `--json` (summary): `window_s`, `from`, `to`, `bucket_s` (60 up to a window of an hour,

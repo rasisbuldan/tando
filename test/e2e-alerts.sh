@@ -507,6 +507,8 @@ check "28r tando errors: TIME (GMT) columns, the release, a sample with its stac
 "$R" errors -a boom --json > "$E/errors.json" 2>&1
 check "28s tando errors --json is valid JSON with the groups" \
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["errors"]) >= 4' "$E/errors.json"
+check "28s2 tando errors --json: a real error has a sample (at most 30 strings of 240 bytes, the stack in it, no control bytes)" \
+  python3 -c 'import json,sys,re; d=json.load(open(sys.argv[1])); g=[x for x in d["errors"] if x["kind"]=="node"]; assert g and all(isinstance(l,str) and len(l.encode())<=240 and not re.search("[\x00-\x1f\x7f]",l) for x in d["errors"] for l in x["sample"]); assert all(1<=len(x["sample"])<=30 for x in d["errors"]); assert any("at Server.<anonymous>" in l for l in g[0]["sample"])' "$E/errors.json"
 aset err_spike=8; mark
 breq "/err/plain?n=12"; wrun
 check "28t error spike: 12 error events within 5 min fire errors once" eq "$(nev firing boom errors)" 1

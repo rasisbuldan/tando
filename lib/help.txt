@@ -547,7 +547,7 @@ flags: -a= -H= --last= --since= -n= -f --4xx --json
 subs: summary=0-1 tail=0-1 errors=0-1 default=summary
 usage: tando requests [summary [app]] [--since 15m|1h|24h] [--json]
 usage: tando requests tail [app] [-n N] [-f]
-usage: tando requests errors [app] [--since W] [--4xx]
+usage: tando requests errors [app] [--since W] [--4xx] [-n N] [--json]
 The app's request log as Caddy wrote it: counts, status codes, latency
 percentiles and the slowest paths; tail shows the last requests; errors the
 failing ones. (--last is the same as --since.)
