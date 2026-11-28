@@ -677,6 +677,8 @@ check "UCI1a the socket of a deploy key ends in -k<16 hex of the key and host ke
 check "UCI1b the same key and host keys: the same socket (one job keeps its connection)" eq "$(cip "$k1" "$hk1")" "$c11"
 check "UCI1c another key: another socket" test -n "$c21" -a "$c21" != "$c11"
 check "UCI1d other host keys: another socket" test -n "$c12" -a "$c12" != "$c11"
+# shellcheck disable=SC2016
+check "UCI1e socket paths are measured in bytes (a home with é in it)" eq "$(LC_ALL=en_US.UTF-8 "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; byte_len "/hé/x"' _ "$ROOT")" 6
 d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && [ -n "$d" ] && rm -rf "$d"   # (ctl_dir's private socket directory)
 
 # ---- UCI2 deploy_notice (tando-agent): the alert names branch@commit; a deploy key's provenance

@@ -312,6 +312,10 @@ ctl_dir() {
   CTL_DIR=$d
 }
 
+# byte_len text: its length in bytes (${#x} counts characters in a UTF-8 locale; a socket path's
+# limit is in bytes)
+byte_len() { printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '; }
+
 # host_alias name: the new name of a renamed host ($CFG/renamed/<old> holds alias=<new>, written by
 # tando host rename), when that host still exists; fails otherwise
 host_alias() {
@@ -354,7 +358,7 @@ host_use() {
   cp="$CFG/cm/%C-$tag"
   mkdir -p "$CFG/cm" && chmod 700 "$CFG/cm"
   # unix socket paths are limited to 104 bytes: %C is 40 characters, ssh adds 17 while creating it
-  if [ $((${#CFG} + 4 + 40 + ${#tag} + 1 + 17)) -gt 103 ]; then
+  if [ $(($(byte_len "$CFG") + 4 + 40 + ${#tag} + 1 + 17)) -gt 103 ]; then
     ctl_dir
     cp="$CTL_DIR/%C-$tag"
   fi

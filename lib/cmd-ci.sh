@@ -80,7 +80,7 @@ ci_key_resolve() {
   cp="$CFG/cm/%C-k$tag"
   mkdir -p "$CFG/cm" && chmod 700 "$CFG/cm"
   # (unix socket paths: 104 bytes at most; %C is 40 characters, ssh adds 17 while creating it)
-  if [ $((${#CFG} + 4 + 40 + 18 + 17)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
+  if [ $(($(byte_len "$CFG") + 4 + 40 + 18 + 17)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
     ctl_dir
     cp="$CTL_DIR/%C-k$tag"
   fi
