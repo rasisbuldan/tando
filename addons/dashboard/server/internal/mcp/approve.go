@@ -203,11 +203,7 @@ func (s *Server) decide(q sockReq, peer string) sockResp {
 	}
 	if q.Op == "deny" {
 		s.audit.Write(Rec{Event: "denied", Host: o.host, App: o.app, Note: "operation " + o.id + " by " + peer})
-		select {
-		case <-o.stop:
-		default:
-			close(o.stop)
-		}
+		o.stopOnce()
 		return sockResp{OK: true}
 	}
 	if q.App != o.app {

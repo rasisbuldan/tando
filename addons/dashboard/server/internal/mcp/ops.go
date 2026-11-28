@@ -49,6 +49,15 @@ type stream struct {
 	dropped     int
 }
 
+func indexOf(l []string, x string) int {
+	for i, y := range l {
+		if y == x {
+			return i
+		}
+	}
+	return -1
+}
+
 func isPrintable(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7e {
@@ -75,8 +84,8 @@ func (st *stream) apply(line, action string) bool {
 	}
 	switch k {
 	case "phase":
-		if !contains(phases, v) {
-			st.dropped++
+		if !contains(phases, v) || st.phase != "" && indexOf(phases, v) <= indexOf(phases, st.phase) {
+			st.dropped++ // (an unknown phase, or one that would go back: review S2)
 			return false
 		}
 		st.phase = v
@@ -146,6 +155,10 @@ type op struct {
 	polled    string // the phase at the caller's last poll
 	histTop   int64  // the newest history row before the child started
 	killed    bool
+	approved  bool      // a person approved it (the cancel window closes only when its child runs)
+	cancelReq bool      // cancelled after approval, before its child started
+	stopO     sync.Once // o.stop is closed once
+	ev        *evidence // what the server said when it ended
 }
 
 func (o *op) setPhase(p string, now time.Time) {
@@ -177,7 +190,9 @@ func (s *Server) holder(host, app string) *op {
 	defer s.opt.mu.Unlock()
 	for _, o := range s.opt.ops {
 		o.mu.Lock()
-		held := o.host == host && o.app == app && !o.done && o.phase != "soak"
+		// held until its child ended (review S2: the stream's phase=soak is advisory and could
+		// be forged by a build script)
+		held := o.host == host && o.app == app && !o.done
 		o.mu.Unlock()
 		if held {
 			return o
@@ -495,6 +510,9 @@ func (s *Server) awaitApproval(o *op) {
 	defer t.Stop()
 	select {
 	case peer := <-o.approve:
+		o.mu.Lock()
+		o.approved = true
+		o.mu.Unlock()
 		s.audit.Write(Rec{Event: "approved", Host: o.host, App: o.app, Note: "operation " + o.id + " by " + peer})
 		if e := s.precheck(o); e != nil {
 			s.finishOp(o, "", e)
@@ -510,6 +528,13 @@ func (s *Server) awaitApproval(o *op) {
 
 // startOp: the child, in its own process group, its output to the operation's log, fd 3 the stream
 func (s *Server) startOp(o *op) {
+	o.mu.Lock()
+	stop := o.cancelReq
+	o.mu.Unlock()
+	if stop {
+		s.finishOp(o, "cancelled", nil)
+		return
+	}
 	// fd 3 is one end of a socket pair, not a pipe: a pipe could be opened again by another
 	// process of this user through /proc/<pid>/fd (N6 review)
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
@@ -707,6 +732,10 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 		res, msg, next, detail = s.judge(o, st, exit, ev)
 	}
 	o.mu.Lock()
+	o.ev = ev
+	if forced == "cancelled" {
+		o.cancelled = true // (it never started)
+	}
 	o.liveRel = ev.live
 	o.done, o.result, o.resultMsg, o.next, o.detail, o.err = true, res, msg, next, detail, e
 	o.setPhase("done", s.o.Now())
@@ -716,12 +745,12 @@ func (s *Server) finishOp(o *op, forced string, e *ErrBody) {
 
 // evidence: what the server says after the child ended
 type evidence struct {
-	foreign bool // a row of the named release whose commit is not the plan's
-	other   bool // another operation's row is newer than this child's start
-	read  bool   // the snapshot answered
-	row   *J     // the new history row (deploy or rollback) of this operation
-	live  string // the release live now
-	state string // the app's state_reason now
+	foreign bool   // a row of the named release whose commit is not the plan's
+	other   bool   // another operation's row is newer than this child's start
+	read    bool   // the snapshot answered
+	row     *J     // the new history row (deploy or rollback) of this operation
+	live    string // the release live now
+	state   string // the app's state_reason now
 }
 
 func currentRelease(snap J, app string) string {
@@ -1023,18 +1052,23 @@ func runOpCancel(c *Call) *Out {
 	}
 	c.host, c.app = o.host, o.app
 	o.mu.Lock()
-	ph, done, pg := o.phase, o.done, o.pgid
+	ph, done, pg, approved := o.phase, o.done, o.pgid, o.approved
+	if !done && approved && pg == 0 {
+		o.cancelReq = true // approved, its child not started yet: it will not start (review S3)
+	}
 	o.mu.Unlock()
 	if done {
 		return &Out{Data: c.s.opStatus(o, 0), Summary: Const(opSummary(o))}
 	}
-	if !cancellable[ph] {
-		e := newErr("too_late_to_cancel", Const("the activation already runs on the server (phase "+ph+")"), "let it finish; then rollback if needed", false)
+	switch {
+	case ph == "awaiting_approval" && !approved:
+		o.stopOnce()
+	case pg == 0:
+		// approved and about to start: cancelReq stops it
+	case c.s.begunOnServer(o):
+		e := newErr("too_late_to_cancel", "the server shows the activation began", "let it finish; then rollback if needed", false)
 		return fail(e)
-	}
-	if ph == "awaiting_approval" {
-		close(o.stop)
-	} else {
+	default:
 		c.s.terminate(o, pg)
 	}
 	t := time.NewTimer(termGrace + 10*time.Second)
@@ -1050,12 +1084,13 @@ func runOpCancel(c *Call) *Out {
 		}
 	}
 	o.mu.Lock()
-	if o.st.release == "" && !o.st.alreadyLive {
+	// what the server says, not the stream (review S3): nothing new there, the same live release
+	if o.cancelled || o.ev != nil && o.ev.read && o.ev.row == nil && !o.ev.other && !o.ev.foreign && (o.plan == nil || o.ev.live == o.plan.liveRel) {
 		o.cancelled = true
-		if o.killed && o.st.phase == "upload" {
-			o.leaseLeft = true
-			o.next = "a person runs `tando unlock " + o.app + " -H " + o.host + "`"
-		}
+	}
+	if o.killed { // it needed SIGKILL: an upload lease may be left
+		o.leaseLeft = true
+		o.next = "a person runs `tando unlock " + o.app + " -H " + o.host + "`"
 	}
 	o.mu.Unlock()
 	d := c.s.opStatus(o, 10)
@@ -1064,6 +1099,36 @@ func runOpCancel(c *Call) *Out {
 		sum = opSummary(o)
 	}
 	return &Out{Data: d, Summary: Const(sum)}
+}
+
+// begunOnServer: the server shows this operation's activation, or any change since the child
+// started (a row, another live release, the app deploying): from then on it is too late to cancel
+// (review S2: decided from the server, never from the stream's phases)
+func (s *Server) begunOnServer(o *op) bool {
+	c := s.opCall(o)
+	snap, e := c.snapshot(o.host, o.app, "")
+	if e != nil {
+		return true // (unknown: do not claim it can be stopped cleanly)
+	}
+	if o.plan != nil && currentRelease(snap, o.app) != o.plan.liveRel {
+		return true
+	}
+	if row, ok := appRow(snap, o.app); ok {
+		switch row.Get("state_reason").Str() {
+		case "deploying", "activating":
+			return true
+		}
+	}
+	for _, h := range snap.Get("app").Get("history").Arr() {
+		if h.Get("at").I64() > o.histTop {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *op) stopOnce() {
+	o.stopO.Do(func() { close(o.stop) })
 }
 
 // terminate: SIGTERM to the group, SIGKILL after 15 s
@@ -1104,13 +1169,19 @@ func (s *Server) shutdownOps() {
 	var wg sync.WaitGroup
 	for _, o := range all {
 		o.mu.Lock()
-		ph, done, pg := o.phase, o.done, o.pgid
+		done, pg := o.done, o.pgid
+		if pg == 0 {
+			o.cancelReq = true
+		}
 		o.mu.Unlock()
-		if done || !cancellable[ph] {
+		if done {
 			continue
 		}
-		if ph == "awaiting_approval" {
-			close(o.stop)
+		if pg == 0 {
+			o.stopOnce()
+			continue
+		}
+		if s.begunOnServer(o) { // later phases finish on the server (D12)
 			continue
 		}
 		s.terminate(o, pg)

@@ -559,6 +559,14 @@ func TestOpCancel(t *testing.T) {
 	e2 := newWEnv(t, "client", "")
 	commitFile(t, e2.repo, "a.txt", "1", "one")
 	e2.script("echo phase=upload >&3; echo release=20261124-040000 >&3; echo phase=queued >&3; sleep 5")
+	prev := e2.f.dyn
+	e2.f.dyn = func(argv []string) ([]byte, bool) { // the server shows the activation once the child ran
+		b, ok := prev(argv)
+		if _, err := os.Stat(e2.stub + ".argv"); ok && err == nil {
+			b = bytes.Replace(b, []byte(`"state_reason":"running"`), []byte(`"state_reason":"deploying"`), -1)
+		}
+		return b, ok
+	}
 	id = e2.deployOnce()
 	for i := 0; i < 50; i++ {
 		env, _, _ := e2.call("operation_status", map[string]any{"operation_id": id, "wait_s": 1})
@@ -783,5 +791,71 @@ func TestReviewP3B4Foreign(t *testing.T) {
 				t.Fatalf("another deploy's row was taken: %v", d)
 			}
 		})
+	}
+}
+
+// review S2: a build script's forged phase=soak and phase=queued neither free the app nor stop a
+// cancel
+func TestReviewP3S2Forged(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	e.script("echo phase=prepare >&3; echo phase=build >&3; echo phase=soak >&3; echo phase=queued >&3; " +
+		"trap 'exit 1' TERM; sleep 30 & wait")
+	id := e.deployOnce()
+	for i := 0; i < 40; i++ {
+		env, _, _ := e.call("operation_status", map[string]any{"operation_id": id, "wait_s": 1})
+		if env["data"].(map[string]any)["phase"] == "soak" {
+			break
+		}
+	}
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	if env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d["confirm_token"]}); errCode(env) != ecBusy {
+		t.Fatalf("a forged phase=soak freed the app: %v", env)
+	}
+	env, raw, _ := e.call("operation_cancel", map[string]any{"operation_id": id})
+	if env["data"] == nil || env["data"].(map[string]any)["cancelled"] != true {
+		t.Fatalf("a forged phase=queued stopped the cancel: %s", raw)
+	}
+}
+
+// review S3: a cancel right after approval stops the write before its child starts; concurrent
+// cancels and a deny do not panic
+func TestP3S3(t *testing.T) {
+	e := newWEnv(t, "approve", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	closeSock, err := e.s.listenApproval()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSock()
+	slow := make(chan struct{})
+	prev := e.f.dyn
+	n := 0
+	e.f.dyn = func(argv []string) ([]byte, bool) { // the precheck's snapshot is slow
+		n++
+		if n > 3 {
+			<-slow
+		}
+		return prev(argv)
+	}
+	id := e.deployOnce()
+	sock := filepath.Join(e.dir, "run", fmt.Sprintf("mcp-%d.sock", os.Getpid()))
+	if r, err := sockCall(sock, sockReq{Op: "approve", ID: id, App: "shop"}); err != nil || !r.OK {
+		t.Fatalf("%v %v", r, err)
+	}
+	done := make(chan map[string]any, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			env, _, _ := e.call("operation_cancel", map[string]any{"operation_id": id})
+			done <- env
+		}()
+	}
+	time.Sleep(200 * time.Millisecond)
+	_, _ = sockCall(sock, sockReq{Op: "deny", ID: id})
+	close(slow)
+	<-done
+	<-done
+	if _, err := os.Stat(e.stub + ".argv"); err == nil {
+		t.Fatal("the cancelled write's child ran")
 	}
 }
