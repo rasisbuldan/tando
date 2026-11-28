@@ -675,9 +675,9 @@ hk1="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOne" hk2="ssh-ed25519 AAAAC3NzaC1lZDI1
 c11=$(cip "$k1" "$hk1") c21=$(cip "$k2" "$hk1") c12=$(cip "$k1" "$hk2")
 check "UCI1a the socket of a deploy key ends in -k<16 hex of the key and host keys>" eval 'case $c11 in */%C-k[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) true;; *) false;; esac'
 check "UCI1b the same key and host keys: the same socket (one job keeps its connection)" eq "$(cip "$k1" "$hk1")" "$c11"
-check "UCI1c another key: another socket" eval '[ -n "$c21" ] && [ "$c21" != "$c11" ]'
-check "UCI1d other host keys: another socket" eval '[ -n "$c12" ] && [ "$c12" != "$c11" ]'
-d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && case $d in /tmp/tando.*) rm -rf "$d";; esac
+check "UCI1c another key: another socket" test -n "$c21" -a "$c21" != "$c11"
+check "UCI1d other host keys: another socket" test -n "$c12" -a "$c12" != "$c11"
+d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && [ -n "$d" ] && rm -rf "$d"   # (ctl_dir's private socket directory)
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
