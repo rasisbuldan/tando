@@ -53,6 +53,7 @@ printf 'app = pgdemo\nhost = test\nrecipe = static\nout = dist\nbuild = sh forge
 printf '.tando/\ndist/\nfail.flag\n' > "$A/.gitignore"
 g init -q -b main && g add -A && g commit -q -m c1
 (cd "$A" && "$R" up) > "$E/up.out" 2>&1 || { cat "$E/up.out" >&2; exit 1; }
+# shellcheck disable=SC2034  # (read in the checks' eval)
 R1=$(newest)
 
 # ---- G1 a good deploy
