@@ -256,6 +256,14 @@ refused_by "2m5 the gate refuses force=1 on activate's stdin" "tando-gate: not a
 refused_by "2m6 ... and a prov= line carrying anything else" "tando-gate: bad request" \
   sh -c "printf '%s\n\nprov=%s:0:main;id\n' '$TOKP' '$PSHA' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
 end_a "$TOKP"
+# a later job on the same runner (same config directory, within ControlPersist) with another key
+# never rides the earlier job's master: the socket is named after the key, so sshd checks it
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1
+CI=true TANDO_KEYFILE=$KB as_key "$E/setup.alpha" "$R" status > "$E/wrongkey.out" 2>&1; rc=$?
+check "2m7 a wrong key right after a good one is refused by sshd, not let through the shared connection (rc=$rc)" \
+  sh -c "test $rc != 0 && grep -q 'refused the deploy key' '$E/wrongkey.out'"
+check "2m8 ... and the good key's own connection is there, named after its key" \
+  sh -c "ls '$E/cfg-ci/cm/' \$(cat '$E/cfg-ci/ctl-dir' 2> /dev/null) 2> /dev/null | grep -Eq -- '-k[0-9a-f]{16}\$'"
 
 # a failing release: the CI output names the phase, the reason and the HTTP status, and holds
 # no application log line (the app prints CUSTOMER-DATA-LINE at start)

@@ -660,5 +660,24 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
+# ---- UCI1 a deploy key's shared ssh connection (lib/cmd-ci.sh): its control socket is named after
+# the key and the host keys, so a later job with another key (same runner, same HOME, within
+# ControlPersist) never rides an earlier job's authenticated master. ci_key_ui: a stub.
+cip() { # key-file known-hosts -> the ControlPath ci_key_resolve chose
+  # shellcheck disable=SC2016
+  TMPD=$T/cip TANDO_CONFIG_DIR=$T/cipcfg TANDO_DEPLOY_KEY=$1 TANDO_KNOWN_HOSTS=$2 TANDO_HOST=ci.example.com TANDO_APP=alpha \
+    "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; . "$1/lib/cmd-ci.sh"; ci_key_ui() { :; }; APP=""
+      mkdir -p "$TMPD"; ci_key_resolve; for o in "${SSHO[@]}"; do case $o in ControlPath=*) echo "${o#ControlPath=}";; esac; done' _ "$ROOT"
+}
+k1=$T/cip-key1 k2=$T/cip-key2   # (key files: TANDO_DEPLOY_KEY may name one; their text is all that counts here)
+printf 'one\n' > "$k1"; printf 'two\n' > "$k2"
+hk1="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOne" hk2="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITwo"
+c11=$(cip "$k1" "$hk1") c21=$(cip "$k2" "$hk1") c12=$(cip "$k1" "$hk2")
+check "UCI1a the socket of a deploy key ends in -k<16 hex of the key and host keys>" eval 'case $c11 in */%C-k[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) true;; *) false;; esac'
+check "UCI1b the same key and host keys: the same socket (one job keeps its connection)" eq "$(cip "$k1" "$hk1")" "$c11"
+check "UCI1c another key: another socket" eval '[ -n "$c21" ] && [ "$c21" != "$c11" ]'
+check "UCI1d other host keys: another socket" eval '[ -n "$c12" ] && [ "$c12" != "$c11" ]'
+d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && case $d in /tmp/tando.*) rm -rf "$d";; esac
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
