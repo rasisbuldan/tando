@@ -1003,6 +1003,155 @@ KA2=$E/key.alpha2; secret "$E/setup.alpha2" TANDO_DEPLOY_KEY > "$KA2"; chmod 600
 check "11y ... the new key does" eval 'test "$(kssh "$KA2" tando-d-alpha-pr-8 "$AG info" | grep -c arch)" = 1'
 "$R" preview rm --branch pr-8 > /dev/null 2>&1
 
+# ---- 11b. generated pull-request preview workflow ---------------------------------------------
+log "11b. tando ci github --previews"
+cd "$AR/alpha" || exit 1
+PWF=$AR/.github/workflows/preview.yml
+"$R" ci github --previews --repo file:///e/tando.git --ref "$RSHA" > "$E/ghp.out" 2>&1
+check "11b1 ci github --previews writes .github/workflows/preview.yml (environment tando-preview)" \
+  eval 'test -f "$PWF" && grep -q "environment: tando-preview" "$PWF"'
+refused_by "11b2 ... and does not replace it without --force" "exists" "$R" ci github --previews --repo file:///e/tando.git --ref "$RSHA"
+ruby -ryaml -e '
+  w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; j = w["jobs"]["preview"]; s = j["steps"]; txt = File.readlines(ARGV[0]).reject { |l| l =~ /^\s*#/ }.join
+  ok = {}
+  ok["triggers: pull_request only (never pull_request_target)"] = on.keys == ["pull_request"] && !txt.include?("pull_request_target")
+  ok["types opened, synchronize, closed"] = (%w[opened synchronize closed] - on["pull_request"]["types"]).empty?
+  ok["token: contents read at the top, pull-requests write on the job only"] = w["permissions"] == {"contents" => "read"} && j["permissions"] == {"contents" => "read", "pull-requests" => "write"}
+  ok["concurrency per pull request, newer push cancels"] = w["concurrency"]["group"] =~ /alpha-\$\{\{ github.event.pull_request.number \}\}/ && w["concurrency"]["cancel-in-progress"] == true
+  g = s.find { |x| x["id"] == "gate" }
+  ok["fork guard compares the head repository with this one"] = g && g["env"]["HEAD_REPO"].include?("head.repo.full_name") && g["run"].include?("fork") && g["run"].include?("TANDO_DEPLOY_KEY")
+  ok["secrets reach only the deploy and remove steps (and the key presence is a yes/no)"] =
+    s.select { |x| x.to_s.include?("secrets.") }.map { |x| x["name"] }.sort == ["Check access", "Deploy the preview", "Remove the preview"] &&
+    !g["env"].values.any? { |v| v.to_s =~ /secrets\.TANDO_(HOST|PORT|KNOWN)/ } && g["env"]["HAS_KEY"].include?("!=")
+  ok["every step after the gate waits for it"] = s.reject { |x| x["id"] == "gate" }.all? { |x| x["if"].to_s.include?("steps.gate.outputs.go == ") }
+  ok["pull request head checked out, no persisted credentials"] = s.any? { |x| x["uses"].to_s =~ /^actions\/checkout@v\d/ && x["with"]["persist-credentials"] == false && x["with"]["ref"].include?("head.sha") }
+  ok["every action pinned to an exact version"] = s.select { |x| x["uses"] }.all? { |x| x["uses"] =~ /@v?\d+\.\d+\.\d+$/ }
+  d = s.find { |x| x["id"] == "deploy" }
+  ok["deploy: tando preview up --ref <head sha>, provenance through --ref"] = d && d["run"].include?("tando preview up --ref \"$PR_SHA\"") && d["env"]["PR_SHA"].include?("head.sha")
+  r = s.find { |x| x["id"] == "destroy" }
+  ok["close: tando preview rm"] = r && r["if"].include?("== '"'"'closed'"'"'") && r["run"].include?("tando preview rm")
+  c = s.last
+  ok["comment: hidden marker, finds its own, edits in place"] = c["run"].include?("marker='"'"'<!-- tando-preview:alpha -->'"'"'") && c["run"].include?("-X PATCH") && c["run"].include?("github-actions[bot]")
+  ok["comment: not on cancelled runs, runs after a failure"] = c["if"].include?("!cancelled()")
+  ok["comment: credentials hint is generic"] = c["run"].include?("tando preview password")
+  ok["no pull request text interpolated into a script (only through env)"] = s.none? { |x| x["run"].to_s.include?("${{") }
+  ok.each { |k, v| puts "#{v ? "PASS" : "FAIL"} 11b3 preview workflow: #{k}" }
+' "$PWF" > "$E/yaml.pv.out" 2>&1 || echo "FAIL 11b3 preview workflow YAML does not parse: $(tail -1 "$E/yaml.pv.out")" >> "$E/yaml.pv.out"
+while IFS= read -r l; do case $l in PASS*) pass "${l#PASS }";; *) fail "${l#FAIL }";; esac; done < "$E/yaml.pv.out"
+if docker image inspect rhysd/actionlint:1.7.7 > /dev/null 2>&1; then
+  docker run --rm -v "$AR:/repo" -w /repo rhysd/actionlint:1.7.7 > "$E/actionlint.pv.out" 2>&1; alrc=$?
+  check "11b4 actionlint 1.7.7 finds no problem in either workflow (rc $alrc) $(head -c 300 "$E/actionlint.pv.out" | tr '\n' ' ')" test "$alrc" = 0
+else
+  fail "11b4 actionlint: rhysd/actionlint:1.7.7 is not available (not validated)"
+fi
+# run it: pull request events against the test server, with a fake gh that keeps the comments
+git -C "$AR" config user.name t; git -C "$AR" config user.email t@t
+PRN=21
+prsha() { git -C "$AR" rev-parse HEAD; }
+git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main 2> /dev/null || git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+mkdir -p "$E/pr/bin" "$E/sim" "$E/secrets-bad"; chmod 700 "$E/secrets-bad"
+cat > "$E/pr/bin/gh" <<'FAKEGH'
+#!/bin/bash
+# fake gh: only "gh api" on the issue comments of one pull request; keeps them under /e/pr/comments
+echo "gh $*" >> /e/pr/gh.log
+[ -n "${GH_TOKEN:-}" ] || { echo "gh: no token" >&2; exit 4; }
+[ "${1:-}" = api ] || exit 2
+shift; method=GET path="" jq="" body=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --paginate) shift;;
+    -X) method=$2; shift 2;;
+    --jq) jq=$2; shift 2;;
+    -F) body=${2#body=@}; shift 2;;
+    *) path=$1; shift;;
+  esac
+done
+d=/e/pr/comments; mkdir -p $d
+case "$method $path" in
+  "GET repos/"*/issues/*/comments)
+    case $jq in *'github-actions[bot]'*) ;; *) echo "gh: the filter must only match the bot's own comments" >&2; exit 3;; esac
+    m=$(printf '%s' "$jq" | grep -o '<!-- tando-preview:[a-z0-9-]* -->')
+    for c in "$d"/*/; do
+      [ -f "$c/body" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] && grep -qF "$m" "$c/body" && basename "$c"
+    done; true;;
+  "PATCH repos/"*/issues/comments/*)
+    c=$d/${path##*/}
+    [ -d "$c" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] || { echo "gh: HTTP 403" >&2; exit 1; }
+    cp "$body" "$c/body";;
+  "POST repos/"*/issues/*/comments)
+    n=$(( $(ls "$d" | sort -n | tail -n 1) + 1 )); mkdir -p "$d/$n"; cp "$body" "$d/$n/body"; echo "github-actions[bot]" > "$d/$n/user";;
+  *) echo "gh: unsupported $method $path" >&2; exit 2;;
+esac
+FAKEGH
+chmod 755 "$E/pr/bin/gh"
+# a user's own comment that carries the marker (must never be touched), planted as comment 1
+mkdir -p "$E/pr/comments/1"; printf 'hello\n<!-- tando-preview:alpha -->\n' > "$E/pr/comments/1/body"; echo someone > "$E/pr/comments/1/user"
+# the secrets as GitHub holds them (good key) and a key the server does not know (a failing deploy)
+"$R" ci setup --previews > "$E/setup.pw" 2> /dev/null
+for n in TANDO_DEPLOY_KEY TANDO_KNOWN_HOSTS; do secret "$E/setup.pw" $n > "$E/secrets/$n"; done
+SIMC=$TN-prsim
+docker rm -f "$SIMC" > /dev/null 2>&1
+docker run -d --name "$SIMC" ${TANDO_TEST_RUN:+--label "tando.run=$TANDO_TEST_RUN"} --network "container:$TN" -v "$E:/e" -e HOME=/tmp/h \
+  tando-ci-runner:test sleep 3600 > /dev/null 2>&1
+# scenario <name> <action> <head repo> <secrets: yes|no> -> $E/sim/<name>.json, run it, output in $E/sim/<name>.out
+pr_run() {
+  local n=$1 act=$2 hr=$3 sec=$4 list='[]'
+  [ "$sec" = yes ] && list='["TANDO_DEPLOY_KEY","TANDO_HOST","TANDO_PORT","TANDO_KNOWN_HOSTS"]'
+  printf '{"action":"%s","number":%s,"sha":"%s","ref":"pr-%s","head_repo":"%s","repo":"owner/demo","secrets":%s}\n' \
+    "$act" "$PRN" "$(prsha)" "$PRN" "$hr" "$list" > "$E/sim/$n.json"
+  ruby "$ROOT/test/ci-job-sim.rb" "$PWF" preview "$E/sim/$n.json" "$SIMC" > "$E/sim/$n.out" 2>&1
+}
+printf '127.0.0.1\n' > "$E/secrets/TANDO_HOST"; printf '22\n' > "$E/secrets/TANDO_PORT"
+ncom() { ls "$E/pr/comments" | wc -l | tr -d ' '; }
+PVN=alpha-pr-$PRN
+# fork pull request: no secret, no key read, no comment, a clear message
+: > "$E/pr/gh.log"
+pr_run fork opened someone-else/demo no
+check "11b5 a pull request from a fork is skipped with a message: no tando, no gh, the key never read" \
+  eval 'grep -q "comes from a fork" "$E/sim/fork.out" && grep -q "^JOB success" "$E/sim/fork.out" && ! grep -q "step Deploy the preview: ran" "$E/sim/fork.out" &&
+        ! test -s "$E/pr/gh.log" && ! grep -q "/e/secrets" "$E"/sim/step-*.sh && test "$(ncom)" = 1'
+rm -f "$E"/sim/step-*.sh
+pr_run nosecret opened owner/demo no
+check "11b6 same repository but no TANDO_DEPLOY_KEY: skipped with a message saying which secret" \
+  eval 'grep -q "secret TANDO_DEPLOY_KEY is not available" "$E/sim/nosecret.out" && ! test -s "$E/pr/gh.log" && grep -q "^JOB success" "$E/sim/nosecret.out"'
+# opened: deploys the head, creates the comment
+echo 21 > "$AR/alpha/VERSION"; git -C "$AR" commit -qam "pr head 1"; git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+C1=$(prsha); export C1
+pr_run opened opened owner/demo yes
+check "11b7 opened: the job succeeds and deploys the head commit as $PVN (v21)" \
+  eval 'grep -q "^JOB success" "$E/sim/opened.out" && test "$(ver "$PVN")" = 21'
+check "11b8 ... one comment of its own (besides the user's), with link, commit, branch, status, credentials hint" \
+  eval 'test "$(ncom)" = 2 && c=$E/pr/comments/2/body && grep -q "<!-- tando-preview:alpha -->" "$c" && grep -q "Preview ready" "$c" && grep -q "http.*$PVN" "$c" &&
+        grep -q "${C1:0:7}" "$c" && grep -q "pr-$PRN" "$c" && grep -q "tando preview password $PVN" "$c"'
+check "11b9 ... the deploy names the pull request commit and branch (provenance through --ref)" \
+  grep -q "commit  ${C1:0:7} on pr-$PRN" "$E/sim/opened.out"
+# (the server does not record it yet: a deploy key's activate goes through tando-gate, which passes
+# the agent the lease token only, not the prov= line; when it does, tando releases shows the commit)
+if (cd "$E/w/alpha" && "$R" -a "$PVN" releases) 2>&1 | tee "$E/pr/rel.out" | grep -q "${C1:0:7}"; then pass "11b9b ... and tando releases shows it"
+else skip "11b9b tando releases shows no commit for a deploy-key deploy: tando-gate does not pass prov= to activate (known gap)"; fi
+check "11b10 ... the user's comment is untouched" eval 'test "$(cat "$E/pr/comments/1/body")" = "$(printf "hello\n<!-- tando-preview:alpha -->")"'
+# synchronize: same comment edited, no second one
+echo 22 > "$AR/alpha/VERSION"; git -C "$AR" commit -qam "pr head 2"; git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+C2=$(prsha); export C2
+pr_run sync synchronize owner/demo yes
+check "11b11 synchronize: the same preview updates (v22) and the same comment is edited (still 2 comments, new commit)" \
+  eval 'grep -q "^JOB success" "$E/sim/sync.out" && test "$(ver "$PVN")" = 22 && test "$(ncom)" = 2 && grep -q "${C2:0:7}" "$E/pr/comments/2/body" && ! grep -q "${C1:0:7}" "$E/pr/comments/2/body" &&
+        grep -q "PATCH" "$E/pr/gh.log"'
+# a failing deploy (a key the server does not know): the comment says so, the job fails
+mkdir -p "$E/secrets-keep"; cp "$E/secrets/TANDO_DEPLOY_KEY" "$E/secrets-keep/"
+ssh-keygen -q -t ed25519 -N "" -f "$E/secrets-bad/k" -C x > /dev/null 2>&1; cp "$E/secrets-bad/k" "$E/secrets/TANDO_DEPLOY_KEY"
+pr_run failed synchronize owner/demo yes
+cp "$E/secrets-keep/TANDO_DEPLOY_KEY" "$E/secrets/TANDO_DEPLOY_KEY"
+check "11b12 a failed deploy: the job fails, the comment (same one) says Preview failed with the run link" \
+  eval 'grep -q "^JOB failure" "$E/sim/failed.out" && test "$(ncom)" = 2 && grep -q "Preview failed" "$E/pr/comments/2/body" && grep -q "actions/runs/42" "$E/pr/comments/2/body" && ! grep -q "Credentials" "$E/pr/comments/2/body"'
+# closed: the preview is destroyed, the comment says so
+pr_run closed closed owner/demo yes
+check "11b13 closed: the preview is gone from the server and the comment says removed" \
+  eval 'grep -q "^JOB success" "$E/sim/closed.out" && srv_no "sudo test -e /opt/tando/apps/$PVN/app.conf" && grep -q "Preview removed" "$E/pr/comments/2/body" && test "$(ncom)" = 2'
+check "11b14 no private key in any job log" eval '! cat "$E"/sim/*.out | grep -q "PRIVATE KEY"'
+docker rm -f "$SIMC" > /dev/null 2>&1
+"$R" ci revoke "$(ssh-keygen -lf "$E/secrets/TANDO_DEPLOY_KEY" | awk '{ print $2 }')" > /dev/null 2>&1
+
 # ---- 12. previews: the previews key, the creation race, a destroyed parent ---------------------------
 log "12. previews: key scope, race, destroy"
 cd "$E/w/alpha" || exit 1

@@ -66,11 +66,16 @@ preview_sync_keys() {
 }
 
 preview_up() {
-  local parent pv link
+  local parent pv link pb
+  pb=$(preview_branch up)
+  if [ -n "$REF" ]; then   # --ref: a clean checkout of that commit (CI: a pull request's head), shown with the branch
+    ref_checkout
+    [ -n "$REF_BRANCH" ] || REF_BRANCH=$(printf '%s' "$pb" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  fi
   conf_load || no_conf
   resolve 1
   parent=$APP
-  preview_name "$parent" "$(preview_branch up)"; pv=$PV_NAME
+  preview_name "$parent" "$pb"; pv=$PV_NAME
   agent sudo preview-up "$parent" "$pv" ${PV_TTL:+"$PV_TTL"} > "$TMPD/pv"
   kv_read "$TMPD/pv" preview created expires env_copied env_skipped link
   link=$K_link

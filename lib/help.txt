@@ -487,18 +487,19 @@ What tando init detects, how each recipe runs and what it needs on the server.
 flags: -a= -H= --ref= --repo= --branch= --node= --env= --force --remove --previews
 subs: setup=0 rotate=0 ls=0 revoke=1 github=0 hook=0
 usage: tando ci setup [--previews] | rotate | ls | revoke <id|SHA256:...|all>
-usage: tando ci github [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME]
-usage:                 [--force]
+usage: tando ci github [--previews] [--ref TAG|SHA] [--repo URL] [--branch B] [--node N]
+usage:                 [--env NAME] [--force]
 usage: tando ci hook [--branch B] [--force] | tando ci hook --remove
 Deploy keys for CI, run by the admin in the app's directory. setup creates a
 key that can deploy only this app (with --previews: only its previews, never
 the app itself) and prints the CI secrets once; github writes
-.github/workflows/deploy.yml; hook installs a git pre-push hook. See docs/CI.md.
+.github/workflows/deploy.yml (--previews: preview.yml, a preview and one
+comment per pull request); hook installs a git pre-push hook. See docs/CI.md.
 
 @@ preview
-flags: -a= -H= --branch= --ttl= --json --yes
+flags: -a= -H= --branch= --ttl= --ref= --json --yes
 subs: up=0 ls=0 rm=0 default=ls
-usage: tando preview up [--branch B] [--ttl 7d]
+usage: tando preview up [--branch B] [--ttl 7d] [--ref COMMIT]
 usage: tando preview ls [--json] | tando preview rm [--branch B]
 A temporary copy of the app for a branch, at <app>-<branch> on its own link
 (from the branch name; a name that had to change gets a short checksum, so

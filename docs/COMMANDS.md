@@ -741,18 +741,18 @@ Example: `tando version -H vps`
 
 ### ci
 `tando ci setup [--previews] | rotate | ls | revoke <id|SHA256:...|all>`
-`tando ci github [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]`
+`tando ci github [--previews] [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]`
 `tando ci hook [--branch B] [--force]` · `tando ci hook --remove`
 Flags: `-a -H --ref --repo --branch --node --env --force --remove --previews`. A subcommand is required.
 Run by the admin in the app's directory. `setup` creates a deploy key for this app only and prints
 the CI secrets once (`--previews`: a key that may only make, deploy to and remove the app's
-previews, never deploy the app itself: the one for pull requests, docs/CI.md); `rotate` replaces every key; `github` writes `.github/workflows/deploy.yml`;
+previews, never deploy the app itself: the one for pull requests, docs/CI.md); `rotate` replaces every key; `github` writes `.github/workflows/deploy.yml` (`--previews`: `preview.yml`, a preview and one sticky comment per pull request);
 `hook` installs a git pre-push hook. See docs/CI.md. `--env` is not in help.txt's usage
 (docs/DEV-NOTES.md, mismatch 5).
 Example: `tando ci setup > ci-secrets.txt`
 
 ### preview
-`tando preview up [--branch B] [--ttl 7d]` · `tando preview ls [--json]` · `tando preview rm [--branch B]`.
+`tando preview up [--branch B] [--ttl 7d] [--ref COMMIT]` · `tando preview ls [--json]` · `tando preview rm [--branch B]`.
 Flags: `-a -H --branch --ttl --json --yes`. Subcommands: up, ls (default), rm.
 A temporary copy of the app for a branch, at `<app>-<branch>` (24 characters at most, a checksum
 added when the branch name had to change) on its own link. `up` makes it on the server from the
