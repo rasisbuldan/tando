@@ -626,14 +626,14 @@ check "U43 assets_link and the writable check compare with the resolved release 
 # host setup lists them from an env file written before (names only). Every root command of an
 # app's units goes through tando-hook (write_unit, sync_jobs, the shell's unit)
 nr() { "$BASH" -c 'eval "$1"; shift; for k; do env_name_refused "$k" && echo "$k"; done' _ "$(agent_fn env_name_refused)" "$@" | tr '\n' ' '; }
-check "U44a refused: BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_* GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS" \
-  eq "$(nr BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG_OUTPUT GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS)" \
-  "BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG_OUTPUT GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS "
-check "U44b an app's own: ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS" \
-  eq "$(nr ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS DATABASE_URL)" ""
-printf '%s\n' 'A="1"' 'BASH_ENV="/x/y"' 'export LD_PRELOAD=/x.so' 'LDAP="z"' '# IFS=x' 'PS4="secret-value"' > "$T/u44.env"
+check "U44a refused: BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS" \
+  eq "$(nr BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS)" \
+  "BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS "
+check "U44b an app's own: LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX BASH GOMAXPROCS" \
+  eq "$(nr LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH LOCPATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS DATABASE_URL)" ""
+printf '%s\n' 'A="1"' 'BASH_ENV="/x/y"' 'export LD_PRELOAD=/x.so' 'LDAP="z"' '# IFS=x' 'export SHELLOPTS=xtrace' 'PS4="secret-value"' > "$T/u44.env"
 check "U44c an env file from before: its refused names, never a value" \
-  eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV LD_PRELOAD PS4"
+  eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV SHELLOPTS PS4"
 check "U44d env_edit refuses them before it changes anything" \
   eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
 # every "+" (full privileges) in a unit line the agent writes is followed by $HOOK

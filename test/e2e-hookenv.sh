@@ -27,8 +27,8 @@ srv "printf '%s\n' '[ \"\$(id -u)\" = 0 ] && echo \"\$0 \$*\" >> /run/hke-root.l
 srv 'sudo rm -f /run/hke-root.log /run/hke-ld.*'
 
 # ---- HE1. refused where the env is written ------------------------------------------------------
-for kv in "BASH_ENV=$P" "SHELLOPTS=xtrace" "PS4=x" "LD_PRELOAD=$AD/shared/x.so" "LD_AUDIT=x" \
-          "GCONV_PATH=$AD/shared" "IFS=x" "SERVICE_RESULT=success"; do
+for kv in "BASH_ENV=$P" "SHELLOPTS=xtrace" "PS4=x" "BASHOPTS=extglob" "GLOBIGNORE=*" \
+          "IFS=x" "SERVICE_RESULT=success" "EXIT_STATUS=0"; do
   "$R" env set "$kv" < /dev/null > "$E/he1.out" 2>&1; rc=$?
   check "HE1a env set ${kv%%=*} is refused, with why (rc=$rc)" \
     eval '[ $rc != 0 ] && grep -q "${kv%%=*}.*not allowed in an app.s env" "$E/he1.out"'
@@ -38,13 +38,13 @@ printf 'FOO=1\nexport BASH_ENV=%s\n' "$P" > "$E/x.env"
 check "HE1b env import with BASH_ENV in the file is refused, nothing set (rc=$rc)" \
   eval '[ $rc != 0 ] && grep -q "BASH_ENV" "$E/he1b.out" && ! srv "sudo grep -q ^FOO= $AD/env"'
 # straight to the agent (the server checks, not only the client)
-o=$(printf 'LD_LIBRARY_PATH=/tmp\n' | "$SSH" 'sudo /opt/tando/bin/tando-agent env-set hk' 2>&1)
-check "HE1c the agent itself refuses it ($o)" eval 'echo "$o" | grep -q "LD_LIBRARY_PATH.*not allowed"'
+o=$(printf 'SHELLOPTS=xtrace\n' | "$SSH" 'sudo /opt/tando/bin/tando-agent env-set hk' 2>&1)
+check "HE1c the agent itself refuses it ($o)" eval 'echo "$o" | grep -q "SHELLOPTS.*not allowed"'
 o=$(printf 'BASH_ENV=/tmp/x\n' | "$SSH" 'sudo /opt/tando/bin/tando-agent env-set hk-not-yet' 2>&1)
 check "HE1d a staged env (an app not created yet) refuses it ($o)" \
   eval 'echo "$o" | grep -q "BASH_ENV.*not allowed" && ! srv "sudo test -e /opt/tando/staged/hk-not-yet/env"'
-"$R" env set NODE_OPTIONS=--no-warnings PYTHONPATH=/x MALLOC_ARENA_MAX=4 ENV=production < /dev/null > "$E/he1e.out" 2>&1; rc=$?
-check "HE1e NODE_OPTIONS, PYTHONPATH, MALLOC_ARENA_MAX and ENV are still an app's to set (rc=$rc)" eval '[ $rc = 0 ]'
+"$R" env set NODE_OPTIONS=--no-warnings PYTHONPATH=/x MALLOC_ARENA_MAX=4 ENV=production LD_LIBRARY_PATH=/usr/lib < /dev/null > "$E/he1e.out" 2>&1; rc=$?
+check "HE1e NODE_OPTIONS, PYTHONPATH, MALLOC_ARENA_MAX, ENV and LD_LIBRARY_PATH are still an app's to set (rc=$rc)" eval '[ $rc = 0 ]'
 
 # ---- HE2. the units ------------------------------------------------------------------------------
 # every line of a unit of hk with "+" (full privileges) among its prefixes
@@ -93,7 +93,8 @@ check "HE3e no root process of the app's units took the loader's settings (LD_DE
 "$R" host setup test public_port="$T_HTTP_PORT" > "$E/setup2.out" 2>&1; rc=$?
 grep -i 'hk' "$E/setup2.out" | sed 's/^/  /' >&2
 check "HE4a host setup warns: app hk, the names (rc=$rc)" \
-  eval '[ $rc = 0 ] && grep -q "hk.*BASH_ENV" "$E/setup2.out" && grep -q "LD_DEBUG_OUTPUT" "$E/setup2.out"'
+  eval '[ $rc = 0 ] && grep -q "hk.*BASH_ENV" "$E/setup2.out" && grep -q "SHELLOPTS" "$E/setup2.out" &&
+        ! grep -q "LD_DEBUG\|LD_LIBRARY_PATH" "$E/setup2.out"'
 check "HE4b never a value" eval '! grep -q "$P\|xtrace\|/run/hke-ld" "$E/setup2.out"'
 
 srv "sudo sed -i '/^BASH_ENV=\|^SHELLOPTS=\|^PS4=\|^LD_DEBUG/d' $AD/env; sudo rm -f /run/hke-root.log /run/hke-ld.*"

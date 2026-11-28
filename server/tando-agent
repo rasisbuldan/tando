@@ -4131,7 +4131,7 @@ env_names_warn() {
     nm=$(env_refused_names "$f")
     ef=$(sed -n 's/^env_file=//p' "${f%/env}/app.conf" 2> /dev/null | head -1)
     if [[ $ef == /* ]]; then ef=$(env_refused_names "$ef"); [[ -z $ef ]] || nm="${nm:+$nm }$ef"; fi
-    [[ -z $nm ]] || echo "tando-agent: warning: the env of $a has $nm, which an app's env may not hold now: tando env unset $nm -a $a" >&2
+    [[ -z $nm ]] || echo "tando-agent: warning: the env of $a has $nm, which an app's env may not hold now (no root command reads it; the app's own processes still get it): tando env unset $nm -a $a" >&2
   done
   return 0
 }
@@ -8760,17 +8760,17 @@ env_save() { # array [file, default $D/env]
   rm -f "$tmp"; return 1
 }
 
-# env_name_refused name: not allowed in an app's env, whatever the value. The app's own processes get
-# their env from systemd, and so did the root commands of its units before tando-hook: these are the
-# names that make a shell or the program loader run or read a file the value names (bash's startup
-# file and options, its function imports; the loader's preload, audit and library paths, iconv's
-# modules, locale data), or alter how a root script parses (IFS, GLOBIGNORE), and the values systemd
-# gives a stop command (tando-hook passes those on). ENV is not here: only an interactive sh reads it,
-# and apps use the name. Names an app's runtime reads (NODE_OPTIONS, PYTHONPATH, PERL5LIB, PATH,
-# MALLOC_*) stay its own: no root process gets the app's env (tando-hook, as_app_unit).
+# env_name_refused name: not allowed in an app's env, whatever the value. This list is not the
+# boundary: tando-hook is (no root command of an app's units gets the app's env, and as_app_unit,
+# exec_container read it as data only). It holds the names no app needs that steer bash (its startup
+# file, options and function imports, how it splits and globs: a root bash script's, were one ever
+# to get the env again), and the values systemd gives a stop command, which an env file overrides
+# and tando-hook passes on to job-end and idle-stopped. The loader's names (LD_PRELOAD for jemalloc,
+# LD_LIBRARY_PATH for vendored libraries), PATH, NODE_OPTIONS, PYTHONPATH, ENV, MALLOC_* stay the
+# app's: they reach only its own processes, which run as its user.
 env_name_refused() {
   case $1 in
-    BASH_ENV|BASH_FUNC_*|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE|LD_*|GCONV_PATH|LOCPATH) return 0;;
+    BASH_ENV|BASH_FUNC_*|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE) return 0;;
     SERVICE_RESULT|EXIT_CODE|EXIT_STATUS) return 0;;
   esac
   return 1
@@ -8784,7 +8784,7 @@ env_refused_names() {
     [[ $line == *=* ]] || continue
     k=${line%%=*}; k=${k#export }; k=${k//[[:space:]]/}
     [[ $k =~ ^[A-Za-z0-9_%]{1,64}$ ]] && env_name_refused "$k" && out+=" $k"
-  done < "$1"
+  done < <(head -c 1048576 -- "$1" 2> /dev/null)   # (bounded: an adopted file may be the app's)
   echo "${out# }"
 }
 protected_key() {
@@ -9061,7 +9061,7 @@ env_edit() {
         k=${line%%=*}
         [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad key: $k"
         protected_key "$k" && die "$k is set by tando"
-        env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of the shell, the program loader or systemd)"
+        env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of bash or one systemd sets)"
         no_ctrl "${line#*=}" || die "control characters in the value of $k"
         E[$k]=${line#*=}
       done;;

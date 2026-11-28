@@ -875,9 +875,9 @@ func (o Offsite) DrEnv(ctx context.Context, w *out.Writer, host, app string) err
 // envNameRefused: the names tando-agent's env_name_refused refuses in an app's env (env-set)
 func envNameRefused(k string) bool {
 	switch k {
-	case "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE", "GCONV_PATH", "LOCPATH",
+	case "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE",
 		"SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS":
 		return true
 	}
-	return strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "BASH_FUNC_")
+	return strings.HasPrefix(k, "BASH_FUNC_")
 }
