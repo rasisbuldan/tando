@@ -1,0 +1,186 @@
+# A preview of @APP@ for every pull request. Written by `tando ci github --previews`.
+# Opened or updated: deploys the pull request's head as the app @APP@-<branch> and keeps ONE comment on
+# the pull request (found by its hidden marker) with the link, the commit and the status. Closed: removes
+# the preview and updates the comment.
+# Secrets (in the environment "@ENV@", which must allow pull request branches; made by
+# `tando ci setup --previews`, a key that can make previews of @APP@ and never deploy @APP@ itself):
+#   TANDO_DEPLOY_KEY, TANDO_HOST, TANDO_PORT, TANDO_KNOWN_HOSTS
+# Pull requests from forks are skipped, and the key is never given to them: this uses pull_request,
+# never pull_request_target.
+name: preview @APP@
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+# one run per pull request; a newer push cancels the stale run (the server settles an upload cut short)
+concurrency:
+  group: tando-preview-@APP@-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: @ENV@
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: "@WDIR@"
+    steps:
+      - name: Check access
+        id: gate
+        working-directory: .   # (before the checkout the app's directory does not exist yet)
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HAS_KEY: ${{ secrets.TANDO_DEPLOY_KEY != '' && 'yes' || 'no' }}
+        run: |
+          go=no
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            msg="preview skipped: this pull request comes from a fork ($HEAD_REPO), and a fork never gets the deploy key"
+          elif [ "$HAS_KEY" != yes ]; then
+            msg="preview skipped: the secret TANDO_DEPLOY_KEY is not available here (create it in the environment @ENV@ with tando ci setup --previews, and let that environment run for pull request branches)"
+          else
+            go=yes; msg="preview of @APP@ for this pull request"
+          fi
+          echo "$msg"
+          echo "::notice title=tando preview::$msg"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pull request head
+        if: steps.gate.outputs.go == 'yes'
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # @if lock
+      - name: Set up Node (npm cache)
+        if: steps.gate.outputs.go == 'yes' && github.event.action != 'closed'
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "@NODE@"
+          cache: npm
+          cache-dependency-path: "@WDIR@/package-lock.json"
+
+      - name: Install dependencies
+        if: steps.gate.outputs.go == 'yes' && github.event.action != 'closed'
+        run: npm ci --no-audit --no-fund
+      # @end
+      # @if nolock
+      - name: Set up Node
+        if: steps.gate.outputs.go == 'yes' && github.event.action != 'closed'
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "@NODE@"
+
+      - name: Install dependencies
+        if: steps.gate.outputs.go == 'yes' && github.event.action != 'closed'
+        run: npm install --no-audit --no-fund
+      # @end
+
+      - name: Install tando @REF@
+        if: steps.gate.outputs.go == 'yes'
+        env:
+          TANDO_REPO: "@REPO@"
+          TANDO_FETCH: "@FETCH@"
+          TANDO_SHA: "@SHA@"
+        run: |
+          d="$RUNNER_TEMP/tando"
+          git init -q "$d"
+          git -C "$d" fetch -q --depth 1 "$TANDO_REPO" "$TANDO_FETCH"
+          git -C "$d" checkout -q --detach FETCH_HEAD
+          got=$(git -C "$d" rev-parse HEAD)
+          if [ -n "$TANDO_SHA" ] && [ "$got" != "$TANDO_SHA" ]; then
+            echo "tando $TANDO_FETCH is $got, expected $TANDO_SHA" >&2
+            exit 1
+          fi
+          command -v rsync > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rsync; }
+          echo "$d/bin" >> "$GITHUB_PATH"
+          echo "tando $got"
+
+      # the branch is the pull request's head branch (GITHUB_HEAD_REF); --ref builds exactly its head commit
+      - name: Deploy the preview
+        id: deploy
+        if: steps.gate.outputs.go == 'yes' && github.event.action != 'closed'
+        env:
+          TANDO_DEPLOY_KEY: ${{ secrets.TANDO_DEPLOY_KEY }}
+          TANDO_HOST: ${{ secrets.TANDO_HOST }}
+          TANDO_PORT: ${{ secrets.TANDO_PORT }}
+          TANDO_KNOWN_HOSTS: ${{ secrets.TANDO_KNOWN_HOSTS }}
+          TANDO_PLAIN: "1"
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -o pipefail
+          tando preview up --ref "$PR_SHA" 2>&1 | tee "$RUNNER_TEMP/tando-preview.log"
+
+      - name: Remove the preview
+        id: destroy
+        if: steps.gate.outputs.go == 'yes' && github.event.action == 'closed'
+        env:
+          TANDO_DEPLOY_KEY: ${{ secrets.TANDO_DEPLOY_KEY }}
+          TANDO_HOST: ${{ secrets.TANDO_HOST }}
+          TANDO_PORT: ${{ secrets.TANDO_PORT }}
+          TANDO_KNOWN_HOSTS: ${{ secrets.TANDO_KNOWN_HOSTS }}
+          TANDO_PLAIN: "1"
+        run: |
+          set -o pipefail
+          tando preview rm 2>&1 | tee "$RUNNER_TEMP/tando-preview.log"
+
+      # one comment per pull request and app: found by its hidden marker (and its author, so another
+      # user's comment with the marker is never touched), edited in place, created the first time
+      - name: Comment on the pull request
+        if: ${{ !cancelled() && steps.gate.outputs.go == 'yes' }}
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          EVENT_ACTION: ${{ github.event.action }}
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          DESTROY_OUTCOME: ${{ steps.destroy.outcome }}
+        run: |
+          marker='<!-- tando-preview:@APP@ -->'
+          log="$RUNNER_TEMP/tando-preview.log"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          name="" link=""
+          if [ -f "$log" ]; then
+            row=$(sed -n 's/^.*preview \([a-z0-9-]*\): \(https\{0,1\}:\/\/[^ ]*\).*$/\1 \2/p' "$log" | tail -n 1)
+            name=${row%% *}; link=${row#* }
+            [ -n "$row" ] || link=""
+          fi
+          if [ "$EVENT_ACTION" = closed ]; then
+            if [ "$DESTROY_OUTCOME" = success ]; then title="Preview removed"; status="removed (pull request closed)"
+            else title="Preview not removed"; status="removal failed, see the [run]($run_url)"; fi
+            link=""
+          elif [ "$DEPLOY_OUTCOME" = success ]; then title="Preview ready"; status="ready"
+          else title="Preview failed"; status="deploy failed, see the [run]($run_url)"; link=""; fi
+          body="$RUNNER_TEMP/tando-comment.md"
+          {
+            echo "$marker"
+            echo "### $title"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            [ -z "$link" ] || echo "| URL | $link |"
+            echo "| Commit | \`${PR_SHA:0:7}\` on \`$PR_BRANCH\` |"
+            echo "| Status | $status |"
+            [ -z "$link" ] || echo "| Credentials | run \`tando preview password ${name:-<app>}\` |"
+            echo "| Updated | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+          } > "$body"
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- tando-preview:@APP@ -->"))) | .id' | sed -n 1p)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$body" > /dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$body" > /dev/null
+            echo "created a comment"
+          fi

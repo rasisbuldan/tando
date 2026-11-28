@@ -195,12 +195,21 @@ Example: `tando top --read-only`
 
 ### env
 `tando env ls [app] [--show | --names] [--json]` · `tando env set KEY=VALUE ...` · `tando env set KEY` · `tando env unset KEY ...` ·
-`tando env import [.env]` · `tando env log [n]`; `--note "text"` on set, unset and import. Flags:
-`-a -H --show --names --note --json`. Subcommands: ls (default, 0-1: the app), set (1+), unset (1+),
-import (0-1), log (0-1). `ls` hides the values (`******** (N characters)`); `--show` prints them.
+`tando env import [.env]` · `tando env log [n]` · `tando env diff [.env | --with other-app]`;
+`--note "text"` on set, unset and import. Flags:
+`-a -H --show --names --note --with --json`. Subcommands: ls (default, 0-1: the app), set (1+), unset (1+),
+import (0-1), log (0-1), diff (0-1: a file). `ls` hides the values (`******** (N characters)`); `--show` prints them.
 `ls --names`, and `ls --json` always, read the names only through the agent's `env-names` (no
 value leaves the server; not audited as a reveal, as `env-ls` is; a deploy key is refused it):
 `{"host", "app", "names": ["KEY", ...]}`.
+`diff` compares variable NAMES, never values: a local `.env`-style file (default `.env`, parsed as
+`import` does) with the app, or with `--with` the app with another app (production against a preview).
+Per name: only in the first, only in the second, or `differs`; the agent's `env-diff` compares the
+SHA-256 of each value on the server and answers rows of names and a count (`same`). No value, length
+or hash is printed or comes back to the laptop (a file's lines are sent to the server for the
+comparison, as `import` sends them; `--show` is refused; not audited as a reveal; a deploy key is
+refused it). `--json`: `{"host", "left", "right", "same", "only_left": [...], "only_right": [...],
+"differs": [...]}`.
 Stored on the server (root, 640), never in the release. Before the first `tando up` the values are
 staged on the server and applied when the app is created ("staged for <app>"). After a change the
 app restarts once; a stopped app gets them at `tando start`, an app with nothing deployed at the
@@ -600,13 +609,14 @@ Example: `tando health shop`
 The app's error lines and stack traces (Node, Python, Go) grouped by type and first app frame: count,
 last and first seen (GMT), the release it appeared in, one sample each (docs/MONITORING.md).
 `--json` has per group `series`: its errors in each hour of the window (`t` the hour's start,
-`count`), oldest first; null from a server older than this client.
+`count`), oldest first; null from a server older than this client. `sample`: the group's sample lines (at most 30 of 240 bytes, control bytes gone; `[]` from an older server).
 Example: `tando errors shop --since 6h`
 
 ### requests
 `tando requests [summary [app]] [--since 15m|1h|24h] [--json]` · `tando requests tail [app] [-n N] [-f]` ·
-`tando requests errors [app] [--since W] [--4xx]` (the app after the subcommand). Flags: `-a -H --last --since -n -f --4xx`.
+`tando requests errors [app] [--since W] [--4xx] [-n N] [--json]` (the app after the subcommand). Flags: `-a -H --last --since -n -f --4xx`.
 Subcommands: summary (default), tail, errors.
+`errors --json`: `{host, app, window_s, errors: [{t, status, ms, method, path}]}`, oldest first, `-n` 1 to 200 (default 20); no client address, no size.
 The app's Caddy request log: counts, status codes, latency percentiles of the real requests in
 the window (`real requests, 1h`), slowest paths. `--last` =
 `--since`. `--json` (summary): `window_s`, `from`, `to`, `bucket_s` (60 up to a window of an hour,
@@ -663,7 +673,7 @@ default 14100-14999; the ranges must not overlap or hold 2019 or 5432), `uid_min
 (new app users' ids, default 30000-39999), `mem_overcommit=` (default 1.5; 0 turns the check off),
 `idle_awake=` (0-100, default 20: admission counts an app with `idle_stop` at 2 MB plus this % of its memory),
 `job_slots=`, `backup_window=HH:MM-HH:MM` (default 01:00-05:00, the server's time),
-`backup_jobs=1` to `4` (backups at once, default 1), `backup_drill=monthly|off` (the monthly restore drill,
+`backup_jobs=1` to `4` (backups at once, default 1), `backup_interval=daily|5m..23h` (also back up the apps with PostgreSQL every 30m, 1h ...; default daily; docs/BACKUP.md), `backup_drill=monthly|off` (the monthly restore drill,
 default monthly; see `backup`), `log_budget=` (all apps' logs together, default
 `auto`: 20% of the log file system). Without `apps_domain`, links use
 `<ip-with-dashes>.sslip.io` (an outside service). `--deploy` and `--insecure-test` are not in the
@@ -731,19 +741,19 @@ Example: `tando version -H vps`
 
 ### ci
 `tando ci setup [--previews] | rotate | ls | revoke <id|SHA256:...|all>`
-`tando ci github [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]`
+`tando ci github [--previews] [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]`
 `tando ci hook [--branch B] [--force]` · `tando ci hook --remove`
 Flags: `-a -H --ref --repo --branch --node --env --force --remove --previews`. A subcommand is required.
 Run by the admin in the app's directory. `setup` creates a deploy key for this app only and prints
 the CI secrets once (`--previews`: a key that may only make, deploy to and remove the app's
-previews, never deploy the app itself: the one for pull requests, docs/CI.md); `rotate` replaces every key; `github` writes `.github/workflows/deploy.yml`;
+previews, never deploy the app itself: the one for pull requests, docs/CI.md); `rotate` replaces every key; `github` writes `.github/workflows/deploy.yml` (`--previews`: `preview.yml`, a preview and one sticky comment per pull request);
 `hook` installs a git pre-push hook. See docs/CI.md. `--env` is not in help.txt's usage
 (docs/DEV-NOTES.md, mismatch 5).
 Example: `tando ci setup > ci-secrets.txt`
 
 ### preview
-`tando preview up [--branch B] [--ttl 7d]` · `tando preview ls [--json]` · `tando preview rm [--branch B]`.
-Flags: `-a -H --branch --ttl --json --yes`. Subcommands: up, ls (default), rm.
+`tando preview up [--branch B] [--ttl 7d] [--ref COMMIT]` · `tando preview ls [--json]` · `tando preview rm [--branch B]` · `tando preview password [--branch B]`.
+Flags: `-a -H --branch --ttl --json --yes`. Subcommands: up, ls (default), rm, password.
 A temporary copy of the app for a branch, at `<app>-<branch>` (24 characters at most, a checksum
 added when the branch name had to change) on its own link. `up` makes it on the server from the
 parent's settings, then deploys this directory to it (again to update it; it renews the expiry):
@@ -753,8 +763,11 @@ moment only the names its `preview_env` lists (minus `preview_skip`; never `DATA
 `DATABASE_URL_DIRECT` or a value naming the parent's database or directory). Removed by the server after `preview_ttl`
 (default 7d, hourly sweep) or by `rm`. The branch is `--branch`, else CI's (`GITHUB_HEAD_REF`,
 `GITHUB_REF_NAME`), else the checkout's. With a CI deploy key the same commands work for previews of
-the key's own app (docs/CI.md). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
-tando.conf: `preview_ttl = 3d`, `preview_env = API_BASE, FEATURE_FLAGS`, `preview_release = on`.
+the key's own app (docs/CI.md). The link of a preview asks for a password (HTTP basic auth, user
+`preview`, random per preview) unless the parent has `preview_auth = off`: `up` prints it once on an
+admin's terminal (never in CI), `password` replaces it with a new one and prints that (the current one
+is never shown again). `ls` lists the previews of this app. Design: docs/PREVIEWS.md.
+tando.conf: `preview_ttl = 3d`, `preview_env = API_BASE, FEATURE_FLAGS`, `preview_release = on`, `preview_auth = off`.
 Example: `tando preview up --branch feature/login`
 
 ## More

@@ -752,6 +752,8 @@ go_done() {
   [ ${#NX_T[@]} -gt 4 ] && NX_T=("${NX_T[@]:0:4}") NX_C=("${NX_C[@]:0:4}")
   nx_render
   ui_box_close "tando next: every suggestion ${UI_G_MID} tando cheat: the commands that matter"
+  [ -n "$(type -t watch_raw)" ] || . "$TANDO_HOME/lib/cmd-alerts.sh"
+  setup_safety_hints
 }
 
 go_quit() {

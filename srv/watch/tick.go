@@ -58,6 +58,7 @@ type appTick struct {
 	exitInfo      string // how its main process last ended
 	class         string // this minute for the uptime record: ok, down, hold, stopped, ... [ms]
 	probeURL      string // queued health probe
+	probeDirect   bool   // ... asked straight at the app (no probe header)
 }
 
 func (a *appTick) key(c string) string { return a.name + "." + c }

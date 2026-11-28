@@ -3,6 +3,7 @@
 #   tando preview up [--branch B] [--ttl 7d]   deploy this project as <app>-<branch> and print its link
 #   tando preview ls [--json]                  the previews of this app
 #   tando preview rm [--branch B]              remove one now
+#   tando preview password [--branch B]        a new password for its link (shown once)
 # The server makes the preview from the parent's own settings (tando-agent preview-up): no database,
 # no jobs, no backups, idle_stop on, no release command (unless preview_release = on), only the env names the parent lists in preview_env (minus preview_skip), an expiry. With a CI deploy
 # key (TANDO_DEPLOY_KEY) the same calls go through the gate, which allows only <app>-<name> of the
@@ -47,7 +48,7 @@ preview_args() { # sub: PV_BRANCH, PV_TTL from the arguments after the subcomman
     a=${ARGS[i]}
     case $a in
       --branch) i=$((i + 1)); PV_BRANCH=${ARGS[i]:-};;
-      --ttl) i=$((i + 1)); PV_TTL=${ARGS[i]:-};;
+      --ttl) [ "$1" = up ] || usage_err "preview $1 takes no --ttl" preview; i=$((i + 1)); PV_TTL=${ARGS[i]:-};;
       *) usage_err "preview $1 takes no argument \"$a\"" preview;;
     esac
     i=$((i + 1))
@@ -66,19 +67,35 @@ preview_sync_keys() {
 }
 
 preview_up() {
-  local parent pv link
+  local parent pv link pb
+  pb=$(preview_branch up)
+  if [ -n "$REF" ]; then   # --ref: a clean checkout of that commit (CI: a pull request's head), shown with the branch
+    ref_checkout
+    [ -n "$REF_BRANCH" ] || REF_BRANCH=$(printf '%s' "$pb" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  fi
   conf_load || no_conf
   resolve 1
   parent=$APP
-  preview_name "$parent" "$(preview_branch up)"; pv=$PV_NAME
+  preview_name "$parent" "$pb"; pv=$PV_NAME
   agent sudo preview-up "$parent" "$pv" ${PV_TTL:+"$PV_TTL"} > "$TMPD/pv"
-  kv_read "$TMPD/pv" preview created expires env_copied env_skipped link
+  kv_read "$TMPD/pv" preview created expires env_copied env_skipped link auth auth_user auth_password
   link=$K_link
   if [ "$K_created" = 1 ]; then
     note "preview $pv of $parent: no database, no jobs, no backups; stops after ${C_idle_stop:-6h} idle; expires $(preview_when "$K_expires")"
     note "its env: copied $K_env_copied variable(s) of $parent$([ "${K_env_skipped:-0}" = 0 ] || printf ', left out %s' "$K_env_skipped"): only what preview_env = NAME, NAME in tando.conf lists (never DATABASE_URL); no release command unless preview_release = on"
   else
     note "preview $pv exists: expiry now $(preview_when "$K_expires"); deploying to it"
+  fi
+  # link protection: a password for every preview unless preview_auth = off. Shown here once to
+  # the admin; a CI key's run never gets it (its log may be public): tando preview password
+  if [ -n "$K_auth_password" ] && [ -z "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+    note "link protected (HTTP basic auth): user $K_auth_user, password $K_auth_password"
+    note "  shown once; tando preview password$([ -z "$PV_BRANCH" ] || printf ' --branch %s' "$PV_BRANCH") makes a new one"
+  elif [ -n "$K_auth_password" ]; then
+    # (a CI log may be public: an admin's key in CI never prints it either)
+    note "link protected (HTTP basic auth, user preview): the password is not printed in CI; tando preview password reads a new one from a terminal"
+  elif [ "$K_auth" = on ]; then
+    note "link protected (HTTP basic auth, user preview): an admin reads a new password with tando preview password"
   fi
   preview_sync_keys "$pv"
   APP=$pv
@@ -136,6 +153,22 @@ preview_rm() {
   note "removed preview $pv"
 }
 
+# preview_password: a new password for the preview's link; the old one stops working at once. The
+# server keeps only a bcrypt hash, so the current one cannot be shown again, only replaced
+preview_password() {
+  local parent pv
+  conf_load || no_conf
+  resolve 1
+  parent=$APP
+  preview_name "$parent" "$(preview_branch password)"; pv=$PV_NAME
+  # (before the server makes a new one that nobody would read)
+  [ -z "${CI:-}${GITHUB_ACTIONS:-}" ] || die "not in CI (a CI log may be public): run tando preview password from a terminal"
+  agent sudo preview-password "$parent" "$pv" > "$TMPD/pp"
+  kv_read "$TMPD/pp" preview auth_user auth_password
+  [ -n "$K_auth_password" ] || die "the server sent no password"
+  note "preview $pv: user $K_auth_user, new password $K_auth_password (the old one no longer works; shown once)"
+}
+
 cmd_preview() {
   local sub=${ARGS[1]:-ls}
   preview_args "$sub"
@@ -143,6 +176,7 @@ cmd_preview() {
     up) preview_up;;
     ls) preview_ls;;
     rm) preview_rm;;
+    password) preview_password;;
     *) usage_err "preview has no subcommand \"$sub\"" preview;;
   esac
 }

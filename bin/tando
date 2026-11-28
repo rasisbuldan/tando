@@ -28,7 +28,7 @@ ui_init
 . "$TANDO_HOME/lib/args.sh"
 
 # the flags every command shares (lib/args.sh has already refused the ones a command does not take)
-WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN=""
+WITH="" WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN=""
 parse() {
   while [ $# -gt 0 ]; do
     case $1 in
@@ -42,6 +42,7 @@ parse() {
       --all-rows) ALLROWS=1; shift;;   # ls: every app row, also above 50 apps (views.sh)
       --purge) PURGE=1; shift;;
       --show) SHOW=1; shift;;
+      --with) WITH=$2; shift 2;;   # env diff: the second app
       --note) NOTE=$2; shift 2;;   # env set|unset|import: the line for the env changelog
       --verbose) VERBOSE=1; shift;;   # doctor: every program on its own row
       --check) CHECK=1; shift;;       # ls, status: exit 2 when something needs attention
@@ -52,7 +53,9 @@ parse() {
         # --wait: deploy/up wait out the soak (lib/deploy.sh); domain add polls DNS (lib/cmd-domain.sh)
         case $1 in --json) JSON=1;; --yes) YES=1;; --force) FORCE=1;; --wait) WAIT_VERIFIED=1 DNS_WAIT=1;; esac
         [ -n "${PLUGIN:-}" ] && ARGS+=("$1"); shift;;
-      -n) is_num "$2" || usage_err "-n needs a number" "${ARGS[0]:-}"; NLINES=$2; shift 2;;
+      -n) is_num "$2" || usage_err "-n needs a number" "${ARGS[0]:-}"; NLINES=$2
+        # shellcheck disable=SC2034  # NSET: errors and requests (lib/cmd-*.sh) tell -n 100 from no -n
+        NSET=1; shift 2;;
       --) shift; ARGS+=("$@"); break;;
       *) ARGS+=("$1"); shift;;
     esac
@@ -217,7 +220,7 @@ cmd_host() {
           request_log_max=*) ;;
           conn_out=*|dns_rate=*|conn_rate_out=*|stream_close_delay=*) ;;   # per app's user (the server checks them)
           profile.*=*|awake_max=*|wake_rate=*) ;;   # limit profiles, the awake governor (the server checks them)
-          port_min=*|port_max=*|preflight_min=*|preflight_max=*|uid_min=*|uid_max=*|mem_overcommit=*|idle_awake=*|job_slots=*|backup_window=*|backup_jobs=*|backup_drill=monthly|backup_drill=off) ;;
+          port_min=*|port_max=*|preflight_min=*|preflight_max=*|uid_min=*|uid_max=*|mem_overcommit=*|idle_awake=*|job_slots=*|backup_window=*|backup_jobs=*|backup_drill=monthly|backup_drill=off|backup_interval=*) ;;
           care=on|care=off) ;;   # host care's security updates (tando-host install; not the agent's)
           ctl_ca=*) ctl_ca_arg "${kv#ctl_ca=}" > /dev/null;;   # control plane mode (docs/CONTROL-PLANE.md)
           ctl_krl=none) ;;   # un-revoke everything, by name
@@ -312,7 +315,8 @@ cmd_host() {
       [ "$K_postgres" = yes ] && f="${f:+$f ${UI_G_MID} }postgres"
       ui_kv runtimes "${f:-none yet: tando up installs what an app needs}"
       ui_kv took "$(ui_dur "$(since "$t0")")  ${UI_DIM}$K_arch, caddy $K_caddy${UI_NC}"
-      ui_box_close "next: cd your-app && tando up";;
+      ui_box_close "next: cd your-app && tando up"
+      . "$TANDO_HOME/lib/cmd-alerts.sh"; setup_safety_hints;;
   esac
 }
 
@@ -440,6 +444,7 @@ cmd_env() {
   case $op in
     ls) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_ls; return;;
     log) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_log; return;;
+    diff) [ -z "$NOTE" ] || usage_err "--note goes with env set, unset or import" env; cmd_env_diff; return;;
   esac
   if [ -n "$NOTE" ]; then   # one line of plain text, at most 200 characters
     case $NOTE in *[[:cntrl:]]*) die "the note must be one line of plain text (no control characters)";; esac

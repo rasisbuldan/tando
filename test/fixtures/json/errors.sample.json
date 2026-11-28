@@ -6,226 +6,261 @@
    "id": "0a1b2c3d",
    "count": 3,
    "total": 7,
-   "first_seen": 1795240330,
-   "last_seen": 1795247230,
+   "first_seen": 1795811770,
+   "last_seen": 1795818670,
    "release": "20261117-101010",
    "kind": "node",
    "label": "TypeError at handler (server.js)",
    "title": "TypeError: x is null",
    "series": [
     {
-     "t": 1795158000,
+     "t": 1795730400,
      "count": 0
     },
     {
-     "t": 1795161600,
+     "t": 1795734000,
      "count": 0
     },
     {
-     "t": 1795165200,
+     "t": 1795737600,
      "count": 0
     },
     {
-     "t": 1795168800,
+     "t": 1795741200,
      "count": 0
     },
     {
-     "t": 1795172400,
+     "t": 1795744800,
      "count": 0
     },
     {
-     "t": 1795176000,
+     "t": 1795748400,
      "count": 0
     },
     {
-     "t": 1795179600,
+     "t": 1795752000,
      "count": 0
     },
     {
-     "t": 1795183200,
+     "t": 1795755600,
      "count": 0
     },
     {
-     "t": 1795186800,
+     "t": 1795759200,
      "count": 0
     },
     {
-     "t": 1795190400,
+     "t": 1795762800,
      "count": 0
     },
     {
-     "t": 1795194000,
+     "t": 1795766400,
      "count": 0
     },
     {
-     "t": 1795197600,
+     "t": 1795770000,
      "count": 0
     },
     {
-     "t": 1795201200,
+     "t": 1795773600,
      "count": 0
     },
     {
-     "t": 1795204800,
+     "t": 1795777200,
      "count": 0
     },
     {
-     "t": 1795208400,
+     "t": 1795780800,
      "count": 0
     },
     {
-     "t": 1795212000,
+     "t": 1795784400,
      "count": 0
     },
     {
-     "t": 1795215600,
+     "t": 1795788000,
      "count": 0
     },
     {
-     "t": 1795219200,
+     "t": 1795791600,
      "count": 0
     },
     {
-     "t": 1795222800,
+     "t": 1795795200,
      "count": 0
     },
     {
-     "t": 1795226400,
+     "t": 1795798800,
      "count": 0
     },
     {
-     "t": 1795230000,
+     "t": 1795802400,
      "count": 0
     },
     {
-     "t": 1795233600,
+     "t": 1795806000,
      "count": 0
     },
     {
-     "t": 1795237200,
+     "t": 1795809600,
      "count": 1
     },
     {
-     "t": 1795240800,
+     "t": 1795813200,
      "count": 0
     },
     {
-     "t": 1795244400,
+     "t": 1795816800,
      "count": 2
     }
+   ],
+   "sample": [
+    "TypeError: x is null",
+    "    at handler (/app/server.js:12:5) \"quoted\" \\ back",
+    "",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "frame 1",
+    "frame 2",
+    "frame 3",
+    "frame 4",
+    "frame 5",
+    "frame 6",
+    "frame 7",
+    "frame 8",
+    "frame 9",
+    "frame 10",
+    "frame 11",
+    "frame 12",
+    "frame 13",
+    "frame 14",
+    "frame 15",
+    "frame 16",
+    "frame 17",
+    "frame 18",
+    "frame 19",
+    "frame 20",
+    "frame 21",
+    "frame 22",
+    "frame 23",
+    "frame 24",
+    "frame 25",
+    "frame 26"
    ]
   },
   {
    "id": "4e5f6a7b",
    "count": 1,
    "total": 1,
-   "first_seen": 1795247030,
-   "last_seen": 1795247030,
+   "first_seen": 1795818470,
+   "last_seen": 1795818470,
    "release": "20261117-101010",
    "kind": "line",
    "label": "error line",
    "title": "ERROR {db} timeout after 100 ms",
    "series": [
     {
-     "t": 1795158000,
+     "t": 1795730400,
      "count": 0
     },
     {
-     "t": 1795161600,
+     "t": 1795734000,
      "count": 0
     },
     {
-     "t": 1795165200,
+     "t": 1795737600,
      "count": 0
     },
     {
-     "t": 1795168800,
+     "t": 1795741200,
      "count": 0
     },
     {
-     "t": 1795172400,
+     "t": 1795744800,
      "count": 0
     },
     {
-     "t": 1795176000,
+     "t": 1795748400,
      "count": 0
     },
     {
-     "t": 1795179600,
+     "t": 1795752000,
      "count": 0
     },
     {
-     "t": 1795183200,
+     "t": 1795755600,
      "count": 0
     },
     {
-     "t": 1795186800,
+     "t": 1795759200,
      "count": 0
     },
     {
-     "t": 1795190400,
+     "t": 1795762800,
      "count": 0
     },
     {
-     "t": 1795194000,
+     "t": 1795766400,
      "count": 0
     },
     {
-     "t": 1795197600,
+     "t": 1795770000,
      "count": 0
     },
     {
-     "t": 1795201200,
+     "t": 1795773600,
      "count": 0
     },
     {
-     "t": 1795204800,
+     "t": 1795777200,
      "count": 0
     },
     {
-     "t": 1795208400,
+     "t": 1795780800,
      "count": 0
     },
     {
-     "t": 1795212000,
+     "t": 1795784400,
      "count": 0
     },
     {
-     "t": 1795215600,
+     "t": 1795788000,
      "count": 0
     },
     {
-     "t": 1795219200,
+     "t": 1795791600,
      "count": 0
     },
     {
-     "t": 1795222800,
+     "t": 1795795200,
      "count": 0
     },
     {
-     "t": 1795226400,
+     "t": 1795798800,
      "count": 0
     },
     {
-     "t": 1795230000,
+     "t": 1795802400,
      "count": 0
     },
     {
-     "t": 1795233600,
+     "t": 1795806000,
      "count": 0
     },
     {
-     "t": 1795237200,
+     "t": 1795809600,
      "count": 0
     },
     {
-     "t": 1795240800,
+     "t": 1795813200,
      "count": 0
     },
     {
-     "t": 1795244400,
+     "t": 1795816800,
      "count": 1
     }
+   ],
+   "sample": [
+    "ERROR {db} timeout after 100 ms"
    ]
   }
  ]
