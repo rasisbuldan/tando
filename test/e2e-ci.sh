@@ -1125,6 +1125,7 @@ check "11b8 ... one comment of its own (besides the user's), with link, commit, 
         grep -q "${C1:0:7}" "$c" && grep -q "pr-$PRN" "$c" && grep -q "tando preview password $PVN" "$c"'
 check "11b9 ... the release shows the pull request commit and branch (provenance)" \
   eval '(cd "$E/w/alpha" && "$R" -a "$PVN" releases) 2>&1 | tee "$E/pr/rel.out" | grep -q "${C1:0:7}"'
+srv "sudo grep ^git_ /opt/tando/apps/$PVN/state" >&2 || echo "     no git_ row in $PVN's state" >&2
 check "11b10 ... the user's comment is untouched" eval 'test "$(cat "$E/pr/comments/1/body")" = "$(printf "hello\n<!-- tando-preview:alpha -->")"'
 # synchronize: same comment edited, no second one
 echo 22 > "$AR/alpha/VERSION"; git -C "$AR" commit -qam "pr head 2"; git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main

@@ -39,7 +39,8 @@ def dx(cont, cmd)
   [o, st.success?]
 end
 
-dx(cont, "rm -rf /tmp/rt /tmp/ws /tmp/gh_path; mkdir -p /tmp/rt /tmp/h /tmp/ws")
+# a fresh runner per job, HOME included (an ssh master of the last job must not carry this one)
+dx(cont, "rm -rf /tmp/rt /tmp/ws /tmp/gh_path /tmp/h; mkdir -p /tmp/rt /tmp/h /tmp/ws")
 failed = false
 outcomes = {}
 n = 0
