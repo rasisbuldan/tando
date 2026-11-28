@@ -550,12 +550,20 @@ func (s *Server) startOp(o *op) {
 	}
 	// fd 3 is one end of a socket pair, not a pipe: a pipe could be opened again by another
 	// process of this user through /proc/<pid>/fd (N6 review)
+	// both ends close-on-exec from the start (created under ForkLock, as os/exec's own pipes are),
+	// so no other child started meanwhile inherits them (review S7); ExtraFiles gives the write
+	// end to this child alone, as its fd 3
+	syscall.ForkLock.RLock()
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fds[0])
+		syscall.CloseOnExec(fds[1])
+	}
+	syscall.ForkLock.RUnlock()
 	if err != nil {
 		s.finishOp(o, "", newErr(ecInternal, "no socket pair for the progress stream", "", false))
 		return
 	}
-	syscall.CloseOnExec(fds[0])
 	pr, pw := os.NewFile(uintptr(fds[0]), "progress-r"), os.NewFile(uintptr(fds[1]), "progress-w")
 	logf, err := os.OpenFile(o.logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {

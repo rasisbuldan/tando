@@ -925,3 +925,20 @@ func TestReviewP3S6Concurrent(t *testing.T) {
 		t.Fatalf("first %v, second %v", env1["error"], env2["error"])
 	}
 }
+
+// review S7: a child started while an operation runs inherits neither end of its stream
+func TestReviewP3S7Inherit(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	e.script("echo phase=running >&3; sleep 3")
+	base, _ := exec.Command("/bin/sh", "-c", "ls /dev/fd").Output()
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d["confirm_token"]})
+	time.Sleep(300 * time.Millisecond)
+	out, err := exec.Command("/bin/sh", "-c", "ls /dev/fd").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != string(base) {
+		t.Fatalf("an unrelated child got more descriptors: %q, before %q", out, base)
+	}
+}
