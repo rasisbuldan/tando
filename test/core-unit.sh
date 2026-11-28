@@ -617,5 +617,47 @@ check "U18t a wake whose count cannot be taken (lock timeout) is refused, never 
 check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^ReloadPropagatedFrom=nftables.service" "$ROOT/server/tando-agent" && grep -q "^ExecReload=-\$AGENT fw-sync" "$ROOT/server/tando-agent"'
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
+# ---- B1 prov_detect: tando's own .tando/ (made without its .gitignore by target_guard, dir_lock,
+# a failed build, --ref's cache) is not an uncommitted file
+pd() { # -> PROV_N of a committed tree holding a bare .tando/
+  rm -rf "${T:?}/pd"; mkdir -p "$T/pd/.tando"
+  (cd "$T/pd" && export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid &&
+    git init -q -b main . && echo a > a.txt && git add -A && git commit -q -m m && echo t > .tando/target && [ -z "${1:-}" ] || echo x > "$1" &&
+    "$BASH" -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N")
+}
+check "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
+check "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
+
+# ---- B2 a migration done by a deploy that then failed (its release dropped, state kept) still
+# makes a rollback warn: the client's check of the agent's "migx" row (the row itself: srv/status
+# TestMigxRows, test/e2e-data.sh M10b)
+rs() { # rows... -> the client's schema warning for `rollback` (current = the first rel row)
+  printf "%b" "$1" > "$T/fx"
+  # shellcheck disable=SC2016
+  "$BASH" -c 'eval "$1"; APP=a TMPD=$2 YES=1; note() { echo "$*"; }; agent_raw() { cat "$TMPD/fx"; }
+    rollback_schema_check' _ "$(sed -n '/^rollback_schema_check() {/,/^}/p' "$ROOT/bin/tando")" "$T" 2>&1
+}
+# shellcheck disable=SC2034  # (read in the check's eval)
+rel='rel\tc\tverified\t1\t1\nrel\tb\tverified\t0\t0\nrel\ta\tverified\t0\t0\n'
+check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d (a deploy that failed"*"tando backup restore bk-d -a a"* ]]'
+warns() { [[ $(rs "$1") == *"is newer than the code"* ]]; }
+check "U41c a dropped release made on the target itself (after = b, target b) warns; made on an older one (after = a) does not" eval 'warns "${rel}migx\td\tbk-d\tb\n" && ! warns "${rel}migx\td\tbk-d\ta\n"'
+check "U41d without a migx row there is no warning; a mig row of the current release is one" eval '! warns "$rel" && warns "${rel}mig\tc\tyes\tbk-c\n"'
+# after a rollback: C, A (current), Z; X ran on A and was dropped, its after is A (migbase), not the newer C
+# shellcheck disable=SC2034  # (read in the check's eval)
+relc='rel\tC\tverified\t0\t0\nrel\tA\tverified\t1\t1\nrel\tZ\tverified\t0\t0\n'
+check "U41f a failed deploy made on the current release after a rollback (after = A, listed above it: C) warns for a rollback to Z" \
+  eval 'warns "${relc}migx\tX\tbk-x\tA\n" && ! warns "$relc"'
+check "U41e the warning says a dropped release is no longer listed" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"a deploy that failed, so it is no longer listed"* && $(rs "${rel}mig\tc\tyes\tbk-c\n") != *"no longer listed"* ]]'
+
+# ---- B4 the pre-deploy backup failure offers --force / release_backup = off only with a release command (prerel is 0 or 1: test its value, not its emptiness)
+check "U42 run-activation's backup failure hint is conditional on prerel being 1" eval '
+  ! grep -q "prerel:+ (tando up --force" "$ROOT/server/tando-agent" && grep -q "((prerel)) && echo \" (tando up --force goes on" "$ROOT/server/tando-agent"'
+
+# ---- B6 the symlink checks compare with the resolved release directory (a symlinked /opt/tando/apps)
+# shellcheck disable=SC2034  # (read in the check's eval)
+b6pat='== "$(readlink -f "$rel")/'
+check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

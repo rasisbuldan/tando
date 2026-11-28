@@ -1399,23 +1399,27 @@ Example: `tando ssh shop -- node scripts/migrate.js`
 Example: `tando cheat`
 
 ### addon
-`tando addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure]` ·
+`tando addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure] [--allow-downgrade]` ·
 `tando addon uninstall dashboard` · `tando addon status`. The dashboard (`addons/dashboard`) is not in
 the main archive: it ships as its own release asset, `tando-dash-<v>-<darwin-universal|linux-amd64|
-linux-arm64>.tar.gz` with a `.sha256`, built by `scripts/release-dashboard.sh`.
+linux-arm64>.tar.gz` with a `.sha256` and a `.sig`, built by `scripts/release-dashboard.sh`.
 - `install` downloads the asset of this client's version (or `--version V`) for this OS and CPU from
   the GitHub release of the same repository as `install.sh`, or takes `--from` (a path, `file://` or
-  `https://`; plain `http://` only with `--insecure`). It refuses to go on when the checksum does not
-  match, or when there is none: the `.sha256` next to the archive, or `--sha256 HEX` (which wins).
-  Nothing is unpacked before the checksum is right; names outside the archive's directory and links
-  are refused; the new `tando-dash` must run (`--version`) before anything is put in place.
+  `https://`; plain `http://` only with `--insecure`). The archive must carry a signature (`.sig`
+  next to it, checked with the release keys in `lib/release-keys`), or come with `--sha256 HEX` from
+  a place you trust; a `.sha256` file next to it is not read. Nothing is unpacked before that check
+  passes; names outside the archive's directory and links are refused; the new `tando-dash` must run
+  (`--version`) before anything is put in place. An older version than the installed one is refused
+  unless it was named (`--version`, or this client's own) or `--allow-downgrade` is given. A
+  running `tando-dash` is stopped, so the next start is the new one.
   It installs `~/.local/lib/tando-dash/<v>/` with a `current` link, links `~/.local/bin/tando-dash`
   (a file of your own there is not overwritten), and on macOS removes the quarantine attribute from
   the files of the verified archive and from nothing else. Older version directories are removed.
 - `uninstall` stops a running `tando-dash`, removes the binary, its links, `dash.lock` and the
   dashboard's cache files (`ls-all.json`, sessions, idempotency records, last port). Settings, hosts
   and everything else in `~/.config/tando` stay.
-- `status`: the installed version against this client's, and whether `tando-dash` runs (pid, port).
+- `status`: the installed binary's own version against this client's, and whether `tando-dash` runs
+  (pid, port).
 Example: `tando addon install dashboard`
 
 ### dashboard
