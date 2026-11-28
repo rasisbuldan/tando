@@ -362,6 +362,7 @@ sh_run() { # heartbeat(yes|no) key_saved -> the hints (stderr), run twice
     eval "$1"; setup_safety_hints < /dev/null; setup_safety_hints < /dev/null' _ "$(sed -n '/^setup_safety_hints() {/,/^}/p' "$ROOT/lib/cmd-alerts.sh")" 2>&1
 }
 rm -rf "${T:?}/cfg"
+# shellcheck disable=SC2034  # (read in the check's eval)
 sh1=$(sh_run no 0)
 check "U11n no heartbeat: the command is printed (no prompt without a terminal)" eval 'echo "$sh1" | grep -q "tando alerts heartbeat -H demo" && ! echo "$sh1" | grep -q "\[y/N\]"'
 check "U11o an unsaved recovery key: both commands, once per server (twice run, once said)" eval \
