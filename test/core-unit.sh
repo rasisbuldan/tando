@@ -636,11 +636,40 @@ check "U44c an env file from before: its refused names, never a value" \
   eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV SHELLOPTS PS4"
 check "U44d env_edit refuses them before it changes anything" \
   eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
-# every "+" (full privileges) in a unit line the agent writes is followed by $HOOK
-check "U44e every root command of an app's units starts tando-hook" \
-  eval '! grep -nE "Exec[A-Za-z]+=[-@:!|]*\+" "$ROOT/server/tando-agent" | grep -vE "Exec[A-Za-z]+=[-@:!|]*\+(%s|\\\$HOOK) " | grep -q . &&
-        [ "$(grep -cE "Exec[A-Za-z]+=[-@:!|]*\+(%s|\\\$HOOK) " "$ROOT/server/tando-agent")" -ge 7 ] &&
-        ! grep -nE "Exec[A-Za-z]+=[-@:!|]*\+%s" "$ROOT/server/tando-agent" | grep -q "\"\$AGENT\""'
+# every "+" or "!" (root, the unit's env kept) in a unit line tando writes is followed by $HOOK (or %s
+# with "$HOOK" on that line, never "$AGENT"), in every file that writes units; tando-watch's own unit
+# (no app env) is the one exception. A line whose arguments go on the next line fails: fail closed.
+priv_lines() {
+  local f fs=""
+  for f in "$ROOT"/server/*; do [ -f "$f" ] && fs="$fs $f"; done   # (server/legacy is not installed)
+  # shellcheck disable=SC2046,SC2086 # (paths of this tree, no spaces)
+  grep -nE 'Exec[A-Za-z]+=[-@:|+!]*[+!]' $fs \
+    $(find "$ROOT/srv" -name '*.go' ! -name '*_test.go' ! -path '*/tools/*') 2> /dev/null | sed "s#^$ROOT/##"
+}
+priv_bad() { # < lines from priv_lines
+  grep -v '^srv/watch/verbs_install.go:[0-9]*:ExecStartPre=+/bin/mkdir -p -m 0700 /run/tando-watch$' |
+    while IFS= read -r l; do
+      t=${l#*:*:}
+      case $t in *'"$AGENT"'*) echo "$l"; continue;; esac
+      # each privileged Exec in the line: $HOOK, or %s with "$HOOK" among the arguments
+      echo "$t" | grep -oE 'Exec[A-Za-z]+=[-@:|+!]*[+!][^ ]*' | while IFS= read -r e; do
+        case $e in
+          *'=+$HOOK'|*'=-+$HOOK'|*'+$HOOK') ;;
+          *'+%s'|*'!%s') case $t in *'"$HOOK"'*) ;; *) echo "$l";; esac;;
+          *) echo "$l";;
+        esac
+      done
+    done
+}
+check "U44e every root command of an app's units starts tando-hook (+ and !, every file that writes units)" \
+  eval '[ -z "$(priv_lines | priv_bad)" ] && [ "$(priv_lines | grep -c HOOK)" -ge 7 ]'
+# (the check itself: it finds a bare "!" and a "+" without the hook)
+# shellcheck disable=SC2016 # (unit lines as the agent's source has them)
+printf '%s\n' 'server/x:1:x="ExecStartPre=!$AGENT foo"' 'server/x:2:printf "ExecStopPost=+/bin/rm -f %s" "$f"' \
+  'server/x:3:printf "ExecCondition=+%s x\n" "$AGENT"' 'server/x:4:printf "ExecCondition=!!%s x\n" "$HOOK"' \
+  'server/x:5:printf "ExecStartPre=+%s x \\"' 'server/x:6:echo "ExecStartPre=+$HOOK fw-ctr $A"' > "$T/u44f"
+check "U44f the check finds a bare !, a + without the hook, \$AGENT, arguments on the next line" \
+  eq "$(priv_bad < "$T/u44f" | cut -d: -f2 | tr '\n' ' ')" "1 2 3 5 "
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

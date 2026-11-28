@@ -47,12 +47,12 @@ check "HE1d a staged env (an app not created yet) refuses it ($o)" \
 check "HE1e NODE_OPTIONS, PYTHONPATH, MALLOC_ARENA_MAX, ENV and LD_LIBRARY_PATH are still an app's to set (rc=$rc)" eval '[ $rc = 0 ]'
 
 # ---- HE2. the units ------------------------------------------------------------------------------
-# every line of a unit of hk with "+" (full privileges) among its prefixes
-plus=$(srv "grep -hE '^Exec[A-Za-z]+=[-@:!|]*\\+' /etc/systemd/system/tando-hk.service /etc/systemd/system/tando-hk_job-*.service")
+# every line of a unit of hk with "+" or "!" (root, with the unit's env) among its prefixes
+plus=$(srv "grep -hE '^Exec[A-Za-z]+=[-@:|+!]*[+!]' /etc/systemd/system/tando-hk.service /etc/systemd/system/tando-hk_job-*.service")
 echo "$plus" | sed 's/^/  /' >&2
 check "HE2a the app's units have root commands (wake, stop, job)" eval '[ "$(echo "$plus" | grep -c .)" -ge 6 ]'
 check "HE2b each of them is /opt/tando/bin/tando-hook" \
-  eval '! echo "$plus" | grep -vqE "^Exec[A-Za-z]+=[-@:!|]*\\+/opt/tando/bin/tando-hook "'
+  eval '! echo "$plus" | grep -vqE "^Exec[A-Za-z]+=[-@:|+!]*[+!]/opt/tando/bin/tando-hook "'
 check "HE2c tando-hook is a static binary (the loader never runs in it)" \
   eval 'srv "ldd /opt/tando/bin/tando-hook 2>&1" | grep -q "not a dynamic executable"'
 
@@ -83,7 +83,9 @@ check "HE3a the app woke on a request with that env ($c1), its mark came and wen
 check "HE3b a job ran with that env: its run is in the history" eval 'grep -q "^job tick: " "$E/job.out" && srv "sudo test -s $AD/jobhist/tick"'
 # tando ssh (its credential file removed as root when it ends)
 "$R" ssh hk -- true < /dev/null > "$E/ssh.out" 2>&1; rc=$?
-check "HE3c tando ssh -- true ran with that env (rc=$rc)" eval '[ $rc = 0 ]'
+shell_gone() { ! srv 'sudo ls /run/tando/shell/ 2> /dev/null' | grep -q '^hk\.'; }
+check "HE3c tando ssh -- true ran with that env (rc=$rc), its stored command removed (shell-done)" \
+  eval '[ $rc = 0 ] && t_until 10 shell_gone'
 srv 'sudo cat /run/hke-root.log 2> /dev/null; sudo ls -l /run/ | grep hke-' | sed 's/^/  root: /' >&2
 check "HE3d nothing ran the app's file as root (BASH_ENV, SHELLOPTS and PS4)" eval '! srv "sudo test -e /run/hke-root.log"'
 check "HE3e no root process of the app's units took the loader's settings (LD_DEBUG_OUTPUT)" \
