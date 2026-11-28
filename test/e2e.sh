@@ -82,7 +82,7 @@ sha256_of() { { shasum -a 256 "$1" 2> /dev/null || sha256sum "$1"; } | cut -d' '
 same_bins() {
   local b f c
   c=$(srv 'uname -m'); case $c in x86_64) c=amd64;; *) c=arm64;; esac
-  for b in tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-gate tando-install-recover; do
+  for b in tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-gate tando-hook tando-install-recover; do
     f=$ROOT/server/$b; [ -f "$f" ] || f=$ROOT/dist/server/linux-$c/$b   # a Go program: the binary for its CPU
     [ "$(srv "sudo sha256sum /opt/tando/bin/$b" | cut -d' ' -f1)" = "$(sha256_of "$f")" ] || return 1
   done

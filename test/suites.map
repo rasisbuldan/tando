@@ -135,6 +135,7 @@ test/fixtures/json/*     ui-test
 test/fixtures/apps/*     ui-test e2e-frameworks
 test/e2e-frameworks.sh   e2e-frameworks lint
 test/e2e-ref.sh          e2e-ref lint
+test/e2e-progress.sh     e2e-progress lint
 test/pty-run.sh          ui-test e2e-top lint
 test/top-pty.py          e2e-top
 test/install-test.sh     install-test lint
@@ -156,6 +157,7 @@ test/e2e-neighbours.sh   e2e-neighbours lint
 test/e2e-guardrails.sh   e2e-guardrails lint
 test/e2e-proxy.sh        e2e-proxy lint
 test/e2e-skew.sh         e2e-skew lint
+test/e2e-hookenv.sh      e2e-hookenv lint
 test/e2e-previewauth.sh  e2e-previewauth lint
 test/e2e-origin.sh       e2e-origin lint
 test/e2e-upgrade.sh      e2e-upgrade lint

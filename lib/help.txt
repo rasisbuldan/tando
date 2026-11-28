@@ -58,9 +58,9 @@ nothing behind on the server.
 Example: cd my-app && tando up
 
 @@ deploy
-flags: -a= -H= --force --yes --wait --dry-run --ref= --clean
+flags: -a= -H= --force --yes --wait --dry-run --ref= --clean --progress-fd=
 args: 0
-usage: tando deploy [-a app] [-H host] [--force] [--yes] [--wait] [--dry-run] [--ref ref] [--clean]
+usage: tando deploy [-a app] [-H host] [--force] [--yes] [--wait] [--dry-run] [--ref ref] [--clean] [--progress-fd N]
 Build here, upload the changes, start the new release on a spare port, check
 its health, switch traffic to it and check again through Caddy; any failure
 rolls back to the release that was live. The new release then has to stay up
@@ -93,12 +93,14 @@ tree warns with the count; require_clean = true in tando.conf, or --clean,
 refuses it instead. --ref <branch|tag|sha> builds a clean temporary checkout of
 that ref (with its own tando.conf; local files such as .env are copied in only
 when build_files lists them) instead of the working tree, and removes it after.
+--progress-fd N (also rollback, restart, stop, start) writes one key=value line
+per step to descriptor N, for tando mcp (docs/COMMANDS.md, "Progress stream").
 Example: tando deploy
 
 @@ rollback
-flags: -a= -H= --yes
+flags: -a= -H= --yes --progress-fd=
 args: 0-2
-usage: tando rollback [app] [id] [-H host] [--yes]
+usage: tando rollback [app] [id] [-H host] [--yes] [--progress-fd N]
 Go back to the previous verified release, or to the release <id> (tando
 releases lists them). app and id may come in either order: a release id
 (20261113-171442) is the id, any other word the app. Undo it with
@@ -196,22 +198,22 @@ pull writes everything to a local file.
 Example: tando logs -f --grep error -i
 
 @@ start
-flags: -a= -H=
+flags: -a= -H= --progress-fd=
 args: 0-1
-usage: tando start [app] [-H host]
+usage: tando start [app] [-H host] [--progress-fd N]
 Start a stopped app. Requests are held while it starts, so none is dropped.
 
 @@ stop
-flags: -a= -H=
+flags: -a= -H= --progress-fd=
 args: 0-1
-usage: tando stop [app] [-H host]
+usage: tando stop [app] [-H host] [--progress-fd N]
 Stop the app. Visitors get 503 "<app> is stopped" until tando start; jobs
 stop too. Nothing is removed.
 
 @@ restart
-flags: -a= -H=
+flags: -a= -H= --progress-fd=
 args: 0-1
-usage: tando restart [app] [-H host]
+usage: tando restart [app] [-H host] [--progress-fd N]
 Restart the app (requests are held meanwhile, so none is dropped).
 
 @@ top
@@ -398,6 +400,9 @@ setup asks first (--yes does not ask). PostgreSQL's memory settings come from
 the server's RAM (max_connections 100 and shared_buffers 15% on 8 GB;
 pg_max_connections=N sets the first); when they change on a server whose apps
 already have databases, they wait for --pg-restart (asked first, as above).
+pg_overcommit=on (opt-in) sets strict memory overcommit (vm.overcommit_memory=2,
+ratio 100: a huge query fails alone instead of the OOM killer resetting every
+connection; host-wide, see docs/COMMANDS.md); pg_overcommit=off removes it.
 Setup also runs pgbouncer on 127.0.0.1:6432; each app moves to it on its next
 deploy (tando help db).
 role=data makes the server a data node: PostgreSQL and pgbouncer for other

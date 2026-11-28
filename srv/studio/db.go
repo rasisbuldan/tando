@@ -87,6 +87,11 @@ type txn struct {
 	user    bool // cancelled by the user (/api/cancel)
 	mu      sync.Mutex
 	stmt    bool // a statement is running (a cancel has something to cancel)
+	// agent mode (agent.go agentPrelude): the expanded db_deny ("schema.name"), and its views
+	// by lowercased name
+	deny      map[string]bool
+	denyViews map[string]string
+	funcs     map[string]bool // the app's own functions, lowercased (agent.go appFunctions)
 }
 
 // ro runs fn inside the studio's read-only transaction on the one connection:
@@ -100,7 +105,15 @@ type txn struct {
 //
 // A connection that misbehaves (a protocol error, a statement that would not stop) is dropped
 // and opened again on the next request.
+//
+// In agent mode the extension gate and db_deny (agent.go agentPrelude) run first, in the same
+// transaction; a refusal there is the request's error and fn does not run.
 func (s *Studio) ro(ctx context.Context, id string, limit time.Duration, fn func(x *txn) error) error {
+	return s.roOpt(ctx, id, limit, true, fn)
+}
+
+// roOpt: ro, with agent mode's prelude only when prelude (GET /api/policy reports instead)
+func (s *Studio) roOpt(ctx context.Context, id string, limit time.Duration, prelude bool, fn func(x *txn) error) error {
 	if !s.c.mu.TryLock() {
 		return errBusy
 	}
@@ -127,7 +140,13 @@ func (s *Studio) ro(ctx context.Context, id string, limit time.Duration, fn func
 		s.c.cmu.Unlock()
 		defer func() { s.c.cmu.Lock(); delete(s.c.running, id); s.c.cmu.Unlock() }()
 	}
-	ferr := fn(x)
+	var ferr error
+	if s.cfg.Agent != nil && prelude {
+		ferr = x.agentPrelude()
+	}
+	if ferr == nil {
+		ferr = fn(x)
+	}
 	x.cancels.Wait() // a cancel still on its way must not hit the ROLLBACK
 	if x.broken {
 		s.c.drop()

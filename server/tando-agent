@@ -10,6 +10,9 @@ umask 022
 
 R=/opt/tando
 AGENT=$R/bin/tando-agent
+# the root commands of an app's units (systemd's "+") start in tando-hook, which runs the agent with a
+# fixed environment: a "+" command keeps the unit's, and an app's unit holds the app's env
+HOOK=$R/bin/tando-hook
 PROXYD=/usr/lib/systemd/systemd-socket-proxyd   # (idle_stop: in the systemd package)
 LOGS=$R/bin/tando-logs      # logging helper (server/tando-logs)
 KEEP=5                 # releases kept per app (current and last_good are always kept too)
@@ -770,7 +773,7 @@ WAKE_DIR=/run/tando-wake
 wake_sock() { echo "$WAKE_DIR/$A.sock"; }
 # wake_mark: there while an idle app's process runs and answers on its port (write_unit); Caddy
 # looks for it to tell a cold start (write_caddy)
-wake_mark() { echo "$WAKE_DIR/$A.up"; }
+wake_mark() { echo "$WAKE_DIR/$A.up"; }   # (tando-hook wake-mark makes and removes it: srv/cmd/tando-hook)
 # svc_restart: restart the app's process (an idle app: stop the proxy and the app, then start the
 # proxy, which starts the app and returns once its port answers)
 svc_restart() {
@@ -1359,7 +1362,7 @@ props() { # port [kind]
     # its slice exists now (the unit's cgroup is made before this runs): the network rules by
     # slice (fw_ctr_load) take its id, which is new when the slice was made again. Fail closed:
     # the unit (the app, its pre-flight, the env check) does not start unless they are loaded
-    echo "ExecStartPre=+$AGENT fw-ctr $A"
+    echo "ExecStartPre=+$HOOK fw-ctr $A"
     printf '%s\n' Type=notify NotifyAccess=all Delegate=yes KillMode=mixed \
       "ExecStop=$AGENT container-stop $A" "MemoryMax=$(mem_cap)" SuccessExitStatus=143 \
       "Environment=PORT=$p" "Slice=$(app_slice)" "OOMScoreAdjust=$(oom_adj)"
@@ -1419,14 +1422,14 @@ write_unit() {
     # mark (wake_mark, as root: +) tells Caddy it runs; it goes when the process stops. Before it
     # starts, the awake governor counts the wake (wake-admit)
     if idle_app; then
-      printf 'ExecCondition=+%s wake-admit %s\n' "$AGENT" "$A"
+      printf 'ExecCondition=+%s wake-admit %s\n' "$HOOK" "$A"
       printf 'ExecStartPost=/bin/bash -c '"'"'for i in {1..%s}; do (exec 3<>/dev/tcp/127.0.0.1/%s) 2> /dev/null && exit 0; sleep 0.1; done; exit 1'"'"'\n' \
         $(( ${C[health_timeout]:-60} * 10 )) "${C[port]}"
-      printf 'ExecStartPost=+/bin/touch %s\nExecStopPost=+/bin/rm -f %s\n' "$(wake_mark)" "$(wake_mark)"
+      printf 'ExecStartPost=+%s wake-mark %s on\nExecStopPost=+%s wake-mark %s off\n' "$HOOK" "$A" "$HOOK" "$A"
     fi
     # (a clean stop resets its start counter, and its journald stops once nothing else of the app
     # runs: idle-stopped)
-    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$AGENT" "$A"; fi
+    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$HOOK" "$A"; fi
     printf 'WorkingDirectory=%s/current\nRestart=on-failure\nRestartSec=2\n' "$D"
     # stop_timeout (default 10 s): how long a stopping process may finish its requests before it
     # is killed; Caddy holds new requests meanwhile (an app that waits for every keep-alive
@@ -3945,12 +3948,18 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       tls=off|tls=internal|tls=auto) H[tls]=${kv#*=};;
       domain_tls=off|domain_tls=internal|domain_tls=auto) H[domain_tls]=${kv#*=};;
       public_port=*) [[ ${kv#*=} =~ ^[0-9]{0,5}$ ]] || die "bad public_port"; H[public_port]=${kv#*=};;
-      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"; H[unit_drop]=${kv#*=};;
+      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"
+        # (without them every command of an app's units would run as root, with the app's env)
+        [[ ,${kv#*=}, =~ ,(User|Group|NoNewPrivileges), ]] && die "unit_drop cannot drop ${BASH_REMATCH[1]}: an app never runs as root"
+        H[unit_drop]=${kv#*=};;
       postgres=yes|podman=yes|python=yes|node=yes) [[ " ${feats[*]-} " == *" ${kv%=yes} "* ]] || feats+=("${kv%=yes}");;
       postgres_version=*) pg_repin "${kv#*=}"; feats+=(postgres);;   # after a manual upgrade (pg_repin)
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
       pg_restart=yes) PG_RESTART_OK=1;;   # tando host setup --pg-restart (asked first): pg_tune may restart
       pg_max_connections=auto) unset 'H[pg_max_connections]';;
+      pg_overcommit=on|pg_overcommit=off) H[pg_overcommit]=${kv#*=};;   # (pg_overcommit: opt-in)
+      studio_mem_high=*) [[ ${kv#*=} =~ ^[1-9][0-9]{1,5}[MG]$ ]] && H[studio_mem_high]=${kv#*=} && studio_mem_high > /dev/null ||
+        die "bad studio_mem_high: 64M to 64G (an agent session's database process, MemoryHigh)";;
       data_pool_max=*|data_conn_per_node=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       data_temp_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}[MG]$ ]] || die "bad data_temp_max (like 8G)"; H[data_temp_max]=${kv#*=};;
       data_timeout_max=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,4}[smh]$ ]] || die "bad data_timeout_max (like 1h)"; H[data_timeout_max]=${kv#*=};;
@@ -4183,6 +4192,7 @@ EOF
     step queries ok "$RT_DETAIL"
   fi
   step apps run
+  env_names_warn   # (first: a later step that fails does not hide it)
   # settings such as tls change every site: re-render them. O(apps), not O(apps squared): the units
   # and sites are written first (only what changed), then one daemon-reload and one Caddy reload
   # for all of them (DR_FLAG, WC_STAGE), and only when something changed
@@ -4198,6 +4208,7 @@ EOF
   done
   DR_FLAG=$drf prio_sync
   DR_FLAG=$drf core_protect
+  [[ ${H[postgres]:-} == yes ]] && pg_overcommit
   [[ -f $drf ]] && { rm -f "$drf"; systemctl daemon-reload; }
   backup_sched_install || die "could not enable the backup queue (tando-backups.timer)"
   drill_sched_install || die "could not set up the restore drill timer (tando-drill.timer)"
@@ -4211,7 +4222,34 @@ EOF
   systemctl is-active -q tando-firewall.service || systemctl start tando-firewall.service ||
     die "tando-firewall.service did not start: sudo journalctl -u tando-firewall -n 20 shows why"
   step apps ok "$n app$( ((n == 1)) || echo s); $CORE_DETAIL"
+  local rold; rold=$(root_lines_old)
+  [[ -z $rold ]] || echo "tando-agent: warning: units still run a root command with the app's env: ${rold//$'\n'/ } (run tando host setup again; tando doctor)" >&2
   echo ok=1
+}
+# root_lines_old: the units with an app's env (EnvironmentFile=) that have a root command ("+" or
+# "!") not started by tando-hook: written by an agent from before it, or by an older one since
+root_lines_old() {
+  local f
+  for f in /etc/systemd/system/tando-*.service; do
+    [[ -f $f && ! -L $f ]] && grep -q '^EnvironmentFile=' "$f" || continue
+    grep -E '^Exec[A-Za-z]+=[-@:|+!]*[+!]' "$f" | grepq -vE "^Exec[A-Za-z]+=[-@:|+!]*[+!]$HOOK( |\$)" && echo "${f##*/}"
+  done
+  return 0
+}
+# env_names_warn: (host setup) an app whose env file holds a name env set refuses now (written
+# before it did): the app and the names on stderr, never a value. Its units no longer pass it to a
+# root command (tando-hook); the app's own processes still get it until it is unset.
+env_names_warn() {
+  local f a nm ef
+  for f in "$R"/apps/*/env "$R"/staged/*/env; do
+    a=${f%/env}; a=${a##*/}
+    valid_app "$a" || continue
+    nm=$(env_refused_names "$f")
+    ef=$(sed -n 's/^env_file=//p' "${f%/env}/app.conf" 2> /dev/null | head -1)
+    if [[ $ef == /* ]]; then ef=$(env_refused_names "$ef"); [[ -z $ef ]] || nm="${nm:+$nm }$ef"; fi
+    [[ -z $nm ]] || echo "tando-agent: warning: the env of $a has $nm, which an app's env may not hold now (no root command reads it; the app's own processes still get it): tando env unset $nm -a $a" >&2
+  done
+  return 0
 }
 
 # write_if_changed file: stdin into file, only when it differs (a re-run touches nothing)
@@ -4381,6 +4419,12 @@ cmd_doctor() {
   if [[ -e $R/bin/.install.pending ]]; then
     row check fail "install" "an install was cut off between files, so some programs on <host> may be old and some new: tando host setup <host> finishes or undoes it"
   fi
+  # units of apps written by an agent from before tando-hook (or an older one since): a root command
+  # there gets the app's env
+  local rold; rold=$(root_lines_old)
+  if [[ -n $rold ]]; then
+    row check fail "root hooks" "$(grep -c . <<< "$rold") unit(s) run a root command with the app's env (${rold//$'\n'/ }): tando host setup <host> rewrites them"
+  else row check ok "root hooks" "every root command of an app's units starts tando-hook"; fi
   for name in agent gate logs metrics watch status daemon offsite host studio; do
     case $name in
       agent) file=$AGENT want=${1:-};;
@@ -4501,6 +4545,8 @@ cmd_doctor() {
     if systemctl is-active -q tando-studio.service; then
       row check ok "studio" "$(studio_rows | awk -F'\t' 'BEGIN { s = "running, no session" } { s = "running, " $2 " session(s), open: " ($3 == "-" ? "none" : $3) } END { print s }')"
     else row check warn "studio" "not running: tando host setup <host>"; fi
+    # (re-review RN6: the test servers' knobs; overcommit=2 lets agents past the memory gate)
+    [[ -f $R/studio.test ]] && row check warn "studio test knobs" "$R/studio.test is for tando's test servers ($(tr -s ' \n' ' ' < "$R/studio.test" | head -c 80)): on any other server, sudo rm $R/studio.test"
   fi
   if [[ -x $R/bin/tando-gate ]]; then   # CI: sshd reads deploy keys as tando-keys (docs/CI.md)
     if getent passwd tando-keys > /dev/null && [[ -f /etc/ssh/sshd_config.d/50-tando-ci.conf ]]; then
@@ -7155,7 +7201,7 @@ cmd_preview_up() { # parent preview [ttl]
     app "$parent"; local -A E=(); env_load E
     # shellcheck disable=SC2034  # PE is read by env_save through its nameref
     for k in "${!E[@]}"; do
-      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
+      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! env_name_refused "$k" && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
         PE[$k]=${E[$k]}; copied=$((copied + 1))
       else skipped=$((skipped + 1)); fi
     done
@@ -7326,12 +7372,84 @@ pg_setup() {
   pg_pin || die "$PG_PIN_ERR"
   pg_protect || die "could not write $PG_DROPIN"
   pg_tune || die "$PG_TUNE_ERR"
+  pg_overcommit
   systemctl enable -q postgresql
   # apps reach only their own database: no default CONNECT on the shared databases
   pgsql -c "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC" -c "REVOKE CONNECT ON DATABASE template1 FROM PUBLIC" ||
     die "could not configure postgresql"
   # (in a subshell: a pgbouncer that cannot be installed is a warning; the apps then connect directly)
   ( pgb_setup ) || echo "tando-agent: pgbouncer could not be set up; apps connect to PostgreSQL directly until host setup sets it up (tando doctor)" >&2
+}
+
+# pg_overcommit (a server with PostgreSQL: an app node with postgres=yes, a data node), opt-in:
+# host setup pg_overcommit=on sets strict memory overcommit, as PostgreSQL's docs advise ("Linux
+# Memory Overcommit"). A backend's huge allocation then fails with "out of memory" in that
+# backend, instead of the OOM killer killing one, after which the postmaster ends every
+# connection and runs crash recovery. vm.overcommit_ratio = 100: the limit is swap + all of RAM.
+# It is host-wide: a process that reserves much more than it uses (Node, Go, the JVM), or the
+# fork of a large one, can now fail with ENOMEM; not measured against tando's apps, hence not a
+# default. Not set when what is committed now is over 80% of that limit, nor in a container (the
+# kernel is the host's). pg_overcommit=off removes the file; unset, nothing is touched (a file an
+# earlier setup wrote stays). The studio's agent mode needs this or its own per-backend
+# MemoryHigh (studio_lower): srv/studio/agent.go hardened.
+PG_OVERCOMMIT_CONF=/etc/sysctl.d/60-tando-postgres.conf
+pg_overcommit() {
+  pg_overcommit_set
+  pg_memory_fact
+}
+# pg_memory_strict: on when the kernel's overcommit is strict now and its limit is no more than
+# RAM + swap (mode 2 with overcommit_ratio = 1000 protects nothing), else off
+pg_memory_strict() {
+  local mode lim ram swap
+  mode=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  read -r lim ram swap < <(awk '/^CommitLimit:/ { l = $2 } /^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } END { print l, m, s }' /proc/meminfo)
+  if [[ $mode == 2 && $lim =~ ^[0-9]+$ && $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ ]] && ((lim <= ram + swap)); then echo on; else echo off; fi
+}
+# pg_memory_fact: PostgreSQL's own record of the server's memory mode, tando.memory_strict in
+# conf.d/tando-memory.conf (reloaded when it changes): the studio's agent mode reads it on every
+# request, as pg_settings shows it from the configuration file (a role's or database's own SET of
+# it has another source and does not count), on this server or on a data node. Written at every
+# host setup; tando doctor says when the kernel no longer matches it (a sysctl changed by hand).
+pg_memory_fact() {
+  local v=${H[postgres_version]:-} f
+  [[ -n $v && -d /etc/postgresql/$v/main/conf.d ]] || return 0
+  f=/etc/postgresql/$v/main/conf.d/tando-memory.conf
+  printf "# written by tando (host setup): the server's memory overcommit (srv/studio agent mode)\ntando.memory_strict = '%s'\n" "$(pg_memory_strict)" |
+    write_if_changed "$f" || { echo "tando-agent: could not write $f" >&2; return 0; }
+  chmod 644 "$f"
+  pgsql -c "SELECT pg_reload_conf()" > /dev/null 2>&1 || true
+}
+pg_overcommit_set() {
+  local f=$PG_OVERCOMMIT_CONF ram swap cas lim cur
+  cur=$(tr -cd 0-9 < /proc/sys/vm/overcommit_memory 2> /dev/null)
+  case ${H[pg_overcommit]:-} in
+    off)
+      [[ -f $f ]] || return 0
+      rm -f "$f"; sysctl -q -w vm.overcommit_memory=0 vm.overcommit_ratio=50 > /dev/null 2>&1
+      echo "tando-agent: strict memory overcommit removed (pg_overcommit=off)" >&2
+      return 0;;
+    on) ;;
+    *) return 0;;
+  esac
+  read -r ram swap cas < <(awk '/^MemTotal:/ { m = $2 } /^SwapTotal:/ { s = $2 } /^Committed_AS:/ { c = $2 } END { print m, s, c }' /proc/meminfo)
+  [[ $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ && $cas =~ ^[0-9]+$ ]] || { echo "tando-agent: could not read /proc/meminfo: strict memory overcommit not set" >&2; return 0; }
+  lim=$((ram + swap))
+  if [[ $cur != 2 ]] && ((cas * 10 > lim * 8)); then
+    echo "tando-agent: strict memory overcommit not set: $((cas / 1024)) MB are committed, over 80% of the $((lim / 1024)) MB it would allow (RAM + swap); add swap (host setup swap=yes) or memory, then host setup again" >&2
+    return 0
+  fi
+  # in a container the kernel is the host's (and every other container's): never set there
+  if systemd-detect-virt -c -q 2> /dev/null; then
+    [[ $cur == 2 ]] || echo "tando-agent: in a container: strict memory overcommit is the host's to set (vm.overcommit_memory=2): not set" >&2
+    return 0
+  fi
+  # (the ratio first: with mode 2 and the default ratio of 50, half of RAM would be the limit)
+  printf '%s\n' "# tando host setup: PostgreSQL on this server (pg_overcommit; docs/COMMANDS.md)" \
+    "vm.overcommit_ratio = 100" "vm.overcommit_memory = 2" > "$f.tmp" && chmod 644 "$f.tmp" && mv -f "$f.tmp" "$f" ||
+    { rm -f "$f.tmp"; echo "tando-agent: could not write $f" >&2; return 0; }
+  sysctl -q -p "$f" > /dev/null 2>&1 ||
+    echo "tando-agent: could not apply $f" >&2
+  return 0
 }
 
 # pg_sizing: PostgreSQL's memory settings from the server's RAM (MemTotal, or the cgroup's limit
@@ -7624,7 +7742,11 @@ pg_host_sync() {
 
 # pg_doctor: rows for tando doctor
 pg_doctor() {
-  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj
+  local ver=${H[postgres_version]:-} port x newer="" pm kid padj kadj fact
+  fact=$(sed -n "s/^tando.memory_strict = '\(on\|off\)'$/\1/p" "/etc/postgresql/$ver/main/conf.d/tando-memory.conf" 2> /dev/null)
+  if [[ -n $fact && $fact != "$(pg_memory_strict)" ]]; then
+    row check warn "memory overcommit" "PostgreSQL's record (tando.memory_strict = $fact) no longer matches the kernel (vm.overcommit_memory changed by hand?): tando host setup <host> records it again"
+  fi
   if pg_isready -q -h 127.0.0.1; then row check ok postgresql "${ver:+$ver/main, }accepting connections"
   else row check fail postgresql "not running: sudo systemctl start postgresql (sudo journalctl -u 'postgresql@*' -n 20 says why)"; fi
   if [[ -z $ver ]]; then
@@ -8379,13 +8501,16 @@ EOF
 # from the studio (application_name). Then it is moved into a scope of its own at the top of the
 # cgroup tree with CPUWeight=1 and IOWeight=1 (against 100 for system.slice, where PostgreSQL and
 # the app's backends are, and for tando.slice, where the apps are): on a busy CPU it gets about 1%,
-# on an idle one all of it. No memory limit on it: an OOM kill of a backend makes the postmaster
-# restart every session of every app; its memory is bounded by its settings (srv/studio). Nice 19
+# on an idle one all of it. No hard memory limit on it (MemoryMax): an OOM kill of a backend makes
+# the postmaster restart every session of every app. An agent session's backend (mem=1, the front's
+# <app>.<pid>.m) gets MemoryHigh (host setup studio_mem_high=, default 256M) and MemorySwapMax=0: above it the kernel
+# reclaims and throttles the backend's allocations instead of killing it, and the studio's clock
+# cancels the statement (srv/studio/agent.go hardened checks that memory.high is set). Nice 19
 # and the idle I/O class besides (the I/O class only counts with BFQ; PostgreSQL 18's io workers
 # do most reads anyway). The scope goes when the backend exits; checked again for every new
 # connection. The studio itself runs at Nice=10, CPUWeight=50.
 studio_lower() {
-  local pid=$1 r=$DB_ROLE v=${H[postgres_version]:-} pm t
+  local pid=$1 mem=${2:-0} r=$DB_ROLE v=${H[postgres_version]:-} pm t high n=5 memp=()
   [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
   pm=$(head -1 "/run/postgresql/$v-main.pid" 2> /dev/null)
   [[ $pm =~ ^[0-9]+$ && $(stat -c %U "/proc/$pid" 2> /dev/null) == postgres ]] || return 1
@@ -8393,10 +8518,32 @@ studio_lower() {
   t=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null)
   [[ $t == "postgres: $v/main: $r $r 127.0.0.1("* ]] || return 1
   [[ $(pgsql -c "SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND usename = '$r' AND datname = '$r' AND application_name LIKE 'tando studio (%'") == 1 ]] || return 1
+  if [[ $mem == 1 ]]; then
+    high=$(studio_mem_high) || return 1
+    # (no swap for it either: above MemoryHigh, reclaim would otherwise swap the backend's own
+    # pages out and let it grow at the disk's speed, filling the host's swap)
+    n=7 memp=(MemoryHigh t "$high" MemorySwapMax t 0)
+  fi
+  # (no memory controller: the scope without MemoryHigh, so the priority holds; the studio then
+  # finds no memory.high and refuses the agent's queries, host_not_hardened)
   busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail "$n" PIDs au 1 "$pid" Slice s -.slice \
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" "${memp[@]}" 0 > /dev/null 2>&1 ||
+  { ((n == 7)) && busctl call -- org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     StartTransientUnit 'ssa(sv)a(sa(sv))' "tando-$A-studiodb-$pid.scope" fail 5 PIDs au 1 "$pid" Slice s -.slice \
-    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 || return 1
+    CPUWeight t 1 IOWeight t 1 Description s "tando studio $A: its database process" 0 > /dev/null 2>&1 &&
+    echo "tando-agent: no MemoryHigh for the studio's database process $pid ($A): agents' queries stay refused" >&2; } || return 1
   renice -n 19 -p "$pid" > /dev/null 2>&1 && ionice -c 3 -p "$pid" > /dev/null 2>&1
+}
+# studio_mem_high: an agent session's backend's MemoryHigh in bytes (host setup studio_mem_high=,
+# 64M to 64G, default 256M)
+studio_mem_high() {
+  local v=${H[studio_mem_high]:-256M}
+  [[ $v =~ ^([1-9][0-9]{1,5})([MG])$ ]] || return 1
+  local n=${BASH_REMATCH[1]}
+  [[ ${BASH_REMATCH[2]} == G ]] && n=$((n * 1024))
+  ((n >= 64 && n <= 65536)) || return 1
+  echo $((n * 1048576))
 }
 # db-studio: the per-session verb of older clients
 cmd_db_studio() {
@@ -8426,12 +8573,14 @@ cmd_db_studio_code() {
 # db-studio-lower: (tando-studio-lower.service) every <app>.<pid> the front dropped in lower/
 cmd_db_studio_lower() {
   need_root
-  local f n a pid
+  local f n a pid mem
   for f in "$STUDIO_RUN"/lower/*; do
     [[ -f $f ]] || continue
-    n=${f##*/}; rm -f "$f"; a=${n%.*} pid=${n##*.}
+    n=${f##*/}; rm -f "$f"; mem=0
+    [[ $n == *.m ]] && { mem=1; n=${n%.m}; }   # (an agent session's backend: MemoryHigh too)
+    a=${n%.*} pid=${n##*.}
     valid_app "$a" && [[ -f $R/apps/$a/app.conf ]] || continue
-    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" ) ||
+    ( app "$a"; DB_ROLE=$(db_role); studio_lower "$pid" "$mem" ) ||
       echo "tando-agent: warning: could not lower the priority of the studio's database process $pid ($a)" >&2
   done
   return 0
@@ -8484,7 +8633,7 @@ cmd_db_studio_stop() { # [app]: end the app's helpers; without one every token a
 # shell-put <app>: the command of `tando ssh <app> -- cmd` arrives hex-encoded on stdin (never in
 # an argv: sudo's and systemd-run's command lines are readable in /proc) and waits in a root-only
 # file under /run/tando/shell; `shell <app> @<token>` hands it to the unit as a credential
-SHELL_Q=/run/tando/shell
+SHELL_Q=/run/tando/shell   # (tando-hook shell-done removes a command from it: srv/cmd/tando-hook)
 cmd_shell_put() {
   need_root; app "$1"
   local hex="" t f
@@ -8541,7 +8690,7 @@ cmd_shell() {
     # sudo, systemd-run or bash carries it; the file goes when the unit stops
     # shellcheck disable=SC2016 # expanded by the shell inside the unit
     exec systemd-run --quiet "$mode" --wait --collect --unit="tando-$A-shell-$$" \
-      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+/bin/rm -f $qf" \
+      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+$HOOK shell-done $A ${hex#@}" \
       /bin/bash --norc --noprofile -c '. "$CREDENTIALS_DIRECTORY/cmd"'
   fi
   if [[ -n $cmd ]]; then
@@ -8966,6 +9115,33 @@ env_save() { # array [file, default $D/env]
   rm -f "$tmp"; return 1
 }
 
+# env_name_refused name: not allowed in an app's env, whatever the value. This list is not the
+# boundary: tando-hook is (no root command of an app's units gets the app's env, and as_app_unit,
+# exec_container read it as data only). It holds the names no app needs that steer bash (its startup
+# file, options and function imports, how it splits and globs: a root bash script's, were one ever
+# to get the env again), and the values systemd gives a stop command, which an env file overrides
+# and tando-hook passes on to job-end and idle-stopped. The loader's names (LD_PRELOAD for jemalloc,
+# LD_LIBRARY_PATH for vendored libraries), PATH, NODE_OPTIONS, PYTHONPATH, ENV, MALLOC_* stay the
+# app's: they reach only its own processes, which run as its user.
+env_name_refused() {
+  case $1 in
+    BASH_ENV|BASH_FUNC_*|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE) return 0;;
+    SERVICE_RESULT|EXIT_CODE|EXIT_STATUS) return 0;;
+  esac
+  return 1
+}
+# env_refused_names file: the names in it that env_name_refused refuses (names only, never a
+# value), space-separated
+env_refused_names() {
+  local line k out=""
+  [[ -f $1 && ! -L $1 ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == *=* ]] || continue
+    k=${line%%=*}; k=${k#export }; k=${k//[[:space:]]/}
+    [[ $k =~ ^[A-Za-z0-9_%]{1,64}$ ]] && env_name_refused "$k" && out+=" $k"
+  done < <(head -c 1048576 -- "$1" 2> /dev/null)   # (bounded: an adopted file may be the app's)
+  echo "${out# }"
+}
 protected_key() {
   case $1 in
     PORT|HOME|TANDO_DATA_DIR|DATABASE_PATH) return 0;;
@@ -9290,6 +9466,7 @@ env_edit() {
         k=${line%%=*}
         [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad key: $k"
         protected_key "$k" && die "$k is set by tando"
+        env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of bash or one systemd sets)"
         no_ctrl "${line#*=}" || die "control characters in the value of $k"
         E[$k]=${line#*=}
       done;;
@@ -9671,10 +9848,10 @@ sync_jobs() {
              printf 'ExecStart=%s run-job %s %s\nWorkingDirectory=%s\nTimeoutStartSec=%s\n' "$AGENT" "$A" "$n" "$(job_dir)" "$to"
              # the run's start and end are recorded by the agent as root (a hook that fails changes
              # nothing: "-"; "+": outside the job's sandbox): the history and the log of the run
-             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$AGENT" "$A" "$n" "$AGENT" "$A" "$n"
+             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$HOOK" "$A" "$n" "$HOOK" "$A" "$n"
              # a time of the timer that passed while a run was still going on is skipped, not run
              # at once when that run ends (job-due: systemd would start the job right away)
-             printf 'ExecCondition=+%s job-due %s %s\n' "$AGENT" "$A" "$n"
+             printf 'ExecCondition=+%s job-due %s %s\n' "$HOOK" "$A" "$n"
              props - job
              echo "# end"
            } > "$f.service.new" && [[ $(tail -1 "$f.service.new") == "# end" ]] &&

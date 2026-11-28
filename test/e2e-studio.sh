@@ -25,7 +25,9 @@
 #       migration's lock wait, no snapshot between requests); S9s/t/i connection slots and the
 #       idle connection; S14 isolation of two apps and the switcher's routes; S15 the picker;
 #       S16 scope: the app's own tables only (no system schema listed or served, every way to a
-#       system relation refused in the editor, the demo's tables and everyday SQL still work)
+#       system relation refused in the editor, the demo's tables and everyday SQL still work);
+#       S17 agent mode (the MCP's db tools): read-only, db_deny through partitions, views and
+#       matviews, sleep and advisory locks, the timeout, extension_not_allowed, one app only)
 # shellcheck disable=SC2034 # (values set here are read inside the eval strings of checks)
 set -u
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -51,7 +53,7 @@ st_start() {
   url=$(grep '^http://127.0.0.1:' "$o" | head -1)
   [ -n "$url" ] || { cat "$o" >&2; return 1; }
   ST_PORT=${url#http://127.0.0.1:}; ST_PORT=${ST_PORT%%/*}; ST_CODE=${url#*#c=}; ST_APP=${ST_CODE#*&app=}; ST_CODE=${ST_CODE%%&*}
-  ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\"}" \
+  ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" \
     "http://127.0.0.1:$ST_PORT/api/session" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
   [ -n "$ST_TOKEN" ]
 }
@@ -174,7 +176,8 @@ st() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@"; }
 U=http://127.0.0.1:$ST_PORT
 check "S2a no token: 401" test "$(st "$U/api/info")" = 401
 check "S2b a wrong token: 401" test "$(st -H 'Authorization: Bearer nope' "$U/api/info")" = 401
-check "S2c the code again (used): 401" test "$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\"}" "$U/api/session")" = 401
+s2c=$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" "$U/api/session")
+check "S2c the code again (used): 401 ($s2c)" test "$s2c" = 401
 check "S2d Host evil.example: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: evil.example:$ST_PORT" "$U/api/info")" = 403
 check "S2e Host of another port: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: 127.0.0.1:1" "$U/api/info")" = 403
 check "S2f Host localhost. (trailing dot): 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: localhost.:$ST_PORT" "$U/api/info")" = 403
@@ -789,6 +792,93 @@ if command -v go > /dev/null 2>&1; then
     eval '[ $ok = 1 ] && grep -q "^--- PASS: TestLive " "$E/live-pgwire.out" && grep -q "^--- PASS: TestLiveReadOnly " "$E/live-studio.out" && grep -q "^--- PASS: TestLiveScope " "$E/live-studio.out"'
   echo "DROP TABLE IF EXISTS studio_live; DROP SEQUENCE IF EXISTS studio_seq;" | pgsu tando_shop > /dev/null
 else skip "S11a Go is not installed here: the live pgwire tests need it"; fi
+
+# ---- S17 agent mode (the MCP's db tools; srv/studio/agent.go) -----------------------------------
+log "S17 agent mode"
+pgsu tando_shop > "$E/s17.seed" <<'SQL'
+CREATE TABLE sess (id int, token text, at date) PARTITION BY RANGE (at);
+CREATE TABLE sess_a PARTITION OF sess FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+INSERT INTO sess VALUES (1, 'tok-agent-canary', '2026-06-01');
+CREATE VIEW sess_v AS SELECT token FROM sess; CREATE MATERIALIZED VIEW sess_mv AS SELECT token FROM sess;
+ALTER TABLE sess OWNER TO tando_shop; ALTER TABLE sess_a OWNER TO tando_shop; ALTER VIEW sess_v OWNER TO tando_shop;
+ALTER MATERIALIZED VIEW sess_mv OWNER TO tando_shop;
+SQL
+SUM17=$(datasum)
+rm -f "$E/s17.in"; mkfifo "$E/s17.in"
+"$R" db studio -a shop --json < "$E/s17.in" > "$E/s17.out" 2> "$E/s17.err" &
+ST_PID=$!
+exec 6> "$E/s17.in"
+T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/s17.out" || ! kill -0 $ST_PID 2> /dev/null'
+ST_PORT=$(sed -n '1s/.*"port":\([0-9]*\).*/\1/p' "$E/s17.out"); c=$(sed -n '1s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+# the memory gate (review B1): host setup did not set strict overcommit (opt-in, pg_overcommit=on),
+# so what makes this server safe for agents is the MemoryHigh the root agent puts on an agent
+# session's own database process (studio_lower), checked by the studio on the scope itself
+srv "test -f /etc/sysctl.d/60-tando-postgres.conf" && s17p=written || s17p=none
+check "S17p without pg_overcommit=on host setup writes no sysctl ($s17p)" test "$s17p" = none
+s17f=$(srv "sudo sh -c 'cat /etc/postgresql/*/main/conf.d/tando-memory.conf'" | sed -n "s/^tando.memory_strict = '\(.*\)'$/\1/p")
+check "S17r PostgreSQL records the server's memory mode for the studio (tando.memory_strict = $s17f, kernel mode $(srv cat /proc/sys/vm/overcommit_memory))" \
+  eval '[ "$s17f" = off ] || [ "$(srv cat /proc/sys/vm/overcommit_memory)" = 2 ]' 
+api /api/session '{"code":"x"}'
+check "S17o a session without mode is refused (400), never the dashboard's by default" test "$CODE" = 400
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' \
+  --data "{\"code\":\"$c\",\"mode\":\"agent\",\"db_deny\":[\"public.sess\"]}" "http://127.0.0.1:$ST_PORT/api/session" |
+  sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*"mode":"agent".*/\1/p')
+check "S17a an agent session opens on the app (mode agent; the app's role reads pg_extension: open question 1)" \
+  eval '[ -n "$ST_TOKEN" ] && q "SELECT count(*) FROM items" 5 && [ "$CODE" = 200 ] && [ -z "$(qerr)" ] && srv "pgrep -af \"tando-studio serve --fd.*--mode agent\"" > /dev/null'
+acode() { jx '%->{error}{code}'; }
+s17scope=$(srv "systemctl list-units --plain --no-legend 'tando-shop-studiodb-*.scope' | awk '{ print \$1 }' | head -1")
+s17high=$([ -n "$s17scope" ] && srv "systemctl show -P MemoryHigh $s17scope")   # lint: allow RL04 a unit name from systemctl
+check "S17n the agent session's database process has MemoryHigh 256M on its scope ($s17scope: $s17high), and the gate passes" \
+  eval '[ "$s17high" = 268435456 ] && api /api/policy && [ "$(jx "%->{hardened}")" = 1 ]'
+# a query that would build about 500 MB in its backend: throttled at MemoryHigh, stopped by the
+# clock, and PostgreSQL's other sessions untouched (no OOM kill, no postmaster restart)
+pm0=$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)
+# (a 500 byte literal per row: it grows faster than the 4 s clock; md5 per row built 50 MB/s, under 256M by then)
+s17l=$(printf '%0500d' 0)
+q "SELECT length(string_agg(a::text || '$s17l', '')) FROM generate_series(1, 4000) a, generate_series(1, 4000) b" 5
+s17t=$(acode)
+# (the scope's cgroup is under its slice: systemd names the path)
+s17cg=$([ -n "$s17scope" ] && srv "systemctl show -P ControlGroup $s17scope")   # lint: allow RL04 a unit name from systemctl
+s17ev=$([ -n "$s17cg" ] && srv "cat /sys/fs/cgroup$s17cg/memory.events 2> /dev/null" | awk '$1 == "high" { print $2 }')   # lint: allow RL04 a cgroup path from systemctl
+check "S17q a query of 1 GB is throttled at MemoryHigh (high events: $s17ev) and stopped ($s17t); the postmaster did not restart" \
+  eval '{ [ "$s17t" = statement_timeout ] || [ "$s17t" = sql ]; } && [ "${s17ev:-0}" -gt 0 ] && [ "$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)" = "$pm0" ] && [ "$(datasum)" = "$SUM17" ]' 
+q "DELETE FROM items" 5; a1=$(acode); q "WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d" 5; a2=$(acode)
+q "COPY items TO STDOUT" 5; a3=$(acode); q "SET statement_timeout = 0" 5; a4=$(acode)
+check "S17b read-only enforced: DELETE, a writing CTE, COPY, SET ($a1 $a2 $a3 $a4)" \
+  eval '[ "$a1 $a3 $a4" = "read_only read_only read_only" ] && [ -n "$a2" ] && [ "$(datasum)" = "$SUM17" ]'
+# (agents run at most 10 queries a minute per app, AgentPerMinute: S17a, q and b used 6; a fresh minute)
+sleep 60
+s17c=""
+for t in "SELECT token FROM sess" "SELECT token FROM sess_a" "SELECT * FROM sess_v" "SELECT * FROM sess_mv" "TABLE sess"; do
+  q "$t" 5; s17c="$s17c$(acode),"; grep -q tok-agent-canary "$E/body" && s17c="${s17c}LEAK,"
+done
+check "S17c a denied table: the parent, its partition, a view and a matview on it are refused ($s17c)" \
+  eval '[ "$s17c" = "scope,scope,scope,scope,scope," ]'
+q "SELECT pg_sleep(1)" 5; a1=$(acode); q "SELECT pg_advisory_lock(42)" 5; a2=$(acode)
+check "S17d sleep and advisory locks refused ($a1 $a2)" eval '[ "$a1 $a2" = "scope scope" ]'
+q "SELECT count(*) FROM items a, items b, items c" 5; a1=$(acode)
+check "S17e a statement past the limit stops with statement_timeout ($a1)" eval '[ "$a1" = statement_timeout ]'
+echo "CREATE EXTENSION dblink" | pgsu tando_shop > /dev/null
+q "SELECT 1" 5; a1=$(acode); a2=$(jx '%->{error}{extension}')
+check "S17f an extension outside the allow-list (dblink) refuses every agent query: extension_not_allowed ($CODE $a1 $a2)" \
+  eval '[ "$CODE" = 403 ] && [ "$a1" = extension_not_allowed ] && [ "$a2" = dblink ]'
+api /api/a/other/query "$(jenc q1 "SELECT 1" 5)"
+check "S17g an agent session reads its own app only ($CODE)" test "$CODE" = 403
+echo "DROP EXTENSION dblink" | pgsu tando_shop > /dev/null
+# the dashboard's session on the same app is unchanged: a code minted on the same forward, mode ro
+printf 'mint shop\n' >&6
+T_UNTIL_STEP=0.2 t_until 15 eval '[ "$(wc -l < "$E/s17.out" | tr -d " ")" -ge 2 ]'
+c=$(sed -n '2s/.*#c=\([A-Za-z0-9_-]*\)&.*/\1/p' "$E/s17.out")
+ST_TOKEN=$(curl -s -m 5 -H 'Content-Type: application/json' --data "{\"code\":\"$c\",\"mode\":\"ro\"}" "http://127.0.0.1:$ST_PORT/api/session" |
+  sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
+q "SELECT token FROM sess" 5
+check "S17h the dashboard's session is unchanged (db_deny and the gate are the agent's only)" \
+  eval '[ "$CODE" = 200 ] && [ -z "$(qerr)" ] && grep -q tok-agent-canary "$E/body"'
+exec 6>&-
+T_UNTIL_STEP=0.2 t_until 20 eval '! kill -0 $ST_PID 2> /dev/null'; kill -TERM "$ST_PID" 2> /dev/null; wait "$ST_PID" 2> /dev/null
+echo "DROP MATERIALIZED VIEW sess_mv; DROP VIEW sess_v; DROP TABLE sess;" | pgsu tando_shop > /dev/null
+knobs "timeout=4 idle-s=8"
+check "S17i nothing left" nothing_left
 
 # ---- S12 doctor ---------------------------------------------------------------------------------
 "$R" doctor > "$E/doctor.out" 2>&1

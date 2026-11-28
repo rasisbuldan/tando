@@ -126,6 +126,15 @@ func (s *Studio) tables(w http.ResponseWriter, r *http.Request) {
 	err := s.ro(r.Context(), "", s.browseLimit(), func(x *txn) error {
 		var err error
 		rows, err = x.query(7, tablesSQL)
+		if err == nil && x.deny != nil { // agent mode: db_deny's relations are not listed
+			keep := rows[:0]
+			for _, t := range rows {
+				if !x.deny[str(t[0])+"."+str(t[1])] {
+					keep = append(keep, t)
+				}
+			}
+			rows = keep
+		}
 		return err
 	})
 	if err != nil {
@@ -168,6 +177,9 @@ func (s *Studio) table(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if rel, err = x.lookup(q.Get("schema"), q.Get("name")); err != nil {
 			return err
+		}
+		if x.deny[rel.Schema+"."+rel.Name] {
+			return &agentRefusal{code: "scope", msg: scopeMsg(rel.Schema+"."+rel.Name, denyWhy)}
 		}
 		idx, err = x.query(4, idxSQL, rel.OID)
 		return err

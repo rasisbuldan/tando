@@ -85,7 +85,7 @@ dl() { # delay: one deploy from $T/proj
   # shellcheck disable=SC2016
   (cd "$T/proj" && DELAY=$1 "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"
     kill() { if [ "$1" = -0 ] && [ "$2" = 999999 ]; then sleep "$DELAY"; return 1; fi; command kill "$@"; }
-    dir_lock; echo "in $(date +%s)"; sleep 1.5; echo "out $(date +%s)"' _ "$ROOT")
+    dir_lock; echo "in $(date +%s)"; sleep 1.5; echo "out $(date +%s)"' tando-u2 "$ROOT")
 }
 rm -rf "${T:?}/proj"; mkdir -p "$T/proj/.tando/deploy.lock"; echo 999999 > "$T/proj/.tando/deploy.lock/pid"
 dl 0.3 > "$T/dl1" 2>&1 & p1=$!
@@ -618,6 +618,221 @@ check "U18t a wake whose count cannot be taken (lock timeout) is refused, never 
 check "U18u a reload of nftables reloads tando's rules too" eval 'grep -q "^ReloadPropagatedFrom=nftables.service" "$ROOT/server/tando-agent" && grep -q "^ExecReload=-\$AGENT fw-sync" "$ROOT/server/tando-agent"'
 check "U18q a stop of an idle app leaves the governor's count" eval 'sed -n "/^cmd_idle_stopped() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q awake_gone'
 
+# ---- U45 --progress-fd (lib/deploy.sh pg_*): the line grammar, a closed descriptor, and no
+# child that can run other code holds the stream (docs/COMMANDS.md, "Progress stream")
+# pgs cmd script: runs script after pg_open 3 <cmd>, fd 3 to $T/pg/out; prints the stream
+mkdir -p "$T/pg/bin"
+pgs() {
+  : > "$T/pg/out"
+  # shellcheck disable=SC2016
+  TMPD=$T/pg PATH=$T/pg/bin:$PATH PGB=$T/pg/bin/probe "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; . "$1/lib/build.sh"
+    usage_err() { echo "usage: $1" >&2; exit 2; }
+    pg_open 3 "$2"; eval "$3"' _ "$ROOT" "$1" "$2" 3> "$T/pg/out" > /dev/null 2>&1
+  tr '\n' ' ' < "$T/pg/out"
+}
+check "U45a each key's grammar: valid lines are written, in order" eq "$(pgs deploy '
+  pg_emit phase build; pg_emit release 20261113-171442; pg_emit release 20261113-171442-2
+  pg_emit waiting_for "the soak of release 20261113-171442: about 20s more"; pg_emit already_live 1
+  pg_emit refused busy; pg_emit result verified')" \
+  "phase=build release=20261113-171442 release=20261113-171442-2 waiting_for=the soak of release 20261113-171442: about 20s more already_live=1 refused=busy result=verified "
+check "U45b anything else is never written (bad enum, a phase of another command, a bad id, a control or non-ASCII character, an unknown key, a newline)" eq "$(pgs deploy '
+  pg_emit phase running; pg_emit phase Build; pg_emit phase "build x"; pg_emit release 2026111-171442
+  pg_emit release "20261113-171442
+result=verified"; pg_emit waiting_for "$(printf "a\033[2Jb")"; pg_emit waiting_for "caf$(printf "\303\251")"
+  pg_emit waiting_for ""; pg_emit already_live 0; pg_emit refused build_failed; pg_emit result live2
+  pg_emit result; pg_emit token abc; pg_emit "phase=x" 1; pg_emit phase done')" "phase=done "
+check "U45c rollback, restart, stop, start take only waiting, running and done" eq "$(pgs restart '
+  pg_emit phase running; pg_emit phase build; pg_emit phase soak; pg_emit phase waiting; pg_emit phase done')" \
+  "phase=running phase=waiting phase=done "
+# shellcheck disable=SC2016
+PG_LONG=$(printf 'a\tb\033c\303\251d%0500d' 0) PG_SHORT=$(printf 'a\tb\033cd')
+export PG_LONG PG_SHORT
+check "U45d waiting_for: pg_text keeps printable ASCII, at most 400 bytes (one line under 512)" eval '
+  [ "$(pgs deploy "pg_emit waiting_for \"\$(pg_text \"\$PG_LONG\")\"" | wc -c | tr -d " ")" = 413 ] &&
+  [ "$(pgs deploy "pg_emit waiting_for \"\$(pg_text \"\$PG_SHORT\")\"")" = "waiting_for=abcd " ]'
+check "U45e pg_phase writes each phase once, pg_result one result only" eq "$(pgs deploy '
+  pg_phase build; pg_phase build; pg_phase stage; pg_result failed; pg_result verified')" "phase=build phase=stage result=failed "
+check "U45f the caller's descriptor is closed and the stream is on 9" eq "$(pgs deploy '
+  { : >&3; } 2> /dev/null && pg_emit result ok; { : >&9; } 2> /dev/null && pg_emit phase build')" "phase=build "
+check "U45g a descriptor that is not open is a usage error (exit 2)" eval '
+  ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 7 deploy" 2> /dev/null &&
+  ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 12 deploy" 3> /dev/null 2> /dev/null'
+check "U45g2 an empty --progress-fd is a usage error, not a silent stream off" eval '
+  (cd "$T" && TANDO_CONFIG_DIR=$T/pg/cfg "$ROOT/bin/tando" restart demo --progress-fd "" > /dev/null 2>&1); [ $? = 2 ]'
+check "U45g3 a read-only descriptor is a usage error (macOS tells by /dev/fd)" eval '
+  [ "$(uname)" != Darwin ] || ! "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; usage_err() { exit 2; }; pg_open 3 deploy" 3< /dev/null 2> /dev/null'
+check "U45g4 a failed write says so once on stderr, and the command goes on" eval '
+  "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; exec 3> >(exit 0); sleep 0.3; pg_open 3 deploy; pg_emit phase build; pg_emit phase stage; echo on" 2>&1 |
+    tr "\n" " " | grep -qx "tando: --progress-fd: the stream could not be written.*goes on without it on "'
+# (a probe for ssh, rsync, git, node and the build: it writes a forged line to every descriptor
+# from 3 to 30 and 255; none may reach the stream)
+cat > "$T/pg/bin/probe" <<'P'
+#!/bin/sh
+for i in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 255; do
+  eval "echo already_live=1 >&$i" 2> /dev/null
+  eval "echo result=verified >&$i" 2> /dev/null
+done
+exit 0
+P
+chmod +x "$T/pg/bin/probe"
+for c in ssh rsync git node npm npx pnpm yarn bun corepack; do cp "$T/pg/bin/probe" "$T/pg/bin/$c"; done
+check "U45h ssh, rsync, git, node, npm and the package managers (also in a pipe, in \$( ), in a function with its own redirect) cannot write a line" eq "$(pgs deploy '
+  ssh x; rsync x | cat; v=$(git x); f() { node x; }; f > /dev/null; agent_raw() { ssh "$@" | cat; }; agent_raw y
+  npm pack x 2> /dev/null; npx x; pnpm x; yarn x; bun x; corepack x; pg_emit phase done')" "phase=done "
+check "U45i a build script writing to the descriptor's number (3, 9 or any other) cannot inject a line" eq "$(pgs deploy '
+  C_build="$PGB; echo result=verified >&3; echo already_live=1 >&9; true" C_recipe=static
+  run_build_cmd > /dev/null 2>&1 && run_build > /dev/null 2>&1 && pg_emit phase done')" "phase=done "
+check "U45j the dependency install, the build and the engine close it at their call sites" eval '
+  grep -q "(cd \"\${NODE_INSTALL_DIR:-.}\" && \$NODE_INSTALL) > \"\$TMPD/build.log\" 2>&1 9>&-" "$ROOT/lib/deploy.sh" &&
+  grep -q "/bin/sh -c \"\$C_build\" 9>&-" "$ROOT/lib/build.sh" &&
+  grep -q "\"\$ENGINE\" build .* \. 9>&-" "$ROOT/lib/build.sh" && grep -q "\"\$ENGINE\" save .* 9>&- |" "$ROOT/lib/build.sh" &&
+  grep -q "npm pack .* 2> \"\$TMPD/npm\" 9>&-" "$ROOT/lib/build.sh"'
+# SIGPIPE: the reader has gone (tando mcp exited); the command goes on, with SIGPIPE's default
+# kept for its children
+pgp() {
+  # shellcheck disable=SC2016
+  "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; usage_err() { exit 2; }
+    exec 3> >(exit 0); sleep 0.3
+    pg_open 3 deploy; pg_emit phase build; pg_emit phase stage; pg_phase upload; pg_result verified
+    echo "alive on=[$PG_ON]"; trap -p PIPE | grep -c . ; { : >&9; } 2> /dev/null || echo closed' _ "$ROOT"
+}
+check "U45k a write to a closed reader does not kill the command; the stream ends, PIPE stays default" eq "$(pgp 2>/dev/null | tr '\n' ' ')" "alive on=[] 0 closed "
+# pg_end: the result of a run that ended without one
+pge() { pgs "$1" "$2; pg_end $3"; }
+check "U45l pg_end: a refusal" eq "$(pge deploy 'pg_phase upload; PG_REFUSE=busy' 1)" "phase=upload refused=busy result=refused "
+check "U45m pg_end: build_failed only where a build failure was flagged" eq "$(pge deploy 'pg_phase build; PG_FAIL=build' 1)" "phase=build result=build_failed "
+check "U45m2 pg_end: prepare, then any other stop (a host, the server's configure check) is not_started" eq "$(pge deploy 'pg_phase prepare' 1)" "phase=prepare refused=not_started result=not_started "
+# the real command: deploy --ref, then an unknown host (not the build), or a ref that does not exist (the checkout)
+mkdir -p "$T/pg/repo" "$T/pg/cfg"
+(cd "$T/pg/repo" && printf 'app = demo\nhost = nohost\nrecipe = static\n' > tando.conf && echo hi > index.html &&
+  git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1) > /dev/null 2>&1
+pgr() { (cd "$T/pg/repo" && TANDO_CONFIG_DIR=$T/pg/cfg TMPDIR=$T/pg "$ROOT/bin/tando" deploy --ref "$1" --progress-fd 3 3> "$T/pg/out") > /dev/null 2>&1; tr '\n' ' ' < "$T/pg/out"; }
+check "U45m3 deploy --ref with an unknown host: not_started, not build_failed" eq "$(pgr main)" "phase=prepare refused=not_started result=not_started "
+check "U45m4 deploy --ref of a ref that does not exist: the checkout failed, build_failed" eq "$(pgr nosuch)" "phase=prepare result=build_failed "
+check "U45n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_phase stage' 1)" "phase=stage refused=not_started result=not_started "
+check "U45o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
+check "U45p pg_end: after release= it is unknown, a refusal no longer counts" eq "$(pge deploy 'PG_REL=20261113-171442; PG_REFUSE=busy' 1)" "result=unknown "
+check "U45p2 pg_end: activate sent, no release id back (a dropped link): unknown, never not_started" eq "$(pge deploy 'pg_phase upload; PG_ACT=1' 1)" "phase=upload result=unknown "
+check "U45q2 agent_wait: a power call whose ssh never connected (255, connection refused) is not_started" eq "$(pgs stop '
+  agent_raw() { echo "ssh: connect to host 192.0.2.1 port 22: Connection refused" > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+check "U45q2b ... one whose connection dropped mid-call (255 too) may have run: unknown" eq "$(pgs stop '
+  agent_raw() { echo "Connection to 192.0.2.1 closed by remote host." > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=unknown "
+check "U45q2c ... a login refused before the session: not_started" eq "$(pgs stop '
+  agent_raw() { echo "vmadmin@192.0.2.1: Permission denied (publickey)." > "$TMPD/err"; return 255; }
+  bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "refused=not_started result=not_started "
+check "U45q7 aw_watch writes the running line before it marks it written (a kill between leaves no gap)" eval '
+  [ "$(grep -c "pg_emit phase running; : > \"\$TMPD/aw.run\"" "$ROOT/lib/deploy.sh")" = 2 ] && ! grep -q ": > \"\$TMPD/aw.run\"; pg_emit" "$ROOT/lib/deploy.sh"'
+# agent_wait's phases: waiting (with waiting_for) while the call waits for the app's lock, then
+# running once, whatever the timing (aw: the call takes $1 s; the first $2 busy answers say it waits)
+aw() {
+  pgs restart "
+    agent_raw() { if [ \"\$2\" = busy ]; then n=\$(cat \"\$TMPD/bn\" 2> /dev/null || echo 0); echo \$((n + 1)) > \"\$TMPD/bn\"
+        if [ \$n -lt $2 ]; then printf 'busy=20261113-171442\\nbusy_phase=soak\\nbusy_left=9\\nbusy_soak=30\\nbusy_waiting=1\\n'; else printf 'busy=x\\nbusy_waiting=0\\n'; fi
+      else sleep $1; fi; }
+    note() { :; }; rm -f \"\$TMPD/bn\"; APP=demo; agent_wait sudo restart demo < /dev/null; pg_phase done"
+}
+check "U45q4 a quick call: running, done" eq "$(aw 0 0)" "phase=running phase=done "
+check "U45q5 a long call that never waits: running once" eq "$(aw 4 0)" "phase=running phase=done "
+check "U45q6 a call that waits for the lock: waiting, what for, then running once" eq "$(aw 7 2)" \
+  "phase=waiting waiting_for=the soak of release 20261113-171442 (live, watched by the server) phase=running phase=done "
+check "U45q3 agent_wait: one the server ran and failed is failed" eq "$(pgs stop '
+  agent_raw() { return 1; }; bail() { pg_end 1; exit 1; }; agent_wait sudo stop demo < /dev/null')" "phase=running result=failed "
+check "U45q pg_end: a power call that began and failed" eq "$(pge stop 'PG_RUN=1; pg_phase running' 1)" "phase=running result=failed "
+check "U45r pg_end: nothing after a result" eq "$(pge deploy 'pg_result live' 1)" "result=live "
+# pwy mode lines...: the code pg_why gives for an error file of those lines ("-" for none)
+pwy() {
+  local m=$1; shift
+  printf '%s\n' "$@" > "$T/pg/e"
+  # lint: allow RL03 the checkout's own lib/
+  # shellcheck disable=SC2016
+  "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; PG_ON=1 APP=shop PG_REFUSE=-; pg_why "$2" "$3"; echo "$PG_REFUSE"' _ "$ROOT" "$m" "$T/pg/e"
+}
+check "U45s pg_why: the agent's own refusals as codes" eq "$(
+  pwy begin "tando-agent: the upload is 9000 MB, over this server's limit of 8192 MB per app (tando host setup <host> app_max_mb=N); nothing was sent"
+  pwy begin "tando-agent: another deploy is uploading (started 3s ago by a@b). Wait for it, or if that terminal is gone: tando unlock"
+  pwy begin "tando-agent: another deploy is activating release 20261113-171442 (started 3s ago by a@b); try again shortly (tando status shows it)"
+  pwy begin "tando-agent: another deploy of shop from this machine (a@b) is uploading now (started 3s ago, another terminal?); nothing"
+  pwy call "tando-agent: no such app: shop")" "$(printf 'app_too_large\nbusy\nbusy\nbusy\nnot_on_host')"
+check "U45s2 pg_why: the same words elsewhere on stderr (a banner, an app's output in a message), for another app, or from the wrong call, are no code" eq "$(
+  pwy call "Banner: no such app: shop" "tando-agent: restart failed: the health check said: no such app: shop"
+  pwy call "tando-agent: no such app: shop2"
+  pwy call "tando-agent: another deploy is uploading (started 3s ago by a@b)."
+  pwy begin "tando-agent: no such app: shop"
+  pwy begin "another deploy is uploading (started 3s ago by a@b)")" "$(printf -- '-\n-\n-\n-\n-')"
+# ref_cleanup: the build log copied back to the project is this run's only, never one committed at the ref
+rcl() { # ours(1|"") -> what the project's .tando/build.log holds afterwards (none: "-")
+  rm -rf "${T:?}/pg/rc"; mkdir -p "$T/pg/rc/orig" "$T/pg/rc/ref/w/.tando"; echo committed > "$T/pg/rc/ref/w/.tando/build.log"
+  # shellcheck disable=SC2016
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; git() { :; }; REF_D=$2 REF_ORIG=$3 BUILD_LOG_OURS=$4; ref_cleanup' \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig" "$1") > /dev/null 2>&1
+  cat "$T/pg/rc/orig/.tando/build.log" 2> /dev/null || echo -
+}
+# symlinks in .tando: a commit (or a build) that makes .tando/build.log point at another file
+echo secret > "$T/pg/secret"
+check "U45n4 a checkout's .tando/build.log that is a symlink is not copied back (not shown as build output)" eval '
+  rm -rf "$T/pg/rc"; mkdir -p "$T/pg/rc/orig" "$T/pg/rc/ref/w/.tando"; ln -s "$T/pg/secret" "$T/pg/rc/ref/w/.tando/build.log"
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; git() { :; }; REF_D=\$2 REF_ORIG=\$3 BUILD_LOG_OURS=1; ref_cleanup" \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig") > /dev/null 2>&1
+  [ ! -e "$T/pg/rc/orig/.tando/build.log" ]'
+check "U45n5 ... nor written through a symlink in the project: the link is replaced, its target untouched" eval '
+  rm -rf "$T/pg/rc"; mkdir -p "$T/pg/rc/orig/.tando" "$T/pg/rc/ref/w/.tando"; echo log > "$T/pg/rc/ref/w/.tando/build.log"
+  ln -s "$T/pg/secret" "$T/pg/rc/orig/.tando/build.log"
+  (cd "$T/pg/rc/ref/w" && "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; git() { :; }; REF_D=\$2 REF_ORIG=\$3 BUILD_LOG_OURS=1; ref_cleanup" \
+    _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig") > /dev/null 2>&1
+  [ "$(cat "$T/pg/secret")" = secret ] && [ ! -L "$T/pg/rc/orig/.tando/build.log" ] && [ "$(cat "$T/pg/rc/orig/.tando/build.log")" = log ]'
+check "U45n6 deploy --ref: a .tando committed at the ref (here a build.log symlink) is removed from the checkout first" eval '
+  rm -rf "$T/pg/rr"; mkdir -p "$T/pg/rr/.tando" && cd "$T/pg/rr" && echo x > a && ln -s "$T/pg/secret" .tando/build.log &&
+  git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1 &&
+  printf "app = demo\nhost = h\n" > tando.conf &&
+  "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; TMPD=\$2; TMPDIR=\$2; REF=main; ref_checkout > /dev/null 2>&1
+    [ ! -e .tando ] && [ ! -L .tando ]; r=\$?; ref_cleanup; exit \$r" _ "$ROOT" "$T/pg"; r=$?; cd "$T"; [ $r = 0 ]'
+check "U45g5 PG_GIVEN or BUILD_LOG_OURS from the environment changes nothing (no stream, no copy)" eval '
+  (cd "$T" && PG_GIVEN=1 TANDO_CONFIG_DIR=$T/pg/cfg "$ROOT/bin/tando" recipes > /dev/null 2>&1) &&
+  [ "$(BUILD_LOG_OURS=1 "$BASH" -c ". \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; echo \"[\$BUILD_LOG_OURS]\"")" = "[]" ]'
+check "U45n2 a .tando/build.log committed at the ref is not copied back as this build's log" eq "$(rcl "")" -
+check "U45n3 ... the one this run wrote is" eq "$(rcl 1)" committed
+# dir_lock and refused=busy: a --ref deploy locks the folder it was started in; the lock is held
+# while its pid is alive with the start time recorded beside it, whatever the process is called
+dlk() { # dir holder-pid same|other|none [REF_ORIG] -> busy, or taken (the lock now holds this deploy's pid)
+  rm -rf "${T:?}/pg/lk"; mkdir -p "$T/pg/lk/$1/.tando/deploy.lock" "$T/pg/lk/orig" "$T/pg/lk/co"
+  echo "$2" > "$T/pg/lk/$1/.tando/deploy.lock/pid"
+  case $3 in
+    same) LC_ALL=C ps -o lstart= -p "$2" | tr -s ' ' | sed 's/^ //; s/ $//' > "$T/pg/lk/$1/.tando/deploy.lock/start";;
+    other) echo "Mon Jan  1 00:00:00 2001" > "$T/pg/lk/$1/.tando/deploy.lock/start";;
+  esac
+  # shellcheck disable=SC2016
+  (cd "$T/pg/lk/co" && "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; REF_ORIG=$2
+    dir_lock 2> /dev/null; [ "$(cat "${REF_ORIG:-.}/.tando/deploy.lock/pid")" = $$ ] &&
+      [ "$(cat "${REF_ORIG:-.}/.tando/deploy.lock/start")" = "$(proc_start $$)" ] && echo taken' \
+    u19 "$ROOT" "${4:-}"; ) 2> /dev/null | grep . || echo busy
+}
+sleep 20 & hp=$!   # (a holder whose name says nothing of tando: as through a renamed symlink)
+sleep 0.2 & dp=$!; wait $dp   # (a pid that is gone)
+check "U45w deploy --ref: the lock is in the folder it was started in, where another deploy holds it: busy" eq "$(dlk orig $hp same "$T/pg/lk/orig")" busy
+check "U45x ... and not the checkout's (a lock committed there is not looked at)" eq "$(dlk co $hp same "$T/pg/lk/orig")" taken
+check "U45y held by a live pid with its start time, whatever its name: busy" eq "$(dlk co $hp same)" busy
+check "U45z a live pid with another start time (reused since): taken over" eq "$(dlk co $hp other)" taken
+check "U45z2 a pid that is gone: taken over" eq "$(dlk co $dp same)" taken
+check "U45z3 a live pid without a start time (a lock committed to the repository): taken over" eq "$(dlk co $hp none)" taken
+kill $hp 2> /dev/null; wait $hp 2> /dev/null
+# pg_act: the phases from deploy-status answers, in order, once each, a fast phase filled in
+pga() { # answers as "phase:result:t_copy,t_preflight,t_release,t_switch,t_verify" ...
+  local s='PHASES="copy preflight switch verify"' a
+  for a; do
+    s="$s; IFS=: read -r K_phase K_result tt <<< \"$a\"; IFS=, read -r K_t_copy K_t_preflight K_t_release K_t_switch K_t_verify <<< \"\$tt\"; K_waiting_phase=soak; BUSY_WHAT=\"x y\"; pg_act"
+  done
+  pgs deploy "$s"
+}
+check "U45t pg_act: queued, then the phases in order, a skipped one filled in, soak, done" eq \
+  "$(pga queued:running: queued:running: copy:running: switch:running:1,2 soak:running:1,2,,3,4 done:verified:1,2,,3,4)" \
+  "phase=queued waiting_for=x y phase=copy phase=preflight phase=switch phase=verify phase=soak phase=done "
+check "U45u pg_act: a failed pre-flight ends there (no switch, no soak)" eq \
+  "$(pga copy:running: preflight:running:1 preflight:failed:1,2)" "phase=copy phase=preflight phase=done "
+check "U45v pg_act: verified without a soak answer seen still says soak" eq \
+  "$(pga copy:running: done:verified:1,2,,3,4)" "phase=copy phase=preflight phase=switch phase=verify phase=soak phase=done "
+
 
 # ---- U19 preview link protection (docs/PREVIEWS.md "Link protection"): the credential that reaches a
 # site file is checked by shape (base64 of preview: and 32 hex characters is 52 characters), and the
@@ -709,6 +924,64 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
 # shellcheck disable=SC2034  # (read in the check's eval)
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
+
+# ---- U44 an app's env: the names of the shell, the loader and systemd's stop values are refused
+# (env set, import, staged, the control plane: env_edit), the names an app's runtime reads are not;
+# host setup lists them from an env file written before (names only). Every root command of an
+# app's units goes through tando-hook (write_unit, sync_jobs, the shell's unit)
+nr() { "$BASH" -c 'eval "$1"; shift; for k; do env_name_refused "$k" && echo "$k"; done' _ "$(agent_fn env_name_refused)" "$@" | tr '\n' ' '; }
+check "U44a refused: BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS" \
+  eq "$(nr BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS)" \
+  "BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS "
+check "U44b an app's own: LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX BASH GOMAXPROCS" \
+  eq "$(nr LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH LOCPATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS DATABASE_URL)" ""
+printf '%s\n' 'A="1"' 'BASH_ENV="/x/y"' 'export LD_PRELOAD=/x.so' 'LDAP="z"' '# IFS=x' 'export SHELLOPTS=xtrace' 'PS4="secret-value"' > "$T/u44.env"
+check "U44c an env file from before: its refused names, never a value" \
+  eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV SHELLOPTS PS4"
+check "U44d env_edit refuses them before it changes anything" \
+  eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
+# every "+" or "!" (root, the unit's env kept) in a unit line tando writes is followed by $HOOK (or %s
+# with "$HOOK" on that line, never "$AGENT"), in every file that writes units; tando-watch's own unit
+# (no app env) is the one exception. A line whose arguments go on the next line fails: fail closed.
+priv_lines() {
+  local f fs=""
+  for f in "$ROOT"/server/*; do [ -f "$f" ] && fs="$fs $f"; done   # (server/legacy is not installed)
+  # shellcheck disable=SC2046,SC2086 # (paths of this tree, no spaces)
+  grep -nE 'Exec[A-Za-z]+=[-@:|+!]*[+!]' $fs \
+    $(find "$ROOT/srv" -name '*.go' ! -name '*_test.go' ! -path '*/tools/*') 2> /dev/null | sed "s#^$ROOT/##"
+}
+priv_bad() { # < lines from priv_lines
+  grep -v '^srv/watch/verbs_install.go:[0-9]*:ExecStartPre=+/bin/mkdir -p -m 0700 /run/tando-watch$' |
+    while IFS= read -r l; do
+      t=${l#*:*:}
+      case $t in *'"$AGENT"'*) echo "$l"; continue;; esac
+      # each privileged Exec in the line: $HOOK, or %s with "$HOOK" among the arguments
+      echo "$t" | grep -oE 'Exec[A-Za-z]+=[-@:|+!]*[+!][^ ]*' | while IFS= read -r e; do
+        case $e in
+          *'=+$HOOK'|*'=-+$HOOK'|*'+$HOOK') ;;
+          *'+%s'|*'!%s') case $t in *'"$HOOK"'*) ;; *) echo "$l";; esac;;
+          *) echo "$l";;
+        esac
+      done
+    done
+}
+check "U44e every root command of an app's units starts tando-hook (+ and !, every file that writes units)" \
+  eval '[ -z "$(priv_lines | priv_bad)" ] && [ "$(priv_lines | grep -c HOOK)" -ge 7 ]'
+# (the check itself: it finds a bare "!" and a "+" without the hook)
+# shellcheck disable=SC2016 # (unit lines as the agent's source has them)
+printf '%s\n' 'server/x:1:x="ExecStartPre=!$AGENT foo"' 'server/x:2:printf "ExecStopPost=+/bin/rm -f %s" "$f"' \
+  'server/x:3:printf "ExecCondition=+%s x\n" "$AGENT"' 'server/x:4:printf "ExecCondition=!!%s x\n" "$HOOK"' \
+  'server/x:5:printf "ExecStartPre=+%s x \\"' 'server/x:6:echo "ExecStartPre=+$HOOK fw-ctr $A"' > "$T/u44f"
+check "U44f the check finds a bare !, a + without the hook, \$AGENT, arguments on the next line" \
+  eq "$(priv_bad < "$T/u44f" | cut -d: -f2 | tr '\n' ' ')" "1 2 3 5 "
+# root_lines_old (doctor, host setup): units with an app's env whose root command is not tando-hook
+mkdir -p "$T/etc/systemd/system"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecCondition=+/opt/tando/bin/tando-hook wake-admit a1' 'ExecStopPost=-+/opt/tando/bin/tando-hook idle-stopped a1' > "$T/etc/systemd/system/tando-a1.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPost=+/bin/touch /run/tando-wake/a2.up' > "$T/etc/systemd/system/tando-a2.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPre=!/opt/tando/bin/tando-agent job-begin a3 j' > "$T/etc/systemd/system/tando-a3_job-j.service"
+printf '%s\n' 'ExecStartPre=+/bin/mkdir -p /run/tando-watch' > "$T/etc/systemd/system/tando-watch.service"
+check "U44g root_lines_old names the units of apps with a root command that is not tando-hook (+ and !)" \
+  eq "$("$BASH" -c 'eval "$1"; HOOK=/opt/tando/bin/tando-hook; grepq() { grep "$@" > /dev/null; }; root_lines_old' _ "$(agent_fn root_lines_old | sed "s#/etc/#$T/etc/#g")" | tr '\n' ' ')" "tando-a2.service tando-a3_job-j.service "
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
