@@ -2,17 +2,16 @@ package offsite
 
 import "testing"
 
-// the same names as tando-agent's env_name_refused (test/core-unit.sh U44a lists them)
-func TestEnvNameRefused(t *testing.T) {
-	for _, k := range []string{"BASH_ENV", "BASH_FUNC_x", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE",
-		"SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS"} {
-		if !envNameRefused(k) {
-			t.Errorf("%s: not refused", k)
+// dr-env leaves out only systemd's stop values (tando-agent env_name_refused refuses them too)
+func TestStopValue(t *testing.T) {
+	for _, k := range []string{"SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS"} {
+		if !stopValue(k) {
+			t.Errorf("%s: kept", k)
 		}
 	}
-	for _, k := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "GCONV_PATH", "ENV", "NODE_OPTIONS", "PYTHONPATH", "PERL5LIB", "PATH", "MALLOC_ARENA_MAX", "LDAP_URL", "BASH", "GOMAXPROCS"} {
-		if envNameRefused(k) {
-			t.Errorf("%s: refused", k)
+	for _, k := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "PATH", "EXIT", "SERVICE"} {
+		if stopValue(k) {
+			t.Errorf("%s: left out", k)
 		}
 	}
 }

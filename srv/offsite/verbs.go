@@ -860,24 +860,21 @@ func (o Offsite) DrEnv(ctx context.Context, w *out.Writer, host, app string) err
 	var left []string
 	for _, l := range envLines(files["config/env"], conf["database"] == "postgres") {
 		k, v, _ := strings.Cut(l, "=")
-		if envNameRefused(k) { // (env-set would refuse the whole env for it)
+		if stopValue(k) { // (env-set would refuse the whole env for it)
 			left = append(left, k)
 			continue
 		}
 		w.KV(k, v)
 	}
 	if len(left) > 0 && o.Stderr != nil {
-		fmt.Fprintf(o.Stderr, "tando-offsite: left out of %s's env: %s (an app's env may not hold them now)\n", app, strings.Join(left, " "))
+		fmt.Fprintf(o.Stderr, "tando-offsite: left out of the env of %s: %s (values systemd sets, never an app's own)\n", app, strings.Join(left, " "))
 	}
 	return nil
 }
 
-// envNameRefused: the names tando-agent's env_name_refused refuses in an app's env (env-set)
-func envNameRefused(k string) bool {
-	switch k {
-	case "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE",
-		"SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS":
-		return true
-	}
-	return strings.HasPrefix(k, "BASH_FUNC_")
+// stopValue: the names systemd sets for a unit's stop commands, which tando-agent refuses in an
+// app's env (env_name_refused). Every other name is restored as it was: one env-set refuses (the
+// shell's names) fails the restore with the agent's message, so nothing changes unseen.
+func stopValue(k string) bool {
+	return k == "SERVICE_RESULT" || k == "EXIT_CODE" || k == "EXIT_STATUS"
 }
