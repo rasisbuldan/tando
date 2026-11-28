@@ -10,6 +10,9 @@ umask 022
 
 R=/opt/tando
 AGENT=$R/bin/tando-agent
+# the root commands of an app's units (systemd's "+") start in tando-hook, which runs the agent with a
+# fixed environment: a "+" command keeps the unit's, and an app's unit holds the app's env
+HOOK=$R/bin/tando-hook
 PROXYD=/usr/lib/systemd/systemd-socket-proxyd   # (idle_stop: in the systemd package)
 LOGS=$R/bin/tando-logs      # logging helper (server/tando-logs)
 KEEP=5                 # releases kept per app (current and last_good are always kept too)
@@ -770,7 +773,7 @@ WAKE_DIR=/run/tando-wake
 wake_sock() { echo "$WAKE_DIR/$A.sock"; }
 # wake_mark: there while an idle app's process runs and answers on its port (write_unit); Caddy
 # looks for it to tell a cold start (write_caddy)
-wake_mark() { echo "$WAKE_DIR/$A.up"; }
+wake_mark() { echo "$WAKE_DIR/$A.up"; }   # (tando-hook wake-mark makes and removes it: srv/cmd/tando-hook)
 # svc_restart: restart the app's process (an idle app: stop the proxy and the app, then start the
 # proxy, which starts the app and returns once its port answers)
 svc_restart() {
@@ -1359,7 +1362,7 @@ props() { # port [kind]
     # its slice exists now (the unit's cgroup is made before this runs): the network rules by
     # slice (fw_ctr_load) take its id, which is new when the slice was made again. Fail closed:
     # the unit (the app, its pre-flight, the env check) does not start unless they are loaded
-    echo "ExecStartPre=+$AGENT fw-ctr $A"
+    echo "ExecStartPre=+$HOOK fw-ctr $A"
     printf '%s\n' Type=notify NotifyAccess=all Delegate=yes KillMode=mixed \
       "ExecStop=$AGENT container-stop $A" "MemoryMax=$(mem_cap)" SuccessExitStatus=143 \
       "Environment=PORT=$p" "Slice=$(app_slice)" "OOMScoreAdjust=$(oom_adj)"
@@ -1419,14 +1422,14 @@ write_unit() {
     # mark (wake_mark, as root: +) tells Caddy it runs; it goes when the process stops. Before it
     # starts, the awake governor counts the wake (wake-admit)
     if idle_app; then
-      printf 'ExecCondition=+%s wake-admit %s\n' "$AGENT" "$A"
+      printf 'ExecCondition=+%s wake-admit %s\n' "$HOOK" "$A"
       printf 'ExecStartPost=/bin/bash -c '"'"'for i in {1..%s}; do (exec 3<>/dev/tcp/127.0.0.1/%s) 2> /dev/null && exit 0; sleep 0.1; done; exit 1'"'"'\n' \
         $(( ${C[health_timeout]:-60} * 10 )) "${C[port]}"
-      printf 'ExecStartPost=+/bin/touch %s\nExecStopPost=+/bin/rm -f %s\n' "$(wake_mark)" "$(wake_mark)"
+      printf 'ExecStartPost=+%s wake-mark %s on\nExecStopPost=+%s wake-mark %s off\n' "$HOOK" "$A" "$HOOK" "$A"
     fi
     # (a clean stop resets its start counter, and its journald stops once nothing else of the app
     # runs: idle-stopped)
-    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$AGENT" "$A"; fi
+    if idle_app; then printf 'ExecStopPost=-+%s idle-stopped %s\n' "$HOOK" "$A"; fi
     printf 'WorkingDirectory=%s/current\nRestart=on-failure\nRestartSec=2\n' "$D"
     # stop_timeout (default 10 s): how long a stopping process may finish its requests before it
     # is killed; Caddy holds new requests meanwhile (an app that waits for every keep-alive
@@ -3945,7 +3948,10 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       tls=off|tls=internal|tls=auto) H[tls]=${kv#*=};;
       domain_tls=off|domain_tls=internal|domain_tls=auto) H[domain_tls]=${kv#*=};;
       public_port=*) [[ ${kv#*=} =~ ^[0-9]{0,5}$ ]] || die "bad public_port"; H[public_port]=${kv#*=};;
-      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"; H[unit_drop]=${kv#*=};;
+      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"
+        # (without them every command of an app's units would run as root, with the app's env)
+        [[ ,${kv#*=}, =~ ,(User|Group|NoNewPrivileges), ]] && die "unit_drop cannot drop ${BASH_REMATCH[1]}: an app never runs as root"
+        H[unit_drop]=${kv#*=};;
       postgres=yes|podman=yes|python=yes|node=yes) [[ " ${feats[*]-} " == *" ${kv%=yes} "* ]] || feats+=("${kv%=yes}");;
       postgres_version=*) pg_repin "${kv#*=}"; feats+=(postgres);;   # after a manual upgrade (pg_repin)
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)
@@ -4183,6 +4189,7 @@ EOF
     step queries ok "$RT_DETAIL"
   fi
   step apps run
+  env_names_warn   # (first: a later step that fails does not hide it)
   # settings such as tls change every site: re-render them. O(apps), not O(apps squared): the units
   # and sites are written first (only what changed), then one daemon-reload and one Caddy reload
   # for all of them (DR_FLAG, WC_STAGE), and only when something changed
@@ -4211,7 +4218,34 @@ EOF
   systemctl is-active -q tando-firewall.service || systemctl start tando-firewall.service ||
     die "tando-firewall.service did not start: sudo journalctl -u tando-firewall -n 20 shows why"
   step apps ok "$n app$( ((n == 1)) || echo s); $CORE_DETAIL"
+  local rold; rold=$(root_lines_old)
+  [[ -z $rold ]] || echo "tando-agent: warning: units still run a root command with the app's env: ${rold//$'\n'/ } (run tando host setup again; tando doctor)" >&2
   echo ok=1
+}
+# root_lines_old: the units with an app's env (EnvironmentFile=) that have a root command ("+" or
+# "!") not started by tando-hook: written by an agent from before it, or by an older one since
+root_lines_old() {
+  local f
+  for f in /etc/systemd/system/tando-*.service; do
+    [[ -f $f && ! -L $f ]] && grep -q '^EnvironmentFile=' "$f" || continue
+    grep -E '^Exec[A-Za-z]+=[-@:|+!]*[+!]' "$f" | grepq -vE "^Exec[A-Za-z]+=[-@:|+!]*[+!]$HOOK( |\$)" && echo "${f##*/}"
+  done
+  return 0
+}
+# env_names_warn: (host setup) an app whose env file holds a name env set refuses now (written
+# before it did): the app and the names on stderr, never a value. Its units no longer pass it to a
+# root command (tando-hook); the app's own processes still get it until it is unset.
+env_names_warn() {
+  local f a nm ef
+  for f in "$R"/apps/*/env "$R"/staged/*/env; do
+    a=${f%/env}; a=${a##*/}
+    valid_app "$a" || continue
+    nm=$(env_refused_names "$f")
+    ef=$(sed -n 's/^env_file=//p' "${f%/env}/app.conf" 2> /dev/null | head -1)
+    if [[ $ef == /* ]]; then ef=$(env_refused_names "$ef"); [[ -z $ef ]] || nm="${nm:+$nm }$ef"; fi
+    [[ -z $nm ]] || echo "tando-agent: warning: the env of $a has $nm, which an app's env may not hold now (no root command reads it; the app's own processes still get it): tando env unset $nm -a $a" >&2
+  done
+  return 0
 }
 
 # write_if_changed file: stdin into file, only when it differs (a re-run touches nothing)
@@ -4381,6 +4415,12 @@ cmd_doctor() {
   if [[ -e $R/bin/.install.pending ]]; then
     row check fail "install" "an install was cut off between files, so some programs on <host> may be old and some new: tando host setup <host> finishes or undoes it"
   fi
+  # units of apps written by an agent from before tando-hook (or an older one since): a root command
+  # there gets the app's env
+  local rold; rold=$(root_lines_old)
+  if [[ -n $rold ]]; then
+    row check fail "root hooks" "$(grep -c . <<< "$rold") unit(s) run a root command with the app's env (${rold//$'\n'/ }): tando host setup <host> rewrites them"
+  else row check ok "root hooks" "every root command of an app's units starts tando-hook"; fi
   for name in agent gate logs metrics watch status daemon offsite host studio; do
     case $name in
       agent) file=$AGENT want=${1:-};;
@@ -7155,7 +7195,7 @@ cmd_preview_up() { # parent preview [ttl]
     app "$parent"; local -A E=(); env_load E
     # shellcheck disable=SC2034  # PE is read by env_save through its nameref
     for k in "${!E[@]}"; do
-      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
+      if [[ ,${PC[preview_env]:-}, == *",$k,"* && $skip != *",$k,"* ]] && ! env_name_refused "$k" && ! preview_env_parents "$k" "${E[$k]}" "$parent"; then
         PE[$k]=${E[$k]}; copied=$((copied + 1))
       else skipped=$((skipped + 1)); fi
     done
@@ -8484,7 +8524,7 @@ cmd_db_studio_stop() { # [app]: end the app's helpers; without one every token a
 # shell-put <app>: the command of `tando ssh <app> -- cmd` arrives hex-encoded on stdin (never in
 # an argv: sudo's and systemd-run's command lines are readable in /proc) and waits in a root-only
 # file under /run/tando/shell; `shell <app> @<token>` hands it to the unit as a credential
-SHELL_Q=/run/tando/shell
+SHELL_Q=/run/tando/shell   # (tando-hook shell-done removes a command from it: srv/cmd/tando-hook)
 cmd_shell_put() {
   need_root; app "$1"
   local hex="" t f
@@ -8541,7 +8581,7 @@ cmd_shell() {
     # sudo, systemd-run or bash carries it; the file goes when the unit stops
     # shellcheck disable=SC2016 # expanded by the shell inside the unit
     exec systemd-run --quiet "$mode" --wait --collect --unit="tando-$A-shell-$$" \
-      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+/bin/rm -f $qf" \
+      -p Description="tando shell $A" "${p[@]}" -p "LoadCredential=cmd:$qf" -p "ExecStopPost=+$HOOK shell-done $A ${hex#@}" \
       /bin/bash --norc --noprofile -c '. "$CREDENTIALS_DIRECTORY/cmd"'
   fi
   if [[ -n $cmd ]]; then
@@ -8966,6 +9006,33 @@ env_save() { # array [file, default $D/env]
   rm -f "$tmp"; return 1
 }
 
+# env_name_refused name: not allowed in an app's env, whatever the value. This list is not the
+# boundary: tando-hook is (no root command of an app's units gets the app's env, and as_app_unit,
+# exec_container read it as data only). It holds the names no app needs that steer bash (its startup
+# file, options and function imports, how it splits and globs: a root bash script's, were one ever
+# to get the env again), and the values systemd gives a stop command, which an env file overrides
+# and tando-hook passes on to job-end and idle-stopped. The loader's names (LD_PRELOAD for jemalloc,
+# LD_LIBRARY_PATH for vendored libraries), PATH, NODE_OPTIONS, PYTHONPATH, ENV, MALLOC_* stay the
+# app's: they reach only its own processes, which run as its user.
+env_name_refused() {
+  case $1 in
+    BASH_ENV|BASH_FUNC_*|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE) return 0;;
+    SERVICE_RESULT|EXIT_CODE|EXIT_STATUS) return 0;;
+  esac
+  return 1
+}
+# env_refused_names file: the names in it that env_name_refused refuses (names only, never a
+# value), space-separated
+env_refused_names() {
+  local line k out=""
+  [[ -f $1 && ! -L $1 ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == *=* ]] || continue
+    k=${line%%=*}; k=${k#export }; k=${k//[[:space:]]/}
+    [[ $k =~ ^[A-Za-z0-9_%]{1,64}$ ]] && env_name_refused "$k" && out+=" $k"
+  done < <(head -c 1048576 -- "$1" 2> /dev/null)   # (bounded: an adopted file may be the app's)
+  echo "${out# }"
+}
 protected_key() {
   case $1 in
     PORT|HOME|TANDO_DATA_DIR|DATABASE_PATH) return 0;;
@@ -9290,6 +9357,7 @@ env_edit() {
         k=${line%%=*}
         [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad key: $k"
         protected_key "$k" && die "$k is set by tando"
+        env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of bash or one systemd sets)"
         no_ctrl "${line#*=}" || die "control characters in the value of $k"
         E[$k]=${line#*=}
       done;;
@@ -9671,10 +9739,10 @@ sync_jobs() {
              printf 'ExecStart=%s run-job %s %s\nWorkingDirectory=%s\nTimeoutStartSec=%s\n' "$AGENT" "$A" "$n" "$(job_dir)" "$to"
              # the run's start and end are recorded by the agent as root (a hook that fails changes
              # nothing: "-"; "+": outside the job's sandbox): the history and the log of the run
-             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$AGENT" "$A" "$n" "$AGENT" "$A" "$n"
+             printf 'ExecStartPre=-+%s job-begin %s %s\nExecStopPost=-+%s job-end %s %s\n' "$HOOK" "$A" "$n" "$HOOK" "$A" "$n"
              # a time of the timer that passed while a run was still going on is skipped, not run
              # at once when that run ends (job-due: systemd would start the job right away)
-             printf 'ExecCondition=+%s job-due %s %s\n' "$AGENT" "$A" "$n"
+             printf 'ExecCondition=+%s job-due %s %s\n' "$HOOK" "$A" "$n"
              props - job
              echo "# end"
            } > "$f.service.new" && [[ $(tail -1 "$f.service.new") == "# end" ]] &&

@@ -710,5 +710,63 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
+# ---- U44 an app's env: the names of the shell, the loader and systemd's stop values are refused
+# (env set, import, staged, the control plane: env_edit), the names an app's runtime reads are not;
+# host setup lists them from an env file written before (names only). Every root command of an
+# app's units goes through tando-hook (write_unit, sync_jobs, the shell's unit)
+nr() { "$BASH" -c 'eval "$1"; shift; for k; do env_name_refused "$k" && echo "$k"; done' _ "$(agent_fn env_name_refused)" "$@" | tr '\n' ' '; }
+check "U44a refused: BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS" \
+  eq "$(nr BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS)" \
+  "BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE SERVICE_RESULT EXIT_CODE EXIT_STATUS "
+check "U44b an app's own: LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX BASH GOMAXPROCS" \
+  eq "$(nr LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH LOCPATH ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS DATABASE_URL)" ""
+printf '%s\n' 'A="1"' 'BASH_ENV="/x/y"' 'export LD_PRELOAD=/x.so' 'LDAP="z"' '# IFS=x' 'export SHELLOPTS=xtrace' 'PS4="secret-value"' > "$T/u44.env"
+check "U44c an env file from before: its refused names, never a value" \
+  eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV SHELLOPTS PS4"
+check "U44d env_edit refuses them before it changes anything" \
+  eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
+# every "+" or "!" (root, the unit's env kept) in a unit line tando writes is followed by $HOOK (or %s
+# with "$HOOK" on that line, never "$AGENT"), in every file that writes units; tando-watch's own unit
+# (no app env) is the one exception. A line whose arguments go on the next line fails: fail closed.
+priv_lines() {
+  local f fs=""
+  for f in "$ROOT"/server/*; do [ -f "$f" ] && fs="$fs $f"; done   # (server/legacy is not installed)
+  # shellcheck disable=SC2046,SC2086 # (paths of this tree, no spaces)
+  grep -nE 'Exec[A-Za-z]+=[-@:|+!]*[+!]' $fs \
+    $(find "$ROOT/srv" -name '*.go' ! -name '*_test.go' ! -path '*/tools/*') 2> /dev/null | sed "s#^$ROOT/##"
+}
+priv_bad() { # < lines from priv_lines
+  grep -v '^srv/watch/verbs_install.go:[0-9]*:ExecStartPre=+/bin/mkdir -p -m 0700 /run/tando-watch$' |
+    while IFS= read -r l; do
+      t=${l#*:*:}
+      case $t in *'"$AGENT"'*) echo "$l"; continue;; esac
+      # each privileged Exec in the line: $HOOK, or %s with "$HOOK" among the arguments
+      echo "$t" | grep -oE 'Exec[A-Za-z]+=[-@:|+!]*[+!][^ ]*' | while IFS= read -r e; do
+        case $e in
+          *'=+$HOOK'|*'=-+$HOOK'|*'+$HOOK') ;;
+          *'+%s'|*'!%s') case $t in *'"$HOOK"'*) ;; *) echo "$l";; esac;;
+          *) echo "$l";;
+        esac
+      done
+    done
+}
+check "U44e every root command of an app's units starts tando-hook (+ and !, every file that writes units)" \
+  eval '[ -z "$(priv_lines | priv_bad)" ] && [ "$(priv_lines | grep -c HOOK)" -ge 7 ]'
+# (the check itself: it finds a bare "!" and a "+" without the hook)
+# shellcheck disable=SC2016 # (unit lines as the agent's source has them)
+printf '%s\n' 'server/x:1:x="ExecStartPre=!$AGENT foo"' 'server/x:2:printf "ExecStopPost=+/bin/rm -f %s" "$f"' \
+  'server/x:3:printf "ExecCondition=+%s x\n" "$AGENT"' 'server/x:4:printf "ExecCondition=!!%s x\n" "$HOOK"' \
+  'server/x:5:printf "ExecStartPre=+%s x \\"' 'server/x:6:echo "ExecStartPre=+$HOOK fw-ctr $A"' > "$T/u44f"
+check "U44f the check finds a bare !, a + without the hook, \$AGENT, arguments on the next line" \
+  eq "$(priv_bad < "$T/u44f" | cut -d: -f2 | tr '\n' ' ')" "1 2 3 5 "
+# root_lines_old (doctor, host setup): units with an app's env whose root command is not tando-hook
+mkdir -p "$T/etc/systemd/system"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecCondition=+/opt/tando/bin/tando-hook wake-admit a1' 'ExecStopPost=-+/opt/tando/bin/tando-hook idle-stopped a1' > "$T/etc/systemd/system/tando-a1.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPost=+/bin/touch /run/tando-wake/a2.up' > "$T/etc/systemd/system/tando-a2.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPre=!/opt/tando/bin/tando-agent job-begin a3 j' > "$T/etc/systemd/system/tando-a3_job-j.service"
+printf '%s\n' 'ExecStartPre=+/bin/mkdir -p /run/tando-watch' > "$T/etc/systemd/system/tando-watch.service"
+check "U44g root_lines_old names the units of apps with a root command that is not tando-hook (+ and !)" \
+  eq "$("$BASH" -c 'eval "$1"; HOOK=/opt/tando/bin/tando-hook; grepq() { grep "$@" > /dev/null; }; root_lines_old' _ "$(agent_fn root_lines_old | sed "s#/etc/#$T/etc/#g")" | tr '\n' ' ')" "tando-a2.service tando-a3_job-j.service "
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
