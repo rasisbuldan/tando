@@ -75,7 +75,7 @@ _tando() {
     stop) subs="" flags="$flags -H -a" args="apps";;
     restart) subs="" flags="$flags -H -a" args="apps";;
     top) subs="" flags="$flags --watch --read-only -H" args="hosts";;
-    env) subs="ls set unset import log" flags="$flags --show --names --json -a -H --note" args="apps";;
+    env) subs="ls set unset import log diff" flags="$flags --show --names --json -a -H --note --with" args="apps";;
     jobs) subs="run log pause resume ls" flags="$flags -H --json -a -n" args="apps";;
     db) subs="psql url studio info" flags="$flags -a -H --show --no-open --json --idle --stop" args="apps";;
     backup) subs="ls now drill restore pull offsite" flags="$flags --json -a -H --yes --show --saved --import --rotate" args="apps";;
@@ -89,7 +89,7 @@ _tando() {
     unlock) subs="" flags="$flags -H -a" args="apps";;
     recipes) subs="" flags="$flags " args="";;
     ci) subs="setup rotate ls revoke github hook" flags="$flags --previews -a -H --ref --repo --branch --node --env --force --remove" args="";;
-    preview) subs="up ls rm password" flags="$flags --branch --ttl -a -H --json --yes" args="";;
+    preview) subs="up ls rm password" flags="$flags --branch --ttl --ref -a -H --json --yes" args="";;
     alerts) subs="enable disable test history set silence notifier rm ls heartbeat backup-ping show notifiers" flags="$flags --watch --json -n -a -H" args="apps";;
     health) subs="" flags="$flags --json -a -H --forget" args="apps";;
     errors) subs="" flags="$flags --since -n --json -a -H --last" args="apps";;
@@ -97,7 +97,7 @@ _tando() {
     audit) subs="" flags="$flags -n -H -a" args="apps";;
     adopt) subs="plan apply undo status site" flags="$flags --health --no-jobs --yes --accept-502 -H --apply" args="apps";;
     help) subs="" flags="$flags " args="";;
-    addon) subs="install uninstall status" flags="$flags --version --from --sha256" args="";;
+    addon) subs="install uninstall status" flags="$flags --version --from --sha256 --allow-downgrade" args="";;
     cheat) subs="" flags="$flags " args="";;
     dashboard) subs="" flags="$flags --no-open --idle --port" args="";;
     go) subs="" flags="$flags --port --key --domain --dns --yes --forget" args="";;

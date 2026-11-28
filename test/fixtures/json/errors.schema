@@ -8,6 +8,7 @@ errors[].kind:null-or-string
 errors[].label:null-or-string
 errors[].last_seen:null-or-number
 errors[].release:null-or-string
+errors[].sample:array
 errors[].series:array
 errors[].series[].count:number
 errors[].series[].t:number

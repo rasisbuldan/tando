@@ -331,6 +331,45 @@ check "U11f the queue's order: a hash of the name, the same each night (not the 
 bw() { "$BASH" -c 'eval "$1"; BACKUP_WINDOW=01:00-05:00; H_w=$2; backup_window' _ "$(agent_fn backup_window | sed 's/\${H\[backup_window\]:-/${H_w:-/')" "$1"; }
 check "U11g backup_window: 01:00-05:00 by default, a bad one is the default" eq "$(bw '') / $(bw 22:30-03:00) / $(bw 25:00-1)" "01:00 05:00 / 22:30 03:00 / 01:00 05:00"
 
+# U11h-m backup_interval (host.conf): daily by default (no timer); else tando-backups-interval.timer
+# with OnBootSec and OnUnitActiveSec of that span, the service running backup-interval
+bi() { # backup_interval value -> what the install leaves (units, systemctl calls in $T/calls)
+  : > "$T/calls"
+  # shellcheck disable=SC2016
+  R=$T H_bi=$1 "$BASH" -c 'eval "$1"; systemctl() { echo "$*" >> "$R/calls"; }; AGENT=/x/tando-agent
+    backup_interval_install; ls "$R/etc/systemd/system" | grep interval | tr "\n" " "' _ \
+    "$(agent_fn backup_interval_ok backup_interval_span backup_interval_install write_if_changed | sed "s#/etc/#$T/etc/#g; s/\${H\[backup_interval\]:-/\${H_bi:-/")"
+}
+rm -rf "${T:?}/etc"; mkdir -p "$T/etc/systemd/system"
+check "U11h backup_interval daily (the default): no interval timer" eq "$(bi daily)" ""
+check "U11i 1h: a timer and a service" eq "$(bi 1h)" "tando-backups-interval.service tando-backups-interval.timer "
+check "U11j ... OnBootSec and OnUnitActiveSec 1h, and no OnCalendar" eval \
+  'grep -qx "OnUnitActiveSec=1h" "$T/etc/systemd/system/tando-backups-interval.timer" && grep -qx "OnBootSec=1h" "$T/etc/systemd/system/tando-backups-interval.timer" &&
+   ! grep -q OnCalendar "$T/etc/systemd/system/tando-backups-interval.timer" && grep -qx "ExecStart=/x/tando-agent backup-interval" "$T/etc/systemd/system/tando-backups-interval.service"'
+check "U11k 30m becomes 30min" eval '[ -n "$(bi 30m)" ] && grep -qx "OnUnitActiveSec=30min" "$T/etc/systemd/system/tando-backups-interval.timer"'
+check "U11l back to daily: the timer is disabled and removed" eq "$(bi daily)" ""
+bok() { "$BASH" -c 'eval "$1"; backup_interval_ok "$2" && echo y || echo n' _ "$(agent_fn backup_interval_ok)" "$1"; }
+check "U11m backup_interval accepts daily, 5m to 59m, 1h to 23h only" eq "$(for v in daily 5m 59m 1h 23h 4m 60m 24h 0h 1d 01h 1h30m '' ' 1h'; do bok "$v"; done | tr -d '\n')" "yyyyynnnnnnnnn"
+
+# U11n-p the end of host setup / go (setup_safety_hints, lib/cmd-alerts.sh): no heartbeat -> the command
+# (never a prompt without a terminal); an unsaved recovery key -> mentioned once per server
+sh_run() { # heartbeat(yes|no) key_saved -> the hints (stderr), run twice
+  R=$T HB=$1 KS=$2 "$BASH" -c 'CFG=$R/cfg TMPD=$R HOST=demo TANDO_HOME=/none; note() { printf "%s\n" "$*" >&2; }
+    kv_read() { local f=$1 k v l w; shift; for k; do printf -v "K_$k" "%s" ""; done
+      while IFS= read -r l; do k=${l%%=*} v=${l#*=}; for w; do [ "$k" = "$w" ] && printf -v "K_$w" "%s" "$v"; done; done < "$f"; }
+    offsite_raw() { printf "configured=1\nencrypt=on\nkey_saved=%s\n" "$KS"; }
+    watch_raw() { [ "$HB" = yes ] && printf "heartbeat\tx\t-\t-\t5\n"; printf "run\tok\n"; }
+    eval "$1"; setup_safety_hints < /dev/null; setup_safety_hints < /dev/null' _ "$(sed -n '/^setup_safety_hints() {/,/^}/p' "$ROOT/lib/cmd-alerts.sh")" 2>&1
+}
+rm -rf "${T:?}/cfg"
+# shellcheck disable=SC2034  # (read in the check's eval)
+sh1=$(sh_run no 0)
+check "U11n no heartbeat: the command is printed (no prompt without a terminal)" eval 'echo "$sh1" | grep -q "tando alerts heartbeat -H demo" && ! echo "$sh1" | grep -q "\[y/N\]"'
+check "U11o an unsaved recovery key: both commands, once per server (twice run, once said)" eval \
+  'echo "$sh1" | grep -q "tando backup offsite key --saved -H demo" && [ "$(echo "$sh1" | grep -c "key --saved")" = 1 ]'
+rm -rf "${T:?}/cfg"
+check "U11p a heartbeat and a saved key: nothing to say" eq "$(sh_run yes 1)" ""
+
 # ---- U12 PostgreSQL for 100 apps (docs/ARCHITECTURE.md, "PostgreSQL"): its memory settings from
 # the server's RAM (pg_sizing: max_connections about 100 on 8 GB, shared_buffers 15%), and the
 # apps' db_pool together checked against max_connections (db_pool_check)
@@ -625,6 +664,48 @@ pa() { printf 'preview_auth = %s\n' "$1" > "$T/pa.conf"; "$BASH" -c '. "$1/lib/u
 check "U19n preview_auth = off is read" eq "$(pa off)" off
 check "U19o preview_auth = on is read" eq "$(pa on)" on
 check "U19p preview_auth = maybe is refused" eval 'pa maybe | grep -q "preview_auth is on or off"'
+
+# ---- B1 prov_detect: tando's own .tando/ (made without its .gitignore by target_guard, dir_lock,
+# a failed build, --ref's cache) is not an uncommitted file
+pd() { # -> PROV_N of a committed tree holding a bare .tando/
+  rm -rf "${T:?}/pd"; mkdir -p "$T/pd/.tando"
+  (cd "$T/pd" && export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid &&
+    git init -q -b main . && echo a > a.txt && git add -A && git commit -q -m m && echo t > .tando/target && [ -z "${1:-}" ] || echo x > "$1" &&
+    "$BASH" -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N")
+}
+check "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
+check "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
+
+# ---- B2 a migration done by a deploy that then failed (its release dropped, state kept) still
+# makes a rollback warn: the client's check of the agent's "migx" row (the row itself: srv/status
+# TestMigxRows, test/e2e-data.sh M10b)
+rs() { # rows... -> the client's schema warning for `rollback` (current = the first rel row)
+  printf "%b" "$1" > "$T/fx"
+  # shellcheck disable=SC2016
+  "$BASH" -c 'eval "$1"; APP=a TMPD=$2 YES=1; note() { echo "$*"; }; agent_raw() { cat "$TMPD/fx"; }
+    rollback_schema_check' _ "$(sed -n '/^rollback_schema_check() {/,/^}/p' "$ROOT/bin/tando")" "$T" 2>&1
+}
+# shellcheck disable=SC2034  # (read in the check's eval)
+rel='rel\tc\tverified\t1\t1\nrel\tb\tverified\t0\t0\nrel\ta\tverified\t0\t0\n'
+check "U41b the client warns for a dropped migrating release and names its backup" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"Release d (a deploy that failed"*"tando backup restore bk-d -a a"* ]]'
+warns() { [[ $(rs "$1") == *"is newer than the code"* ]]; }
+check "U41c a dropped release made on the target itself (after = b, target b) warns; made on an older one (after = a) does not" eval 'warns "${rel}migx\td\tbk-d\tb\n" && ! warns "${rel}migx\td\tbk-d\ta\n"'
+check "U41d without a migx row there is no warning; a mig row of the current release is one" eval '! warns "$rel" && warns "${rel}mig\tc\tyes\tbk-c\n"'
+# after a rollback: C, A (current), Z; X ran on A and was dropped, its after is A (migbase), not the newer C
+# shellcheck disable=SC2034  # (read in the check's eval)
+relc='rel\tC\tverified\t0\t0\nrel\tA\tverified\t1\t1\nrel\tZ\tverified\t0\t0\n'
+check "U41f a failed deploy made on the current release after a rollback (after = A, listed above it: C) warns for a rollback to Z" \
+  eval 'warns "${relc}migx\tX\tbk-x\tA\n" && ! warns "$relc"'
+check "U41e the warning says a dropped release is no longer listed" eval '[[ $(rs "${rel}migx\td\tbk-d\tc\n") == *"a deploy that failed, so it is no longer listed"* && $(rs "${rel}mig\tc\tyes\tbk-c\n") != *"no longer listed"* ]]'
+
+# ---- B4 the pre-deploy backup failure offers --force / release_backup = off only with a release command (prerel is 0 or 1: test its value, not its emptiness)
+check "U42 run-activation's backup failure hint is conditional on prerel being 1" eval '
+  ! grep -q "prerel:+ (tando up --force" "$ROOT/server/tando-agent" && grep -q "((prerel)) && echo \" (tando up --force goes on" "$ROOT/server/tando-agent"'
+
+# ---- B6 the symlink checks compare with the resolved release directory (a symlinked /opt/tando/apps)
+# shellcheck disable=SC2034  # (read in the check's eval)
+b6pat='== "$(readlink -f "$rel")/'
+check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

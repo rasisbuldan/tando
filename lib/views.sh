@@ -1047,6 +1047,52 @@ cmd_env_ls() {
   else ui_box_close "values hidden: tando env ls --show prints them"; fi
 }
 
+# env diff: variable NAMES that differ between a local .env-style file (or another app, --with) and
+# the app. The server compares SHA-256 of the values and answers rows `envdiff <only-left|only-right|
+# differs> <KEY>` plus counts: no value, length or hash comes back, so none can be printed here.
+cmd_env_diff() {
+  resolve 1
+  local lname rname left file k only_l only_r dif same
+  [ -z "$SHOW" ] || usage_err "env diff never prints values" env
+  if [ -n "$WITH" ]; then
+    [ -z "${ARGS[2]:-}" ] || usage_err "env diff takes a file or --with, not both" env
+    case $WITH in [a-z]*) ;; *) usage_err "bad app name for --with: $WITH" env;; esac
+    left=$APP lname=$APP rname=$WITH
+    agent_raw sudo env-diff "$left" "$WITH" < /dev/null > "$TMPD/st" || exit 1
+  else
+    file=${ARGS[2]:-.env}
+    env_import "$file" > "$TMPD/env" || exit 1
+    lname=$file rname=$APP
+    agent_raw sudo env-diff - "$APP" < "$TMPD/env" > "$TMPD/st" || exit 1
+  fi
+  only_l=$(awk -F '\t' '$1 == "envdiff" && $2 == "only-left" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  only_r=$(awk -F '\t' '$1 == "envdiff" && $2 == "only-right" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  dif=$(awk -F '\t' '$1 == "envdiff" && $2 == "differs" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  kv_read "$TMPD/st" same
+  same=${K_same:-0}
+  if [ -n "$JSON" ]; then
+    printf '{"host":%s,"left":%s,"right":%s,"same":%s' "$(json_str "$HOST")" "$(json_str "$lname")" "$(json_str "$rname")" "$same"
+    for k in only_left:"$only_l" only_right:"$only_r" differs:"$dif"; do
+      printf ',"%s":[' "${k%%:*}"
+      printf '%s' "${k#*:}" | awk 'NF { printf "%s\"%s\"", (n++ ? "," : ""), $0 }'
+      printf ']'
+    done
+    printf '}\n'; return 0
+  fi
+  ui_box_open "env diff" "$HOST"
+  if [ -z "$only_l$only_r$dif" ]; then
+    ui_box_line "No difference in names or values ($(plural "$same" variable) the same)"
+  else
+    {
+      printf 'NAME\tWHERE\n'
+      for k in $only_l; do printf '%s\tonly in %s\n' "$k" "$lname"; done
+      for k in $only_r; do printf '%s\tonly in %s\n' "$k" "$rname"; done
+      for k in $dif; do printf '%s\tdiffers\n' "$k"; done
+    } | ui_table "l,l"
+  fi
+  ui_box_close "$same the same; names only: no value, length or hash leaves the server"
+}
+
 # env log: the changelog of the app's env, key NAMES only (the agent never stores a value). Rows from
 # the agent: envlog <n> <epoch> <who> <verb> <note> <added> <changed> <removed> (n: 1 is the newest;
 # names comma-separated, "-" for none). The time is shown in UTC.
@@ -1255,8 +1301,8 @@ watch_fetch() {
 follow_loop() {
   local render=$1 app=${2:-} fifo=$TMPD/live.fifo pid l pre frames=0 last s="sudo -n"
   [ -z "$app" ] || valid_app "$app" || die "bad app name"
-  # (from the dashboard: its audit lines say so, as agent_raw does)
-  [ "${TANDO_FROM:-}" = dashboard ] && [ -z "${DEPLOY_KEY:-}" ] && s="TANDO_FROM=dashboard sudo -n"
+  # (from the dashboard or tando mcp: its audit lines say so, as agent_raw does)
+  s="$(audit_from)sudo -n"
   rm -f "$fifo"
   if ! mkfifo -m 600 "$fifo" 2> /dev/null; then
     [ -n "${FOLLOW_RAW:-}" ] && exit 3

@@ -797,3 +797,36 @@ func TestDiskShareAndWarn(t *testing.T) {
 		}
 	}
 }
+
+// notify_deploys is opt-in (host, or one app); the notices are consumed either way, a failed
+// deploy is not told twice when the agent already sent its rollback notice, and none of it
+// touches an alert's state.
+func TestInboxDeploys(t *testing.T) {
+	f := hostWithHog(t)
+	now := f.now.Unix()
+	put := func(n, body string) { f.write("lib/watch/inbox/"+decimal.Itoa(now)+".hog."+n, body) }
+	put("a1", "deployok\thog\ta1\trelease a1 live (main@0123456, 12.3s)\n")
+	f.ticks(2)
+	if f.countSent("DEPLOYED") != 0 {
+		t.Errorf("off by default: %v", f.sentBodies())
+	}
+	if m, _ := os.ReadDir(f.path("lib/watch/inbox")); len(m) != 0 {
+		t.Errorf("inbox not empty: %v", m)
+	}
+	f.settings("hog.notify_deploys=on")
+	put("a2", "deployok\thog\ta2\trelease a2 live (main@0123456, 12.3s)\n")
+	put("a3", "deployfail\thog\ta3\trelease a3 failed: health check\n")
+	put("a4", "rollbackman\thog\ta4\tnow on a4\n")
+	put("a5", "rollback\thog\ta5\trelease a5 rolled back to a4: health\n")
+	put("a5b", "deployfail\thog\ta5\trelease a5 failed: health\n")
+	f.ticks(2)
+	for _, w := range []string{"DEPLOYED hog: release a2 live (main@0123456, 12.3s)", "DEPLOY FAILED hog: release a3 failed: health check",
+		"ROLLED BACK hog (by hand): now on a4", "ROLLED BACK hog: release a5 rolled back to a4: health"} {
+		if f.countSent(w) != 1 {
+			t.Errorf("%q: %v", w, f.sentBodies())
+		}
+	}
+	if f.countSent("DEPLOY FAILED hog: release a5") != 0 {
+		t.Errorf("told twice: %v", f.sentBodies())
+	}
+}

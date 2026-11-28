@@ -374,8 +374,8 @@ func (x *reqIndex) extend(ctx context.Context, s *segment, st *RollStats) error 
 		if !ok {
 			break
 		}
-		if !ln.EOL && !rolled {
-			break // the line being written: next time
+		if !ln.EOL && (!rolled || lr.Err() != nil) {
+			break // the line being written (or a gzip stream still being written): next time
 		}
 		off := s.Off
 		s.Off += int64(ln.Len)

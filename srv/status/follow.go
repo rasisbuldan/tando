@@ -42,12 +42,12 @@ func (c *Collector) Follow(ctx context.Context, w io.Writer, name string, remote
 			if i == 0 {
 				return ErrNoLive
 			}
-			rows, baseAt = nil, 0 // (the whole status every time until it answers again)
+			rows = nil // (the whole status every time until it answers again)
 		}
 		// the whole status when it is due, and at once when a unit changed state (a stop, a start,
 		// a crash: the release, the alerts and tando's own state word change with it)
 		st := liveStates(rows)
-		if base == nil || now-baseAt >= int64(full/time.Second) || (rows != nil && st != states) {
+		if base == nil || !ok || now-baseAt >= int64(full/time.Second) || (rows != nil && st != states) {
 			var b bytes.Buffer
 			err := c.StatusVia(ctx, &b, name, remote)
 			if err != nil && base == nil {

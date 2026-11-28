@@ -294,3 +294,27 @@ func BenchmarkSampleMinute(b *testing.B) {
 	cpu := time.Duration(r1.Utime.Nano() + r1.Stime.Nano() - r0.Utime.Nano() - r0.Stime.Nano())
 	b.ReportMetric(float64(cpu.Microseconds())/1000/float64(b.N), "cpu-ms/op")
 }
+
+// a sample while tandod is away keeps tandod.x's line count, so the file still rotates
+func TestSelfXLineCountSurvivesAGap(t *testing.T) {
+	h := newXHost(t)
+	cg := "cgroup/system.slice/tandod.service/"
+	h.write(cg+"cpu.stat", "usage_usec 1000000\nuser_usec 1\n")
+	h.write(cg+"memory.stat", "anon 9000000\nfile 4000000\npgmajfault 5\nworkingset_refault_file 50\n")
+	h.m.Self = func() (int64, int64, int64) { return 4242, 10, 100 }
+	for i := 0; i < 3; i++ {
+		h.m.Sample(context.Background())
+		h.now += 60
+	}
+	state := func() raw { return loadRaw(filepath.Join(h.m.Dir, xState)) }
+	if n := state()["sx_lines"]; n != 3 {
+		t.Fatalf("sx_lines %d after 3 samples", n)
+	}
+	os.RemoveAll(filepath.Join(filepath.Dir(h.m.Env.Root), cg))
+	h.m.Self = nil
+	h.m.Sample(context.Background()) // no tandod
+	h.now += 60
+	if n := state()["sx_lines"]; n != 3 {
+		t.Fatalf("sx_lines %d after a sample without tandod, want 3", n)
+	}
+}

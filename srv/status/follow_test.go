@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"tando/srv/internal/decimal"
 	"tando/srv/internal/env"
 )
 
@@ -65,7 +66,7 @@ func TestFollow(t *testing.T) {
 	remote := func(context.Context, string) ([]byte, bool) { fulls++; return []byte(fullRows), true }
 	lv := func(context.Context, string) ([]byte, bool) { lives++; now += 5; return []byte(liveRows), true }
 	w := &frames{n: 14}
-	if err := c.Follow(context.Background(), w, "", remote, lv, time.Millisecond, 60*time.Second); err != nil {
+	if err := c.Follow(context.Background(), w, "nosuch", remote, lv, time.Millisecond, 60*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	out := w.String()
@@ -101,5 +102,33 @@ func TestFollow(t *testing.T) {
 	none := func(context.Context, string) ([]byte, bool) { return nil, false }
 	if err := c.Follow(context.Background(), &b, "", remote, none, time.Millisecond, time.Minute); err != ErrNoLive || b.Len() != 0 {
 		t.Errorf("without live rows: %v, wrote %q", err, b.String())
+	}
+}
+
+// the live loop misses one frame and the whole status then fails too: the patched clock and
+// uptimes must still grow from the last good status, not from the epoch
+func TestFollowLiveGapAndStatusFails(t *testing.T) {
+	now := int64(1_800_000_000)
+	c := &Collector{Env: env.Env{EUID: 0, Now: func() time.Time { return time.Unix(now, 0) }}}
+	fulls := 0
+	remote := func(context.Context, string) ([]byte, bool) {
+		fulls++
+		return []byte(fullRows), fulls == 1
+	}
+	lives := 0
+	lv := func(context.Context, string) ([]byte, bool) {
+		lives++
+		now += 5
+		return []byte(liveRows), lives != 2
+	}
+	w := &frames{n: 4}
+	c.Follow(context.Background(), w, "nosuch", remote, lv, time.Millisecond, 60*time.Second)
+	for _, l := range strings.Split(w.String(), "\n") {
+		if strings.HasPrefix(l, "server\t") {
+			f := strings.Split(l, "\t")
+			if n, _ := decimal.Parse(f[1], 18); n > now+10 {
+				t.Fatalf("the clock ran ahead of now (%d): %q", now, l)
+			}
+		}
 	}
 }

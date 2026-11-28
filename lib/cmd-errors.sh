@@ -23,7 +23,7 @@ cmd_errors() {
   w=$(er_window "$since") || die "bad --since: $since (like 30m, 6h, 24h, 7d)"
   [ "$w" -ge 60 ] && [ "$w" -le 604800 ] || die "--since must be between 1m and 7d"
   local n=$NLINES
-  [ "$n" = 100 ] && n=10
+  [ "$n" = 100 ] && [ -z "${NSET:-}" ] && n=10
   ui_int "$n" && [ "$n" -le 200 ] || die "-n is 1 to 200"
   agent_raw sudo errors "$APP" "$w" "$n" > "$TMPD/er" || exit 1
   if [ -n "$JSON" ]; then er_json "$w"; return; fi
@@ -54,15 +54,34 @@ er_json() {
   er_rows > "$TMPD/er.rows"
   printf '{"host":%s,"app":%s,"errors":' "$(json_str "$HOST")" "$(json_str "$APP")"
   to_json "id:s,count:n,total:n,first_seen:n,last_seen:n,release:s,kind:s,label:s,title:s" < "$TMPD/er.rows" > "$TMPD/er.j"
-  # the series of each group, one line per group in the order of er.rows; spliced in before each
-  # object's closing brace by position (the k-th object gets the k-th line), not by its text
+  # the series and the sample of each group, one line per group in the order of er.rows, spliced in
+  # before each object's closing brace by position (the k-th object gets the k-th line), not by its
+  # text. A line is `[series...],"sample":[...]`. sample: the server's sample lines of the group,
+  # at most 30 of 240 bytes (a cut never splits a UTF-8 character), tabs as spaces, control bytes
+  # gone (agent_raw stripped them; done again here: this is what a program reads); [] where none
   LC_ALL=C awk -F '\t' -v now="$(now)" -v w="$1" '
-    FILENAME == ARGV[1] { if ($1 == "hours" && $2 ~ /^[0-9a-f]+$/) { H[$2] = $3; any = 1 }; next }
-    { if (!any) { print "null"; next }
+    function cut(v,   m, c, need) {
+      if (length(v) > 240) {
+        v = substr(v, 1, 240)
+        if (match(v, /[\300-\377][\200-\277]*$/)) {
+          c = substr(v, RSTART, 1)
+          need = (c >= "\360") ? 4 : (c >= "\340") ? 3 : 2
+          if (RLENGTH < need) v = substr(v, 1, RSTART - 1)
+        }
+      }
+      return v }
+    function js(v) { gsub(/[\001-\037\177]/, " ", v); gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); return "\"" v "\"" }
+    FILENAME == ARGV[1] {
+      if ($1 == "hours" && $2 ~ /^[0-9a-f]+$/) { H[$2] = $3; any = 1 }
+      else if ($1 == "sample" && $2 ~ /^[0-9a-f]+$/ && NS[$2] < 30) {
+        l = $0; sub(/^[^\t]*\t[^\t]*\t/, "", l)
+        SM[$2] = SM[$2] (NS[$2]++ ? "," : "") js(cut(l)) }
+      next }
+    { if (!any) { print "null,\"sample\":[" SM[$1] "]"; next }
       delete C; n = split(H[$1], p, ","); for (i = 1; i <= n; i++) { split(p[i], kv, ":"); C[kv[1] + 0] = kv[2] + 0 }
       t0 = int((now - w) / 3600) * 3600; r = ""
       for (t = t0; t <= now; t += 3600) r = r (r == "" ? "" : ",") sprintf("{\"t\":%d,\"count\":%d}", t, (t in C) ? C[t] : 0)
-      print "[" r "]" }' "$TMPD/er" "$TMPD/er.rows" > "$TMPD/er.s"
+      print "[" r "],\"sample\":[" SM[$1] "]" }' "$TMPD/er" "$TMPD/er.rows" > "$TMPD/er.s"
   er_splice "$TMPD/er.j" "$TMPD/er.s"
   printf '}\n'
 }

@@ -6,7 +6,10 @@ Design note and reference for two features of 0.3.0. Commands: docs/COMMANDS.md 
 ## Preview apps
 
 A preview is a temporary copy of an app for one branch: `<app>-<branch>`, on its own link
-(`<app>-<branch>.<apps_domain>`), made by `tando preview up` or by a pull request in CI.
+(`<app>-<branch>.<apps_domain>`), made by `tando preview up` or by a pull request in CI. `tando ci github --previews` writes the
+GitHub Actions workflow for that: a preview per pull request, one sticky comment with the link,
+removed when the pull request closes (docs/CI.md). `tando preview up --ref <commit>` deploys that
+commit from a clean checkout, so the release records its commit and the branch.
 
 **What it is.** An ordinary tando app (own user, port, unit, Caddy site, deploy history) that the
 server makes from its parent's settings:
@@ -34,6 +37,8 @@ it; `tando env set -a <preview>` sets more), minus `preview_skip`. Never copied,
 production's), `DATABASE_PATH`, `TANDO_DATA_DIR`, `PORT`, `HOME`, and any value that names the
 parent's database role (`tando_<app>`) or its directory. Give a preview a staging database by
 naming a variable that holds one (`STAGING_DATABASE_URL`), or set it on the preview.
+`tando env diff --with <preview>` shows which names the preview lacks, has extra, or holds a different
+value for, against the parent: names only, the comparison made on the server (docs/COMMANDS.md, env).
 The first `up` says how many variables were copied and how many left out. The lists live on the
 server (sent with the parent's deploy), so a CI key gets the same rule.
 

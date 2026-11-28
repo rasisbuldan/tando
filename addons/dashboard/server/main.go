@@ -3,7 +3,8 @@
 //
 //	tando-dash [--no-open] [--idle 30m] [--port N] [--tando PATH]
 //
-// A second tando-dash reuses the running one (dash.lock) and opens a fresh link to it.
+// A second tando-dash reuses the running one (dash.lock) and opens a fresh link to it; when the
+// running one is another version, the new one stops it and takes its place.
 package main
 
 import (
@@ -67,10 +68,22 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
 		return 1
 	}
+	// an older running tando-dash (one that wrote no version is older) gives way to this one; a
+	// newer one, or another build of the same X.Y.Z, is reused (two binaries on disk must not take
+	// turns killing each other)
+	if other != nil && version != "dev" && (other.Version == "" || dash.OlderVersion(other.Version, version)) &&
+		takeOver(other, filepath.Join(cfgDir, "dash.lock")) {
+		lock, other, err = dash.AcquireLock(filepath.Join(cfgDir, "dash.lock"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
+			return 1
+		}
+	}
 	if other != nil {
 		return reuse(other, *noOpen)
 	}
 	defer lock.Release()
+	dash.DashVersion = version
 
 	tando := dash.FindTando(*tandoFlag, cfgDir)
 	lim := dash.NewLimiter(8, 3, 64)
@@ -105,7 +118,8 @@ func run() int {
 		return 1
 	}
 	base := "http://127.0.0.1:" + strconv.Itoa(p) + "/"
-	if err := lock.Write(dash.LockInfo{Pid: os.Getpid(), Port: p, URL: base, Key: key, Started: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+	if err := lock.Write(dash.LockInfo{Pid: os.Getpid(), Port: p, URL: base, Key: key, Started: time.Now().UTC().Format(time.RFC3339),
+		Version: version}); err != nil {
 		fmt.Fprintln(os.Stderr, "tando-dash: "+err.Error())
 		return 1
 	}
@@ -177,6 +191,70 @@ func listen(cfgDir string, port int) (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
+// takeOver: an older tando-dash runs (an upgrade): stop it, so this one serves. It
+// finishes like on SIGTERM (a write's child keeps running in its own process group and is
+// reattached by this one). true when it is gone; false leaves it running (reuse it then).
+func takeOver(li *dash.LockInfo, lockPath string) bool {
+	if li.Pid <= 1 || li.Pid == os.Getpid() || !isDash(li.Pid) {
+		return false
+	}
+	old := li.Version
+	if old == "" {
+		old = "an older version"
+	}
+	fmt.Printf("tando-dash %s: replacing the running tando-dash (%s, pid %d)\n", version, old, li.Pid)
+	if syscall.Kill(li.Pid, syscall.SIGTERM) != nil {
+		return false
+	}
+	// gone = its lock is free (its descriptors close when it exits, even while it waits to be
+	// reaped as a zombie, which kill(pid, 0) would still find)
+	for i := 0; i < 150; i++ { // its graceful stop takes up to about 8 s
+		if lockFree(lockPath) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// still holding it: SIGKILL, but only to that tando-dash (the pid is checked again)
+	if lockFree(lockPath) {
+		return true
+	}
+	if !isDash(li.Pid) {
+		return false
+	}
+	_ = syscall.Kill(li.Pid, syscall.SIGKILL)
+	for i := 0; i < 20; i++ {
+		if lockFree(lockPath) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
+// isDash: pid is a running tando-dash (its program's name, not a substring of a path)
+func isDash(pid int) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=,comm=").Output()
+	if err != nil {
+		return false
+	}
+	f := strings.Fields(string(out))
+	return len(f) >= 2 && !strings.HasPrefix(f[0], "Z") && filepath.Base(strings.Join(f[1:], " ")) == "tando-dash"
+}
+
+// lockFree: nobody holds dash.lock (we could take it, and let it go at once)
+func lockFree(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return false
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return true
+}
+
 // reuse: a tando-dash runs already: ask it for a fresh link
 func reuse(li *dash.LockInfo, noOpen bool) int {
 	c := &http.Client{Timeout: 5 * time.Second}
@@ -185,7 +263,11 @@ func reuse(li *dash.LockInfo, noOpen bool) int {
 	req.Header.Set("X-Tando-Dash-Key", li.Key)
 	resp, err := c.Do(req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tando-dash: one runs already (pid %d) but does not answer: stop it (kill %d), then start again\n", li.Pid, li.Pid)
+		if isDashPid(li.Pid) {
+			fmt.Fprintf(os.Stderr, "tando-dash: one runs already (pid %d) but does not answer: stop it (kill %d), then start again\n", li.Pid, li.Pid)
+		} else {
+			fmt.Fprintf(os.Stderr, "tando-dash: one runs already but does not answer (its pid %d is not a tando-dash now); stop it, then start again\n", li.Pid)
+		}
 		return 1
 	}
 	defer resp.Body.Close()
@@ -200,6 +282,12 @@ func reuse(li *dash.LockInfo, noOpen bool) int {
 		openBrowser(link)
 	}
 	return 0
+}
+
+// isDashPid: the pid is a tando-dash (never name a pid to kill that is another program)
+func isDashPid(pid int) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	return err == nil && strings.Contains(filepath.Base(strings.TrimSpace(string(out))), "tando-dash")
 }
 
 // openBrowser: the system's opener with the link as one argument (no shell)

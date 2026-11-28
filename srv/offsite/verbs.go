@@ -621,6 +621,7 @@ func (o Offsite) Doctor(ctx context.Context, w *out.Writer) error {
 		// (short: doctor cuts an ok row at its column; status and sync say it whole)
 		w.Row("check", "ok", "offsite retention", "deletes refused: left to a bucket lifecycle rule")
 	}
+	o.doctorKey(ctx, w, c)
 	if o.systemctl(ctx, "is-active", "-q", "tando-offsite.timer") != nil {
 		w.Row("check", "fail", "offsite timer", "tando-offsite.timer is not active: failed uploads are not retried (tando backup offsite set installs it)")
 	}
@@ -647,6 +648,41 @@ func (o Offsite) Doctor(ctx context.Context, w *out.Writer) error {
 		}
 	}
 	return nil
+}
+
+// keyCheckEvery is how often doctor probes the bucket again (the result is cached in the host
+// state; `set` and `test` refresh it too), so that tando doctor stays fast.
+const keyCheckEvery = 24 * 3600
+
+// doctorKey is the `offsite key` row: can this server's key delete or overwrite the offsite
+// backups? A ransomware or a break-in could then wipe them. The probe is the one `test` runs
+// (one tiny object under this server's .tando-key-test/ directory, replaced and deleted), at
+// most once a day and for at most 20 seconds; a failed probe never fails doctor.
+func (o Offsite) doctorKey(ctx context.Context, w *out.Writer, c Conf) {
+	hs := o.loadHostState()
+	if o.now()-num(hs["key_checked"]) >= keyCheckEvery {
+		if id, err := o.hostID(false); err == nil && hs["creds"] != "failing" {
+			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			var sink bytes.Buffer
+			kp, err := o.probe(pctx, out.New(&sink), c, id)
+			cancel()
+			if err == nil {
+				o.keyResult(kp)
+				hs = o.loadHostState()
+			} else if hs["key_checked"] == "" {
+				w.Row("check", "ok", "offsite key", "not checked yet: "+err.Error())
+				return
+			}
+		}
+	}
+	switch {
+	case hs["key_delete"] == "allowed" || hs["key_overwrite"] == "allowed" && hs["key_delete"] != "refused":
+		w.Row("check", "warn", "offsite key", "can delete or overwrite the offsite backups: a break-in on this server could wipe them. Use an object lock on the bucket or a key that can only add objects (docs/BACKUP.md, Backups the server cannot erase)")
+	case hs["key_delete"] == "refused":
+		w.Row("check", "ok", "offsite key", "cannot delete what it wrote, checked "+ago(o.now(), num(hs["key_checked"])))
+	case hs["key_delete"] == "versions":
+		w.Row("check", "ok", "offsite key", "bucket keeps versions; make sure the key may not delete versions")
+	}
 }
 
 func ago(now, t int64) string {
