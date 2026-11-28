@@ -44,6 +44,11 @@ func (g *Gate) agentIn(stdin io.Reader, secs int, args ...string) ([]byte, error
 	return g.Env.Run.Output(context.Background(), c)
 }
 
+// agentEnd gives the lease back (tando-agent end), the token on stdin: out of process lists.
+func (g *Gate) agentEnd(app, token string) ([]byte, error) {
+	return g.agentIn(strings.NewReader(token+"\n"), 5*60, "end", app)
+}
+
 // keyActive: the key is still in the app's key list.
 func (g *Gate) keyActive(app, id string) bool {
 	data, err := os.ReadFile(filepath.Join(g.home(app), "keys"))
@@ -147,7 +152,7 @@ func (g *Gate) rootBegin(app string, uid int, who, keyID string) error {
 	// the lease is new: sessions left from an earlier upload must not write into this one
 	if err := g.endSessions(app, uid); err != nil {
 		if m != nil {
-			g.agent(false, 5*60, "end", app, string(m[1]))
+			g.agentEnd(app, string(m[1]))
 		}
 		return err
 	}
@@ -194,7 +199,7 @@ func (g *Gate) rootEnd(app string, uid int, who string) error {
 	if err := g.endSessions(app, uid); err != nil {
 		return err
 	}
-	if _, err := g.agent(false, 5*60, "end", app, p.Token); err != nil {
+	if _, err := g.agentEnd(app, p.Token); err != nil {
 		return Exit{1}
 	}
 	w := out.New(g.Stdout)
@@ -231,14 +236,14 @@ func (g *Gate) rootActivate(app string, uid int, who string) error {
 	}
 	// 2. stop the receiver and every other session of this user: nothing writes incoming/ now
 	if err := g.endSessions(app, uid); err != nil {
-		g.agent(false, 5*60, "end", app, p.Token)
+		g.agentEnd(app, p.Token)
 		return err
 	}
 	// 3. check the frozen upload; tando-agent then copies it and checks the root-owned copy
 	inc := g.incoming(app)
 	chmodDir(inc, 0o700)
 	if msg := g.scanUpload(app, inc, uint32(uid)); msg != "" {
-		g.agent(false, 5*60, "end", app, p.Token)
+		g.agentEnd(app, p.Token)
 		return die("%s", msg)
 	}
 	// the token on stdin (out of process lists), then an empty settings id (a key never has one:

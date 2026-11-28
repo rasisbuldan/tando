@@ -337,7 +337,10 @@ func TestRootEnd(t *testing.T) {
 	if err := h.g.Root([]string{"alpha", "end"}); err != nil {
 		t.Fatal(err)
 	}
-	wantArgv(t, h.argvs(), stopRx, "AGENT end alpha "+hToken)
+	wantArgv(t, h.argvs(), stopRx, "AGENT end alpha")
+	if in := h.f.stdin[len(h.f.stdin)-1]; in != hToken+"\n" {
+		t.Errorf("end's stdin %q (the token, out of the argv)", in)
+	}
 	if h.out() != "ok=1\n" {
 		t.Errorf("stdout %q", h.out())
 	}
@@ -390,7 +393,7 @@ func TestRootActivate(t *testing.T) {
 				if err == nil || err.Error() != "could not read the upload" {
 					t.Fatalf("%v", err)
 				}
-				wantArgv(t, h.argvs(), stopRx, "AGENT end alpha "+hToken)
+				wantArgv(t, h.argvs(), stopRx, "AGENT end alpha")
 				return
 			}
 			if err != nil {
@@ -669,7 +672,7 @@ func TestAdminKeyAddRotateRevoke(t *testing.T) {
 		t.Errorf("rotate: %q", h.out())
 	}
 	a = strings.Join(h.argvs(), "\n")
-	for _, w := range []string{"AGENT end alpha " + hToken, "loginctl terminate-user -- tando-d-alpha", stopRx,
+	for _, w := range []string{"AGENT end alpha", "loginctl terminate-user -- tando-d-alpha", stopRx,
 		"crontab -r -u tando-d-alpha", "atq", "ipcs -m"} {
 		if !strings.Contains(a, w) {
 			t.Errorf("rotate did not run %q:\n%s", w, a)
