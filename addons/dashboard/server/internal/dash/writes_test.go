@@ -241,7 +241,8 @@ func TestSecondWrite409(t *testing.T) {
 	if st, m := e.act("w409-key-0002", map[string]string{"action": "noop", "host": "a", "app": "web", "confirm": tok}); st != 202 {
 		t.Fatalf("after the first ended: %d %v", st, m)
 	}
-	if br.n.Load() != 3 {
+	// (the 202 returns before the child's goroutine reaches Run: wait for the count, don't sample it)
+	if !until(3*time.Second, func() bool { return br.n.Load() >= 3 }) || br.n.Load() != 3 {
 		t.Fatalf("%d runs", br.n.Load())
 	}
 }
@@ -298,5 +299,28 @@ func TestWriteSurvivesClientGone(t *testing.T) {
 	_, m := e.get("/api/action?key=gone-key-0001")
 	if m["output"] != "tando 0.2.2\n" {
 		t.Fatalf("output %v", m)
+	}
+}
+
+// G7: after a write of (host, app) ended, the app's reads are not answered from the cache
+func TestWriteForgetsCachedReads(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) {
+		c.OutcomePoll, c.OutcomeWait, c.ActionPoll = 50*time.Millisecond, 5*time.Second, 20*time.Millisecond
+	})
+	e.login()
+	e.fakeApp("a", "web", "running")
+	e.get("/api/envnames?host=a&app=web")
+	if _, m := e.get("/api/envnames?host=a&app=web"); m["cached"] != true {
+		t.Fatalf("not cached before the write: %v", m)
+	}
+	e.get("/api/snapshot?host=a&app=web")
+	if st, m := e.write("fgt-key-00001", "env-set", "a", "web", map[string]string{"key": "API_KEY", "value": "v"}); st != 202 {
+		t.Fatal(st, m)
+	}
+	e.waitEnd("fgt-key-00001")
+	for _, p := range []string{"/api/envnames?host=a&app=web", "/api/snapshot?host=a&app=web"} {
+		if _, m := e.get(p); m["cached"] != false {
+			t.Fatalf("%s answered from the cache after the write: %v", p, m)
+		}
 	}
 }

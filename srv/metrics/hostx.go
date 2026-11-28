@@ -80,6 +80,12 @@ func (m Metrics) sampleHostX(now int64) error {
 		if err := m.appendX(selfFile, "sx", now, prev, cur, d.selfLine(cur)); err != nil {
 			return err
 		}
+	} else { // keep tandod.x's rotation bookkeeping through the gap
+		for _, k := range []string{"sx_start", "sx_lines"} {
+			if v, ok := prev[k]; ok {
+				cur[k] = v
+			}
+		}
 	}
 	return atomicfile.WriteVolatile(filepath.Join(m.Dir, xState), cur.format(), atomicfile.Mode(fileMode))
 }

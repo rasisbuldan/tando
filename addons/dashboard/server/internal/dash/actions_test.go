@@ -863,3 +863,28 @@ func TestDeployFolderAlias(t *testing.T) {
 		t.Fatal("old name is a host again:", st, m)
 	}
 }
+
+// G8: output that never prints a newline is cut into lines of at most maxStreamLine bytes
+func TestStreamCutsLongLines(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) {
+		c.OutcomePoll, c.OutcomeWait, c.ActionPoll = 50*time.Millisecond, 5*time.Second, 20*time.Millisecond
+	})
+	e.login()
+	e.fakeApp("a", "web", "running")
+	if st, m := e.write("long-key-00001", "restart", "a", "web", nil); st != 202 {
+		t.Fatal(st, m)
+	}
+	e.waitEnd("long-key-00001")
+	if err := os.WriteFile(e.srv.idem.logPath("long-key-00001"), bytes.Repeat([]byte("x\r"), 5<<20/2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := lineTexts(e.stream("long-key-00001", ""))
+	if len(lines) < 32 { // (a stream reads 256 KB a tick)
+		t.Fatalf("only %d lines", len(lines))
+	}
+	for _, l := range lines {
+		if len(l) > maxStreamLine {
+			t.Fatalf("a line of %d bytes", len(l))
+		}
+	}
+}

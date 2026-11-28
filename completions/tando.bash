@@ -97,7 +97,7 @@ _tando() {
     audit) subs="" flags="$flags -n -H -a" args="apps";;
     adopt) subs="plan apply undo status site" flags="$flags --health --no-jobs --yes --accept-502 -H --apply" args="apps";;
     help) subs="" flags="$flags " args="";;
-    addon) subs="install uninstall status" flags="$flags --version --from --sha256" args="";;
+    addon) subs="install uninstall status" flags="$flags --version --from --sha256 --allow-downgrade" args="";;
     cheat) subs="" flags="$flags " args="";;
     dashboard) subs="" flags="$flags --no-open --idle --port" args="";;
     go) subs="" flags="$flags --port --key --domain --dns --yes --forget" args="";;

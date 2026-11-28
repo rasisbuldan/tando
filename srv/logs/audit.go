@@ -40,12 +40,15 @@ var (
 	reRC   = regexp.MustCompile(`^[0-9]{1,10}$`)
 )
 
+// markOrigin: the allow-list of non-address origins (the client's audit_from has the same two).
+func markOrigin(v string) bool { return v == "dashboard" || v == "mcp" }
+
 // Origin is who asked and from where: the sudo user and the ssh client address of the calling
 // session (found in the environment of an ancestor process); internal runs (timers, boot) are
 // "system" from "local", or the requester the agent passes to an activation (TANDO_AUDIT_WHO,
-// TANDO_AUDIT_FROM). A request from the tando dashboard says so: its client puts TANDO_FROM=dashboard
-// in front of `sudo` in the ssh command, so it is in the environment of the same ancestor as
-// SSH_CONNECTION, and from is "dashboard" instead of the address. Only with sudo (SUDO_USER): a
+// TANDO_AUDIT_FROM). A request from the tando dashboard or tando mcp says so: its client puts
+// TANDO_FROM=dashboard (or mcp) in front of `sudo` in the ssh command, so it is in the environment
+// of the same ancestor as SSH_CONNECTION, and from is that origin instead of the address. Only with sudo (SUDO_USER): a
 // deploy key's tando-gate refuses such a command and starts the agent without sudo.
 func (l *Logs) Origin() (who, from string) {
 	getenv := l.Getenv
@@ -56,16 +59,18 @@ func (l *Logs) Origin() (who, from string) {
 	ip := ""
 	for p := l.PPID; p > 1; {
 		if env, err := os.ReadFile(filepath.Join(l.Env.Proc, strconv.Itoa(p), "environ")); err == nil {
-			dash := false
+			mark := ""
 			for e := range bytes.SplitSeq(env, []byte{0}) {
 				if v, ok := bytes.CutPrefix(e, []byte("SSH_CONNECTION=")); ok {
 					ip, _, _ = strings.Cut(string(v), " ")
 				}
-				dash = dash || string(e) == "TANDO_FROM=dashboard"
+				if v, ok := bytes.CutPrefix(e, []byte("TANDO_FROM=")); ok && markOrigin(string(v)) {
+					mark = string(v)
+				}
 			}
 			if ip != "" {
-				if dash && who != "" {
-					ip = "dashboard"
+				if mark != "" && who != "" {
+					ip = mark
 				}
 				break
 			}
@@ -102,7 +107,7 @@ func (l *Logs) Origin() (who, from string) {
 	if !reWho.MatchString(who) {
 		who = "unknown"
 	}
-	if !reAddr.MatchString(ip) && ip != "local" && ip != "dashboard" {
+	if !reAddr.MatchString(ip) && ip != "local" && !markOrigin(ip) {
 		ip = "unknown"
 	}
 	return who, ip

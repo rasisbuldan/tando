@@ -234,3 +234,34 @@ func TestRetentionWithKeyThatCannotDelete(t *testing.T) {
 		t.Errorf("doctor still says it: %s", doc)
 	}
 }
+
+// tando doctor warns while the key can delete; it probes at most once a day (the result is
+// cached), and says so no more once the bucket refuses the delete.
+func TestDoctorKeyRow(t *testing.T) {
+	h := newHost(t)
+	if _, err := h.set(); err != nil { // (the probe of set: the key can delete)
+		t.Fatal(err)
+	}
+	doctor := func() string {
+		o, _ := h.do(func(w *out.Writer) error { return h.o.Doctor(context.Background(), w) })
+		return o
+	}
+	if d := doctor(); !strings.Contains(d, "check\twarn\toffsite key\tcan delete or overwrite the offsite backups") {
+		t.Fatalf("doctor with a key that can delete: %s", d)
+	}
+	// within a day: cached, the bucket is not asked again (a refusal now goes unseen)
+	h.deny("delete")
+	checked := h.o.loadHostState()["key_checked"]
+	if d := doctor(); !strings.Contains(d, "offsite key") || !strings.Contains(d, "check\twarn\toffsite key") ||
+		h.o.loadHostState()["key_checked"] != checked {
+		t.Fatalf("doctor within a day probed again or lost the row: %s", d)
+	}
+	h.advance(25 * time.Hour)
+	d := doctor()
+	if !strings.Contains(d, "check\tok\toffsite key\tcannot delete what it wrote") || strings.Contains(d, "check\twarn\toffsite key") {
+		t.Fatalf("doctor after a day with a key that cannot delete: %s", d)
+	}
+	if h.o.loadHostState()["key_checked"] == checked {
+		t.Error("the probe result was not cached")
+	}
+}

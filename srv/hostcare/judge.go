@@ -132,6 +132,9 @@ func plural(n int, one string) string {
 	return strconv.Itoa(n) + " " + one + "s"
 }
 
+// failed tells that the apt simulation gave nothing: pending updates are unknown, not none.
+func (a AptFacts) failed() bool { return a.Err != "" && len(a.Pkgs) == 0 }
+
 // secFirst keeps when each pending security update was first seen and returns the oldest.
 func (j *judging) secFirst() (oldest int64, names []string) {
 	pending := map[string]bool{}
@@ -148,7 +151,7 @@ func (j *judging) secFirst() (oldest int64, names []string) {
 			oldest = t
 		}
 	}
-	if j.f.Apt.At > 0 {
+	if j.f.Apt.At > 0 && !j.f.Apt.failed() { // a failed check says nothing: keep the first sightings
 		for _, k := range j.st.keys("sec.") {
 			if !pending[strings.TrimPrefix(k, "sec.")] {
 				j.st.del(k)
@@ -167,6 +170,9 @@ func (j *judging) updates() {
 			why = a.Err
 		}
 		j.add("updates", "updates.security", "warn", "security updates", why, "tando host update", true)
+	} else if a.failed() {
+		j.secFirst()
+		j.add("updates", "updates.security", "warn", "security updates", "could not check: "+a.Err, "tando host update", true)
 	} else {
 		oldest, names := j.secFirst()
 		other := len(a.Pkgs) - len(names)

@@ -628,9 +628,10 @@ Example: `tando requests errors --since 1h --4xx`
 ### audit
 `tando audit [app] [-n N] [-H host]`. Flags also `-a`. Arguments: 0-1.
 Who changed what on the server: one row per mutating action, with the sudo login and address.
-A change made from the tando dashboard says `dashboard` instead of the address: tando-dash runs the
-CLI with `TANDO_FROM=dashboard` (that value only), and the CLI puts it in front of `sudo` in its ssh
-command; a deploy key's gate refuses such a command.
+A change made from the tando dashboard says `dashboard`, and one made by `tando mcp` says `mcp`,
+instead of the address: they run the CLI with `TANDO_FROM=dashboard` or `TANDO_FROM=mcp` (those two
+values only), and the CLI puts it in front of `sudo` in its ssh command; a deploy key's gate
+refuses such a command.
 Example: `tando audit -n 20`
 
 ## Servers
@@ -671,7 +672,7 @@ default 14100-14999; the ranges must not overlap or hold 2019 or 5432), `uid_min
 (new app users' ids, default 30000-39999), `mem_overcommit=` (default 1.5; 0 turns the check off),
 `idle_awake=` (0-100, default 20: admission counts an app with `idle_stop` at 2 MB plus this % of its memory),
 `job_slots=`, `backup_window=HH:MM-HH:MM` (default 01:00-05:00, the server's time),
-`backup_jobs=1` to `4` (backups at once, default 1), `backup_drill=monthly|off` (the monthly restore drill,
+`backup_jobs=1` to `4` (backups at once, default 1), `backup_interval=daily|5m..23h` (also back up the apps with PostgreSQL every 30m, 1h ...; default daily; docs/BACKUP.md), `backup_drill=monthly|off` (the monthly restore drill,
 default monthly; see `backup`), `log_budget=` (all apps' logs together, default
 `auto`: 20% of the log file system). Without `apps_domain`, links use
 `<ip-with-dashes>.sslip.io` (an outside service). `--deploy` and `--insecure-test` are not in the
@@ -1407,23 +1408,27 @@ Example: `tando ssh shop -- node scripts/migrate.js`
 Example: `tando cheat`
 
 ### addon
-`tando addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure]` ·
+`tando addon install dashboard [--version V] [--from PATH|URL] [--sha256 HEX] [--insecure] [--allow-downgrade]` ·
 `tando addon uninstall dashboard` · `tando addon status`. The dashboard (`addons/dashboard`) is not in
 the main archive: it ships as its own release asset, `tando-dash-<v>-<darwin-universal|linux-amd64|
-linux-arm64>.tar.gz` with a `.sha256`, built by `scripts/release-dashboard.sh`.
+linux-arm64>.tar.gz` with a `.sha256` and a `.sig`, built by `scripts/release-dashboard.sh`.
 - `install` downloads the asset of this client's version (or `--version V`) for this OS and CPU from
   the GitHub release of the same repository as `install.sh`, or takes `--from` (a path, `file://` or
-  `https://`; plain `http://` only with `--insecure`). It refuses to go on when the checksum does not
-  match, or when there is none: the `.sha256` next to the archive, or `--sha256 HEX` (which wins).
-  Nothing is unpacked before the checksum is right; names outside the archive's directory and links
-  are refused; the new `tando-dash` must run (`--version`) before anything is put in place.
+  `https://`; plain `http://` only with `--insecure`). The archive must carry a signature (`.sig`
+  next to it, checked with the release keys in `lib/release-keys`), or come with `--sha256 HEX` from
+  a place you trust; a `.sha256` file next to it is not read. Nothing is unpacked before that check
+  passes; names outside the archive's directory and links are refused; the new `tando-dash` must run
+  (`--version`) before anything is put in place. An older version than the installed one is refused
+  unless it was named (`--version`, or this client's own) or `--allow-downgrade` is given. A
+  running `tando-dash` is stopped, so the next start is the new one.
   It installs `~/.local/lib/tando-dash/<v>/` with a `current` link, links `~/.local/bin/tando-dash`
   (a file of your own there is not overwritten), and on macOS removes the quarantine attribute from
   the files of the verified archive and from nothing else. Older version directories are removed.
 - `uninstall` stops a running `tando-dash`, removes the binary, its links, `dash.lock` and the
   dashboard's cache files (`ls-all.json`, sessions, idempotency records, last port). Settings, hosts
   and everything else in `~/.config/tando` stay.
-- `status`: the installed version against this client's, and whether `tando-dash` runs (pid, port).
+- `status`: the installed binary's own version against this client's, and whether `tando-dash` runs
+  (pid, port).
 Example: `tando addon install dashboard`
 
 ### dashboard

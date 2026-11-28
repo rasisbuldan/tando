@@ -8,6 +8,9 @@ has a pre-selected default marked "(recommended)", so Enter on every screen give
 Arrows or 1-9 move, Enter accepts, b / left goes back, s skips, q or Ctrl-C quits. Nothing changes
 on the server or in the project before Run; quitting keeps only your answers (in
 `~/.config/tando/go/`), and the next `tando go` resumes at the same screen (`--forget` drops them).
+The last screen, like `tando host setup`, closes with up to two safety hints: no heartbeat yet (asked on
+a terminal, printed otherwise), and, with offsite backups on, a recovery key not confirmed saved
+(once per server; docs/BACKUP.md).
 Run prints each command before running it and runs only what is missing, so `tando go` is safe to
 run again. Without a terminal (or TERM=dumb) the screens become numbered prompts; `--yes` takes
 every default. Flags: `[user@]address`, `--domain D`, `--www redirect|serve|off`, `--dns wait|skip`,
