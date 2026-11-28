@@ -176,7 +176,7 @@ func TestAgentGrowth(t *testing.T) {
 	}
 }
 
-// Re-review 2 NITs: an E'' format is not a plain literal; char(n) and bit(n) over 10,000 pad
+// Re-review 2 NITs: an E'...' format is not a plain literal; char(n) and bit(n) over 10,000 pad
 func TestAgentEscapesAndPadding(t *testing.T) {
 	for _, q := range []string{
 		`SELECT 1 LIMIT length(format(E'\x251000000000s', 'x'))`,
