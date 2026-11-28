@@ -168,7 +168,7 @@ codeu "$HV" / "preview:$HP" > /dev/null
 code "$HV" / > /dev/null
 check "A23 the preview of a node app deploys and answers with the password (rc=$rc)" eval '[ $rc = 0 ] && [ -n "$HP" ] && [ "$(codeu $HV / preview:$HP)" = 200 ]'
 check "A24 the app saw requests (the deploy's probes and the visit) and none carried X-Tando-Probe or Authorization" \
-  eval 'f=$("$SSH" "sudo find /opt/tando/apps/$HV -name hdrs.log | head -1"); [ -n "$f" ] && n=$("$SSH" "sudo wc -l < $f") && [ "${n:-0}" -ge 2 ] &&
+  eval 'f=$("$SSH" "sudo find /opt/tando/apps/$HV -name hdrs.log | head -1"); [ -n "$f" ] && n=$("$SSH" "sudo cat $f" | wc -l | tr -d " ") && [ "${n:-0}" -ge 2 ] &&
         ! "$SSH" "sudo grep -qiE \"x-tando-probe|authorization\" $f"'
 
 for a in pa pa-feat-a pa-feat-b hx hx-hdr; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
