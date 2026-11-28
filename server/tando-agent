@@ -1537,8 +1537,8 @@ caddy_proxy() {
 # the port and Host 400s and the proxy (a `respond` would sort after them). With no credential
 # (a preview made before link protection, not deployed since) only the probe passes: fail closed.
 preview_auth_site() {
-  local ips="127.0.0.1 ::1" ip
-  for ip in ${C[bind_ip]//,/ }; do ips+=" $ip"; done
+  local ips="127.0.0.1 ::1" ip b=${C[bind_ip]:-}
+  for ip in ${b//,/ }; do ips+=" $ip"; done
   echo "	@tandoneed {"
   if [[ -n $2 ]]; then echo "		not {"; echo "			header Authorization \"Basic $2\""; echo "		}"; fi
   echo "		not {"; echo "			remote_ip $ips"; echo "			header X-Tando-Probe $1"; echo "		}"

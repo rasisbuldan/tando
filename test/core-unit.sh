@@ -644,6 +644,8 @@ check "U19f the site needs the exact Authorization header or a loopback probe wi
   printf "%s\n" "$o" | grep -qx "	handle @tandoneed {" && printf "%s\n" "$o" | grep -q "WWW-Authenticate" && printf "%s\n" "$o" | grep -qx "		respond 401"'
 check "U19g no credential: only the loopback probe passes (fail closed, no Authorization line)" eval '! pas "" "" | grep -q "header Authorization" && pas "" "" | grep -qx "		respond 401"'
 check "U19h the app's bind_ip is a probe source too" eval 'pas "10.0.0.5" "$c52" | grep -qx "			remote_ip 127.0.0.1 ::1 10.0.0.5"'
+check "U19s an app without bind_ip: preview_auth_site reads it with a default (the agent runs with set -u)" eval '
+  agent_fn preview_auth_site | grep -qF "b=\${C[bind_ip]:-}" && ! agent_fn preview_auth_site | grep -qF "\${C[bind_ip]//"'
 check "U19i no auth module or hash in a preview site (nothing slow to compute per request)" eval '! pas "" "$c52" | grep -qi "basic_\?auth\|bcrypt"'
 check "U19j the agent never sends the probe header straight to an app's port (assets_sample)" eval '! sed -n "/^assets_sample() {/,/^}/p" "$ROOT/server/tando-agent" | grep -q "^  cc=.*PROBE_HDR"'
 check "U19k a probe of an adopted app (hand-written site) carries no probe header" eval '
