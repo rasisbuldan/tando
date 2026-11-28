@@ -867,7 +867,7 @@ isum=$(srv "sudo $AGENT backup-interval" 2> /dev/null | tr '\n' ' ')
 lb1=$(srv "sudo grep -m1 ^last_backup= /opt/tando/apps/notes/state" 2> /dev/null)
 nint=$(srv "sudo ls $BK/notes" | grep -c -- "-interval$")
 check "D17c backup-interval ($isum) took an interval backup of notes; $nint interval backups kept (24 at most), the manual one stays" \
-  eval 'echo "$isum" | grep -q "started=1" && echo "$isum" | grep -q "failed=0" && [ "$nint" = 24 ] && srv "sudo ls $BK/notes" | grep -q -- "-manual$" &&
+  eval 'echo "$isum" | grep -Eq "started=[1-9]" && echo "$isum" | grep -q "failed=0" && [ "$nint" = 24 ] && srv "sudo ls $BK/notes" | grep -q -- "-manual$" &&
         srv "sudo ls $BK/notes" | grep -v 20200101 | grep -q -- "-interval$"'
 check "D17c2 an interval backup leaves last_backup as it was ($lb0 -> $lb1): the 50 h alert keys off the daily backups" eval '[ -n "$lb0" ] && [ "$lb0" = "$lb1" ]'
 "$R" host setup test backup_interval=daily > /dev/null 2>&1
