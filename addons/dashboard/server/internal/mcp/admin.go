@@ -139,6 +139,7 @@ func (a *Admin) Check() int {
 				fmt.Fprintln(a.Out, "       db_deny: "+strings.Join(ac.DBDeny, ", "))
 			}
 			if a.Tando != "" {
+				fmt.Fprintln(a.Out, "       (reading the studio's policy opens an agent session: it counts against the studio's limit for "+k+")")
 				if j, why := a.dbPolicy(ac.Host, ac.App, ac); why == "" {
 					a.printPolicy(j, "       ")
 				} else {
