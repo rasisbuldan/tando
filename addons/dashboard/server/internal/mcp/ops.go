@@ -775,11 +775,20 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 	unchanged := ev.row == nil && ev.live == o.plan.liveRel && !ev.foreign
 	switch o.action {
 	case "restart", "start":
+		if exit != 0 { // the CLI refused or failed: what it did is not ok, whatever the state (review S4)
+			if unchanged {
+				return "not_started", "the CLI did not do it (exit status " + strconv.Itoa(exit) + ")", "call app_status", tail(10)
+			}
+			return "failed", "the CLI failed (exit status " + strconv.Itoa(exit) + ")", "call app_status and logs_fetch", tail(10)
+		}
 		if ev.state == "running" || ev.state == "static" {
 			return "ok", "the app runs", "", ""
 		}
 		return "failed", "the app does not run now (" + orDash(string(mkEnum(ev.state, nil, enumStateReason...))) + ")", "call app_status and logs_fetch", tail(10)
 	case "stop":
+		if exit != 0 {
+			return "failed", "the CLI failed (exit status " + strconv.Itoa(exit) + ")", "call app_status", tail(10)
+		}
 		if ev.state == "stopped" {
 			return "ok", "the app is stopped", "", ""
 		}

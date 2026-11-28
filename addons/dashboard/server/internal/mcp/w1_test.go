@@ -859,3 +859,15 @@ func TestP3S3(t *testing.T) {
 		t.Fatal("the cancelled write's child ran")
 	}
 }
+
+// review S4: a restart the CLI refused is not ok, though the app runs
+func TestReviewP3S4Exit(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	e.script("echo phase=running >&3; echo 'tando: busy' >&2; exit 1")
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d["confirm_token"]})
+	r := e.waitOp(env["data"].(map[string]any)["operation_id"].(string))
+	if r["result"] == "ok" {
+		t.Fatalf("%v", r)
+	}
+}
