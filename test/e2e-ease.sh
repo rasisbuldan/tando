@@ -73,7 +73,7 @@ check "1b the app answers on its link and on https://shop.test" \
         srvA "sudo curl -s --cacert $ca --resolve shop.test:443:127.0.0.1 https://shop.test/" | grep -q "hello v"'
 check "1c the Done screen gives the live link" grep -q "hello is live  https://shop.test" "$E/go1.out"
 check "1d every line of go's output fits 80 columns" t_assert_width "$E/go1.out" 80
-snap() { srvA 'sudo cksum /etc/caddy/Caddyfile /etc/caddy/tando/*.caddy /opt/tando/host.conf /opt/tando/apps/*/app.conf
+snap() { srvA 'sudo cksum /etc/caddy/Caddyfile /etc/caddy/tando/*.caddy /opt/tando/host.conf /opt/tando/apps/*/app.conf \
   /opt/tando/apps/*/state; systemctl show -P ActiveEnterTimestampMonotonic caddy tando-hello'; }
 snap > "$E/snap1"
 s0=$(date +%s)
@@ -81,7 +81,7 @@ COLUMNS=120 "$R" go vmadmin@127.0.0.1 --port "$T_SSH_PORT" --key "$KD/id" --inse
   public_port="$T_HTTP_PORT" domain_tls=internal --domain shop.test --yes > "$E/go2.out" 2>&1; rc=$?
 s1=$(date +%s); cat "$E/go2.out" >&2; snap > "$E/snap2"
 check "1e go again: nothing to run, nothing changed on the server, $((s1 - s0)) s (rc=$rc)" \
-  eval '[ $rc = 0 ] && ! grep -q "^\[1/" "$E/go2.out" && cmp -s "$E/snap1" "$E/snap2" && [ $((s1 - s0)) -le 15 ]'
+  eval '[ $rc = 0 ] && ! grep -q "^\[1/" "$E/go2.out" && ! grep -q "No heartbeat" "$E/go2.out" && cmp -s "$E/snap1" "$E/snap2" && [ $((s1 - s0)) -le 15 ]'
 check "1f go's output fits 120 columns" t_assert_width "$E/go2.out" 120
 : > "$E/ssh.count"
 "$R" next > "$E/next80.out" 2>&1; rc=$?; ns=$(nssh); cat "$E/next80.out" >&2

@@ -893,9 +893,24 @@ func (o Offsite) DrEnv(ctx context.Context, w *out.Writer, host, app string) err
 		return err
 	}
 	conf := parseConf(files["config/app.conf"])
+	var left []string
 	for _, l := range envLines(files["config/env"], conf["database"] == "postgres") {
 		k, v, _ := strings.Cut(l, "=")
+		if stopValue(k) { // (env-set would refuse the whole env for it)
+			left = append(left, k)
+			continue
+		}
 		w.KV(k, v)
 	}
+	if len(left) > 0 && o.Stderr != nil {
+		fmt.Fprintf(o.Stderr, "tando-offsite: left out of the env of %s: %s (values systemd sets, never an app's own)\n", app, strings.Join(left, " "))
+	}
 	return nil
+}
+
+// stopValue: the names systemd sets for a unit's stop commands, which tando-agent refuses in an
+// app's env (env_name_refused). Every other name is restored as it was: one env-set refuses (the
+// shell's names) fails the restore with the agent's message, so nothing changes unseen.
+func stopValue(k string) bool {
+	return k == "SERVICE_RESULT" || k == "EXIT_CODE" || k == "EXIT_STATUS"
 }

@@ -1,0 +1,2 @@
+x="ExecStartPre=!$AGENT foo"
+printf "ExecStopPost=+/bin/rm -f %s"

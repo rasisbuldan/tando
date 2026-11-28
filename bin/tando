@@ -19,8 +19,8 @@ TANDO_HOME=$(cd "$(dirname "$self")/.." && pwd -P)
 
 # (rsync splits its -e command on spaces: a $TMPDIR with a space would break the ssh wrapper)
 _tb=${TMPDIR:-/tmp}; case $_tb in *[[:space:]]*) _tb=/tmp;; esac
-TMPD=$(mktemp -d "$_tb/tando.XXXXXX") || exit 1; unset _tb
-trap '[ -z "${CI_MUX:-}" ] || ci_mux_stop; ref_cleanup; ui_frame_cleanup; rm -rf "$TMPD"; [ -z "${BUSY_F:-}" ] || rm -f "$BUSY_F"' EXIT
+TMPD=$(mktemp -d "$_tb/tando.XXXXXX") && chmod 700 "$TMPD" || exit 1; unset _tb
+trap 'pg_end $?; [ -z "${CI_MUX:-}" ] || ci_mux_stop; ref_cleanup; ui_frame_cleanup; rm -rf "$TMPD"; [ -z "${BUSY_F:-}" ] || rm -f "$BUSY_F"' EXIT
 trap 'echo >&2; exit 130' INT   # Ctrl-C at a prompt: the next line starts clean
 trap 'exit 143' TERM
 ui_init
@@ -28,7 +28,7 @@ ui_init
 . "$TANDO_HOME/lib/args.sh"
 
 # the flags every command shares (lib/args.sh has already refused the ones a command does not take)
-WITH="" WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN=""
+WITH="" WATCH="" LIVE="" FOLLOW="" NLINES=100 ARGS=() ALL="" PURGE="" SHOW="" NOTE="" HELP="" JSON="" YES="" FORCE="" DRY_RUN="" VERBOSE="" CHECK="" ALLROWS="" REF="" CLEAN="" PROGRESS_FD="" PG_GIVEN=""
 parse() {
   while [ $# -gt 0 ]; do
     case $1 in
@@ -48,6 +48,7 @@ parse() {
       --check) CHECK=1; shift;;       # ls, status: exit 2 when something needs attention
       --dry-run) DRY_RUN=1; shift;;   # deploy: build and stage, upload nothing (lib/deploy.sh)
       --ref) REF=$2; [ -z "${PLUGIN:-}" ] || ARGS+=("$1" "$2"); shift 2;;   # deploy: build a git ref from a clean checkout (lib/deploy.sh); ci github has its own --ref
+      --progress-fd) PROGRESS_FD=$2 PG_GIVEN=1; shift 2;;   # deploy, rollback, restart, stop, start: key=value progress lines (lib/deploy.sh pg_open)
       --clean) CLEAN=1; [ -z "${PLUGIN:-}" ] || ARGS+=("$1"); shift;;       # deploy, up: refuse uncommitted changes
       --json|--yes|--force|--wait)   # plugins read these from ARGS themselves
         # --wait: deploy/up wait out the soak (lib/deploy.sh); domain add polls DNS (lib/cmd-domain.sh)
@@ -67,7 +68,7 @@ parse() {
 # (tando-offsite), the database studio (tando-studio) and the CI gate (their units and timers are written by `setup` and their own
 # installers; tando-offsite's by `tando backup offsite set`)
 install_agent() {
-  install_helpers tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-offsite tando-host tando-studio tando-gate tando-install-recover ||
+  install_helpers tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-offsite tando-host tando-studio tando-gate tando-hook tando-install-recover ||
     die "could not install tando on $HOST: $(agent_msgs < "$TMPD/err" | tail -2 | tr '\n' ' ')"
   HELPERS_INSTALLED=1
   # the agent ships with the client: record the version it came with
@@ -275,10 +276,15 @@ cmd_host() {
         ui_box_close "setup stopped; fix that and run tando host setup $HOST again (it continues)"
         exit 1
       fi
+      # (what the server warns about: an env file holding a name it may not hold now, units of apps
+      # with a root command from before tando-hook)
+      grep -h '^tando-agent: warning: the env of \|^tando-agent: warning: units still run ' "$TMPD/err" "$TMPD/serr" > "$TMPD/swarn" 2> /dev/null
+      while IFS= read -r wl; do box_say "$UI_YELLOW" "${wl#tando-agent: }"; done < "$TMPD/swarn"
       if [ -n "$krl" ]; then   # the control plane's revocation list, as it is (binary)
         kv="ctl-krl$krlforce" f=$krl
         # none (and, when no file has that name, its old name empty) is an empty list, asked for by name
         if [ "$krl" = none ] || { [ "$krl" = empty ] && [ ! -f empty ]; }; then kv="ctl-krl force" f=/dev/null; fi
+        # lint: allow RL04 kv is "ctl-krl", "ctl-krl force" (set just above, constants)
         ssh "${SSHO[@]}" "$TARGET" "sudo -n /opt/tando/bin/tando-gate admin $kv" < "$f" > /dev/null 2> "$TMPD/err" ||
           { while IFS= read -r kv; do box_say "$UI_RED" "$kv"; done < "$TMPD/err"; ui_box_close "the revocation list was not installed"; exit 1; }
       fi
@@ -334,7 +340,7 @@ cmd_up() {
   fi
 }
 cmd_deploy() {
-  if [ -n "$REF" ]; then ref_checkout; fi   # (cd into a clean checkout of the ref: its tando.conf is read)
+  if [ -n "$REF" ]; then pg_phase prepare; PG_FAIL=build; ref_checkout; PG_FAIL=""; fi   # (cd into a clean checkout of the ref: its tando.conf is read)
   conf_load || no_conf
   [ -z "$REF" ] || ref_build_files
   resolve 1
@@ -400,6 +406,7 @@ cmd_rollback() {
   rollback_schema_check "$id"
   agent_wait sudo rollback "$APP" $id < /dev/null > "$TMPD/o" || bail 1
   kv_read "$TMPD/o" current from link
+  pg_emit release "$K_current"; pg_phase done; pg_result ok
   ui_box_open "rollback $APP" "$HOST"
   ui_kv to "$K_current  $(ui_badge verified)"
   if [ -n "$K_from" ]; then
@@ -411,8 +418,8 @@ cmd_rollback() {
 
 health_note() {
   kv_read "$TMPD/o" healthy
-  if [ "$K_healthy" = 1 ]; then note "$1"
-  else note "$1, but the health check through Caddy fails: tando logs"; exit 1; fi
+  if [ "$K_healthy" = 1 ]; then pg_result ok; note "$1"
+  else pg_result unhealthy; note "$1, but the health check through Caddy fails: tando logs"; exit 1; fi
 }
 
 # env_import file: KEY=VALUE lines of a .env file (export, quotes and comments allowed)
@@ -492,6 +499,7 @@ cmd_logs() { . "$TANDO_HOME/lib/cmd-logx.sh"; logx_logs; }   # filters, follow w
 cmd_svc() {
   resolve 1
   agent_wait sudo "$1" "$APP" < /dev/null > "$TMPD/o" || bail 1
+  pg_phase done
   kv_read "$TMPD/o" already
   case $1:$K_already in
     stop:1) note "$APP was already stopped (tando start brings it back)";;
@@ -747,6 +755,7 @@ main() {
   spec_has "$cmd" || PLUGIN=1
   parse ${pre[@]+"${pre[@]}"} "$@"
   pos_app
+  [ -z "${PG_GIVEN:-}" ] || pg_open "$PROGRESS_FD" "$cmd"   # (an empty value is refused there)
   [ "$cmd" = ssh ] && ssh_dashdash "$@"
   # a command that changes a server marks it busy while it runs (host_use; tando host rename)
   case $cmd in

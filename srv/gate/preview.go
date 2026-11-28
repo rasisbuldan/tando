@@ -161,4 +161,4 @@ func (g *Gate) rootPreview(app, verb string) error {
 
 // the lines of the agent's answer a key sees (never a server path or another app's name)
 var previewKeys = map[string]bool{"preview": true, "parent": true, "created": true, "expires": true,
-	"env_copied": true, "env_skipped": true, "link": true, "destroyed": true}
+	"env_copied": true, "env_skipped": true, "link": true, "destroyed": true, "auth": true, "auth_user": true} // never auth_password

@@ -77,6 +77,13 @@ var execImporters = map[string]string{
 	"cmd/tando-studio/spawn.go": "the studio front's helper: its own binary, another uid, a passed listener",
 }
 
+// execReplacers: the one file that may call syscall.Exec (path under srv/, and why): tando-hook
+// becomes tando-agent with a fixed environment and argv; a child under run.Cmd would leave a
+// second process between systemd and the hook (its signals and exit status passed on by hand).
+var execReplacers = map[string]string{
+	"cmd/tando-hook/main.go": "becomes tando-agent (a fixed path, argv and environment) for a unit's root command",
+}
+
 // pathResolvers: functions that return the path of an installed program from its name: the
 // name (this argument) is what is listed.
 var pathResolvers = map[string]int{
@@ -561,6 +568,8 @@ var execMembers = map[string]bool{"StartProcess": true, "Exec": true, "ForkExec"
 func (p *pkg) checkSelector(s *ast.SelectorExpr, call *ast.CallExpr) {
 	ip, name := p.qualified(s)
 	switch {
+	case ip == "syscall" && name == "Exec" && execReplacers[p.dir+"/"+filepath.Base(filepath.ToSlash(p.fset.Position(s.Pos()).Filename))] != "":
+		return
 	case ip == "os" && name == "StartProcess", ip == "syscall" && execMembers[name]:
 		p.report(s, "exec", "%s.%s starts a program (through the import %s): use run.Cmd", path.Base(ip), name, ip)
 	case ip == "syscall" && (strings.HasPrefix(name, "Syscall") || strings.HasPrefix(name, "RawSyscall")):

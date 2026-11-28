@@ -500,7 +500,7 @@ C_release="" C_release_shell="" C_release_timeout="" C_release_backup=""   # the
 C_cpu="" C_tasks="" C_max_conns="" C_max_requests="" C_stop_timeout="" C_hold=""   # limits (checked by the server too)
 C_node_lite=""    # true: Node runs with V8 --lite-mode (less memory, about half the speed; node and next apps)
 C_idle_stop=""     # scale to zero: stop after this long without a connection (10m, 30s, 2h, off)
-C_preview_ttl="" C_preview_skip="" C_preview_env="" C_preview_release=""   # previews: how long one lives (7d), env names it gets and does not get, its release command (docs/PREVIEWS.md)
+C_preview_ttl="" C_preview_skip="" C_preview_env="" C_preview_release="" C_preview_auth=""   # previews: how long one lives (7d), env names it gets and does not get, its release command (docs/PREVIEWS.md)
 C_response_timeout="" C_body_max="" C_cold_timeout=""   # Caddy's limits per request (checked by the server too)
 C_priority=""   # high or low: who the OOM killer takes last or first (checked by the server too)
 C_tmp_size="" C_io="" C_disk=""   # /tmp's size, disk MB/s, disk share for alerts (checked by the server too)
@@ -780,6 +780,8 @@ conf_load() { # [file]; a file already loaded in this run is not read again
         case $C_preview_env in ""|*[!A-Za-z0-9_,]*|[0-9,]*|*,) die "$f:$n: preview_env is env names, like API_BASE, FEATURE_FLAGS (got \"$v\")";; esac;;
       preview_release) C_preview_release=$v
         case $v in on|off) ;; *) die "$f:$n: preview_release is on or off (got \"$v\")";; esac;;
+      preview_auth) C_preview_auth=$v
+        case $v in on|off) ;; *) die "$f:$n: preview_auth is on or off (got \"$v\")";; esac;;
       preview_skip) C_preview_skip=$(printf '%s' "$v" | tr ' ' ',' | tr -s ',')
         case $C_preview_skip in ""|*[!A-Za-z0-9_,]*|[0-9,]*|*,) die "$f:$n: preview_skip is env names, like STRIPE_SECRET_KEY, SMTP_PASSWORD (got \"$v\")";; esac;;
       response_timeout) C_response_timeout=$v

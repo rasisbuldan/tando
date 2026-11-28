@@ -16,8 +16,8 @@ usage: tando ci <command>              (run by the admin, in the app's directory
   rotate                 a new key replaces every existing one (they stop working now)
   ls                     keys with fingerprint, created and last deploy
   revoke <id|SHA256:..|all>
-  github [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]
-                         write .github/workflows/deploy.yml
+  github [--previews] [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]
+                         write .github/workflows/deploy.yml (--previews: preview.yml, pull-request previews)
   hook [--branch B] [--force] | hook --remove
                          git pre-push hook: deploy the pushed commit before the push
 EOF
@@ -243,7 +243,7 @@ ci_tando_source() {
 # ---- tando ci github: .github/workflows/deploy.yml ------------------------------------------
 
 ci_github() {
-  local ref="" repo="" branch="" node="" envname=tando-deploy force="" sha="" fetch out tpl
+  local ref="" repo="" branch="" node="" envname="" force="" sha="" fetch out tpl previews="" tname=github-deploy.yml oname=deploy.yml
   local top sub wdir lock=0 pkg=0
   while [ $# -gt 0 ]; do
     case $1 in
@@ -253,6 +253,7 @@ ci_github() {
       --node) node=${2:-}; shift 2;;
       --env) envname=${2:-}; shift 2;;
       --force) force=1; shift;;
+      --previews) previews=1; shift;;
       *) die "ci github: unknown option $1";;
     esac
   done
@@ -289,11 +290,13 @@ ci_github() {
     [ -n "$node" ] || node=24
   fi
   case $node in *[!0-9.x]*|"") die "bad --node: $node";; esac
+  [ -n "$envname" ] || { envname=tando-deploy; [ -z "$previews" ] || envname=tando-preview; }
   case $envname in ""|*[!A-Za-z0-9_-]*) die "bad --env: $envname";; esac
   wdir=${sub:-.}
-  out=$top/.github/workflows/deploy.yml
+  [ -z "$previews" ] || { tname=github-preview.yml oname=preview.yml; }
+  out=$top/.github/workflows/$oname
   [ -f "$out" ] && [ -z "$force" ] && die "$out exists (use --force to replace it)"
-  ci_template github-deploy.yml; tpl=$CI_TPL
+  ci_template "$tname"; tpl=$CI_TPL
   mkdir -p "$top/.github/workflows"
   awk -v app="$C_app" -v branch="$branch" -v repo="$repo" -v ref="$ref" -v fetch="$fetch" \
       -v sha="$sha" -v node="$node" -v pkg="$pkg" -v lock="$lock" -v wdir="$wdir" -v envn="$envname" '
@@ -305,6 +308,12 @@ ci_github() {
     { gsub(/@APP@/, app); gsub(/@BRANCH@/, branch); gsub(/@REPO@/, repo); gsub(/@REF@/, ref)
       gsub(/@FETCH@/, fetch); gsub(/@SHA@/, sha); gsub(/@NODE@/, node); gsub(/@WDIR@/, wdir)
       gsub(/@ENV@/, envn); print }' "$tpl" > "$out.tmp" && mv "$out.tmp" "$out"
+  if [ -n "$previews" ]; then
+    note "wrote ${out#$top/}: a preview of $C_app for every pull request (comment with the link, removed on close), with tando $ref${sha:+ ($sha)}"
+    note "secrets (environment $envname, which must allow pull request branches): TANDO_DEPLOY_KEY TANDO_HOST TANDO_PORT TANDO_KNOWN_HOSTS (tando ci setup --previews)"
+    note "pull requests from forks are skipped: they never get the key. Use a previews key, never the production one"
+    return 0
+  fi
   note "wrote ${out#$top/}: deploys $C_app on every push to $branch, with tando $ref${sha:+ ($sha)}"
   note "secrets (environment $envname): TANDO_DEPLOY_KEY TANDO_HOST TANDO_PORT TANDO_KNOWN_HOSTS (tando ci setup)"
   note "restrict the environment $envname to the branch $branch (Settings > Environments) so other branches cannot read the key"

@@ -26,7 +26,13 @@ import (
 // probeReq is one health probe: url is the app's link (http(s)://<app>.<domain><path>); the
 // connection goes to the loopback address on the URL's port (curl --connect-to ::127.0.0.1:),
 // TLS with the link's name (SNI) and without verification (curl -k).
-type probeReq struct{ url string }
+// probeReq: direct is a request straight to an app's port (idle_stop) or to an adopted app's own
+// address: it never carries the secret probe header (the app would learn it, and for a preview the
+// header opens its password).
+type probeReq struct {
+	url    string
+	direct bool
+}
 
 // probeRes is what curl's -w '%{http_code} %{exitcode} %{time_total}' said: code 0 when there
 // was no answer, exit a curl exit code (0 ok, 7 refused, 28 timed out, 52 empty reply, ...),
@@ -113,7 +119,11 @@ func (p httpProber) Probe(ctx context.Context, reqs []probeReq, timeout time.Dur
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
-			res[i] = probe(ctx, c, r.url, h, 4096)
+			hh := h
+			if r.direct {
+				hh = nil
+			}
+			res[i] = probe(ctx, c, r.url, hh, 4096)
 			<-sem
 		}()
 	}

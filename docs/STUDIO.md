@@ -64,6 +64,61 @@ could start a helper as any app's user, which the admin who reaches it (a sudoer
   before (child of the postmaster, the app's role and database, the studio's application_name)
   before it moves it.
 
+## Agent mode (tando mcp)
+
+The front's `POST /api/session` needs a mode: `{"code": ..., "mode": "ro"}` (the page) or
+`{"code": ..., "mode": "agent", "db_extensions": [...], "db_deny": [...]}` (the MCP's `db_query`
+and `db_schema`, values from `mcp.conf`); without one it is a 400, never the dashboard's mode by
+default. An agent session's helpers run with `--mode agent`; the dashboard's never do. On top of
+everything above, in the same read-only transaction and before anything else of the request:
+
+- one query must not be able to get the database's backend OOM-killed, which makes PostgreSQL
+  end every app's connections (it has no per-backend memory cap). Either of two, else
+  `host_not_hardened` naming both:
+  - **MemoryHigh on the session's own backend** (the default, nothing to set): the root agent
+    puts an agent session's database process in its scope with `MemoryHigh` (host setup
+    `studio_mem_high=`, default 256M; 64M to 64G). Above it the kernel reclaims and throttles
+    that process instead of killing it, and the 10 s clock cancels the statement. It touches
+    nothing else on the host. Trade-offs: a throttled backend inside a C loop that does not check
+    for a cancel (one huge value being built) stays throttled until it finishes, holding its
+    memory and one connection; the studio closes its connection after 5 s more. It needs the
+    kernel's cgroup memory controller, and it can only be put on a backend of this server:
+    **a data node's database process cannot get it**.
+  - **Strict overcommit** where the database is (`tando host setup <host> pg_overcommit=on`,
+    opt-in): the allocation fails in that backend with "out of memory". Host-wide: a process
+    that reserves far more memory than it uses (Node, Go, the JVM) or the fork of a large one
+    can fail with "cannot allocate memory" too, so it is not a default. **The only way for a
+    data node**. Each server with PostgreSQL records its mode in PostgreSQL's configuration
+    (`tando.memory_strict`, on when mode 2 and the commit limit is no more than RAM + swap,
+    written at every host setup), and the studio reads it from the database on every request.
+- every installed extension must be on a compiled allow-list (no network, file or dynamic-SQL
+  function; not pgcrypto, whose `crypt` with a huge cost runs past the clock) or in
+  `db_extensions`, else `extension_not_allowed` names it (an unreadable `pg_extension` refuses);
+- `db_deny` is expanded on every request to partitions, inheritance children and the views and
+  materialised views built on them; a plan or statement naming one is refused (`scope`);
+- a call of any function the app defined (outside the system schemas, unless a superuser owns it
+  as an extension's member; any language) is refused: what runs inside it cannot be checked. A
+  column of the same name is fine. While the app defines an operator, a cast or a domain check
+  that runs one of its functions (no name shows in a statement), every agent query is refused;
+- a plan with Foreign Scan, Custom Scan, LockRows or ModifyTable, and `pg_sleep*`,
+  `pg_advisory*`, `repeat`, `lpad`, `rpad`, `array_fill`, `generate_series` with literal bounds
+  over 1,000,000 rows, `version()` and the server's address are refused; an EXPLAIN only of a
+  query, without SETTINGS; no `INTO`.
+
+The guard queries are schema-qualified and run with `search_path` pinned to `pg_catalog`; every
+session pins `standard_conforming_strings = on`. Caps: one statement of 16 KB, 50 rows by default
+and 200 at most, 4,000-character cells, a 10 s clock and a 1 s lock wait, 10 queries and 30 schema
+requests a minute per admin and app (at the front, across sessions; each admin has their own), no table browsing, its own
+app only. `GET /api/policy` lists the extensions (allowed or not), whether the host is hardened,
+and the expanded `db_deny`.
+
+Not covered: memory built by aggregation (`string_agg` over a large series: strict overcommit is the
+control); tables copied from a denied one; a denied table's column names (a cast to its row
+type, an error's hint); a partition attached between the expansion and the statement, or one
+pruned in the check's plan but not in the run's when the key depends on `statement_timestamp()`;
+expressions a plan does not print (a LIMIT's count) are seen by the text check only. `db_deny`
+narrows what a well-meaning agent reads; it is not a boundary. srv/studio/agent.go.
+
 ## Compatibility
 
 - An old client calling the old `db-studio` verb: "update tando on this computer".

@@ -62,8 +62,8 @@ _tando() {
   case $cmd in
     init) subs="" flags="$flags -H --yes" args="";;
     up) subs="" flags="$flags -H --yes --force --wait --clean" args="";;
-    deploy) subs="" flags="$flags -a -H --force --yes --wait --dry-run --ref --clean" args="";;
-    rollback) subs="" flags="$flags -H --yes -a" args="apps";;
+    deploy) subs="" flags="$flags -a -H --force --yes --wait --dry-run --ref --clean --progress-fd" args="";;
+    rollback) subs="" flags="$flags -H --yes --progress-fd -a" args="apps";;
     releases) subs="" flags="$flags -H --json -a" args="apps";;
     assets) subs="purge" flags="$flags -a -H" args="";;
     history) subs="" flags="$flags -n -H --json -a" args="apps";;
@@ -71,9 +71,9 @@ _tando() {
     ls) subs="" flags="$flags -H --all --all-rows --watch --follow --json --check" args="";;
     snapshot) subs="" flags="$flags --json -H --all --app --range -a --follow" args="";;
     logs) subs="pull" flags="$flags -f -n --since --until --grep -i --regex -E -a -H --level --release --deploy --worker --json" args="apps";;
-    start) subs="" flags="$flags -H -a" args="apps";;
-    stop) subs="" flags="$flags -H -a" args="apps";;
-    restart) subs="" flags="$flags -H -a" args="apps";;
+    start) subs="" flags="$flags -H --progress-fd -a" args="apps";;
+    stop) subs="" flags="$flags -H --progress-fd -a" args="apps";;
+    restart) subs="" flags="$flags -H --progress-fd -a" args="apps";;
     top) subs="" flags="$flags --watch --read-only -H" args="hosts";;
     env) subs="ls set unset import log diff" flags="$flags --show --names --json -a -H --note --with" args="apps";;
     jobs) subs="run log pause resume ls" flags="$flags -H --json -a -n" args="apps";;
@@ -89,7 +89,7 @@ _tando() {
     unlock) subs="" flags="$flags -H -a" args="apps";;
     recipes) subs="" flags="$flags " args="";;
     ci) subs="setup rotate ls revoke github hook" flags="$flags --previews -a -H --ref --repo --branch --node --env --force --remove" args="";;
-    preview) subs="up ls rm" flags="$flags --branch --ttl -a -H --json --yes" args="";;
+    preview) subs="up ls rm password" flags="$flags --branch --ttl --ref -a -H --json --yes" args="";;
     alerts) subs="enable disable test history set silence notifier rm ls heartbeat backup-ping show notifiers" flags="$flags --watch --json -n -a -H" args="apps";;
     health) subs="" flags="$flags --json -a -H --forget" args="apps";;
     errors) subs="" flags="$flags --since -n --json -a -H --last" args="apps";;
