@@ -450,8 +450,8 @@ func minI(a []int64) int64 {
 // this client answers version_skew (a pre-N5 agent would log the write with the plain address)
 func (c *Call) serverSkew(snap J) *ErrBody {
 	sv, cv := baseVer(snap.Get("server_version").Str()), baseVer(snap.Get("client_version").Str())
-	if sv != "" && cv != "" && sv != cv {
-		return newErr(ecVersionSkew, Const("the server's tando is "+string(mkVersion(sv, nil))+" and this client "+string(mkVersion(cv, nil))+": writes need the same version"),
+	if sv == "" || cv == "" || sv != cv { // a missing version refuses too (review S5)
+		return newErr(ecVersionSkew, Const("the server's tando is "+orUnknown(string(mkVersion(sv, nil)))+" and this client "+orUnknown(string(mkVersion(cv, nil)))+": writes need the same version"),
 			Const("a person runs `tando host setup "+c.host+"`"), false)
 	}
 	return nil

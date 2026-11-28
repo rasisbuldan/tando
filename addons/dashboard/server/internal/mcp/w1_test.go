@@ -871,3 +871,22 @@ func TestReviewP3S4Exit(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 }
+
+// review S5: a server that reports no version takes no write
+func TestReviewP3S5NoVersion(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
+	prev := e.f.dyn
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		b, ok := prev(argv)
+		if ok {
+			b = bytes.Replace(b, []byte(`"server_version":"0.2.2"`), []byte(`"server_version":null`), 1)
+		}
+		return b, ok
+	}
+	env, _, _ := e.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
+	if errCode(env) != ecVersionSkew {
+		t.Fatalf("%v", env)
+	}
+}
