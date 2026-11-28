@@ -76,6 +76,21 @@ check "U1m overlapping ranges are refused" eval 'pr 4100 4999 4900 5899 | grep -
 check "U1n a range with PostgreSQL's port is refused" eval 'pr 4100 4999 5100 5999 | grep -q 5432'
 check "U1o a pre-flight range smaller than the app range is refused" eval 'pr 4100 4999 14100 14199 | grep -q "at least as many"'
 
+# ---- U1h ref_stage_times (lib/deploy.sh): a --ref deploy's staged files all get the commit's time,
+# whatever the checkout's: two checkouts of one commit stage to the same times
+rm -rf "${T:?}/rt"; mkdir -p "$T/rt/w"
+git -C "$T/rt/w" init -q 2> /dev/null && : > "$T/rt/w/f" &&
+  git -C "$T/rt/w" add f && GIT_COMMITTER_DATE="2020-01-02T03:04:05Z" GIT_AUTHOR_DATE="2020-01-02T03:04:05Z" \
+  git -C "$T/rt/w" -c user.name=t -c user.email=t@example.invalid commit -q -m c
+rt() { # a fresh stage with a file of today's time: its time after ref_stage_times, as an epoch
+  mkdir -p "$T/rt/s/d"; : > "$T/rt/s/d/x"; ln -sf x "$T/rt/s/d/l"
+  "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; REF_D=$2; REF_SHA=$(git -C $2/w rev-parse HEAD); STAGE=$2/s
+    ref_stage_times
+    cd "$STAGE" && for f in d d/x; do TZ=UTC date -r "$(stat -f %m $f 2> /dev/null || stat -c %Y $f)" +%Y%m%d%H%M%S; done' tando-u1h "$ROOT" "$T/rt" 2> /dev/null
+}
+check "U1h staged files and directories get the commit's time (2020-01-02 03:04:05), not now" \
+  eq "$(rt | tr '\n' ' ')" "20200102030405 20200102030405 "
+
 # ---- U2 dir_lock (lib/deploy.sh): one deploy at a time from a project directory. A lock left by
 # a deploy that died (its pid is gone) is taken over by one of two deploys that find it at once,
 # never by both: the second one must not move away the lock the first has just taken.

@@ -147,6 +147,10 @@ check "R4d --ref v1 (a tag, an older commit; rc=$rc) serves the content of that 
 dep "$E/ref3.out" --ref "$C2" --clean; rc=$?
 check "R4e --ref <full sha> --clean on a dirty tree (rc=$rc): deploys that commit; the tree is not looked at" \
   eval '[ $rc = 0 ] && [ "$(get /index.html)" = v2 ] && [ "$(rj commit)" = "$C2" ] && [ "$(rj branch)" = main ]'
+id0=$(rj id)
+dep "$E/ref3b.out" --ref "$C2"; rc=$?
+check "R4e2 the same commit again (rc=$rc): already live, no new release (a fresh checkout has fresh file times)" \
+  eval '[ $rc = 0 ] && grep -q "already live" "$E/ref3b.out" && [ "$(rj id)" = "$id0" ]'
 check "R4f the working tree was not touched by any of them (wip, new.txt, require_clean)" \
   eval '[ "$(cat "$A/index.html")" = wip ] && [ -f "$A/new.txt" ] && grep -q require_clean "$A/tando.conf"'
 cp "$E/conf.keep" "$A/tando.conf"
