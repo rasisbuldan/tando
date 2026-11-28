@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -100,15 +101,22 @@ func doFile(path string, create bool) error {
 		}
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	// (O_NONBLOCK: a FIFO there never holds the open; the time is set on the open file, not the path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o644)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
+	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	tv := syscall.NsecToTimeval(time.Now().UnixNano())
+	if err := syscall.Futimes(int(f.Fd()), []syscall.Timeval{tv, tv}); err != nil {
 		return err
 	}
-	now := time.Now()
-	return os.Chtimes(path, now, now)
+	return f.Close()
 }
 
 var errUsage = errors.New("usage: tando-hook <verb> <app> [<word>] | version")
@@ -136,9 +144,17 @@ func hookArgv(args []string) ([]string, error) {
 	return append([]string{agent}, args...), nil
 }
 
-// hookEnv: tando-agent's whole environment: basePath, LC_ALL=C and the passed values of environ
-func hookEnv(environ []string) []string {
+// stopVerbs: the verbs that run as a stop command, the only ones systemd gives the stop values to
+// (in any other command such a value can only come from the app's env)
+var stopVerbs = map[string]bool{"job-end": true, "idle-stopped": true}
+
+// hookEnv: tando-agent's whole environment: basePath, LC_ALL=C (not the unit's LANG or TZ: the hooks
+// read neither) and, for a stop verb, the passed values of environ
+func hookEnv(verb string, environ []string) []string {
 	e := []string{basePath, "LC_ALL=C"}
+	if !stopVerbs[verb] {
+		return e
+	}
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
 		if re := passed[k]; ok && re != nil && re.MatchString(v) {
@@ -149,6 +165,7 @@ func hookEnv(environ []string) []string {
 }
 
 func main() {
+	debug.SetTraceback("single") // (whatever GOTRACEBACK the app's env says)
 	args := os.Args[1:]
 	if len(args) == 1 && args[0] == "version" {
 		fmt.Println(buildinfo.Version)
@@ -169,7 +186,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "tando-hook: %s\n", err)
 		os.Exit(2)
 	}
-	env := hookEnv(os.Environ())
+	env := hookEnv(args[0], os.Environ())
 	if err := os.Chdir("/"); err != nil { // (a unit's working directory is the app's release)
 		fmt.Fprintf(os.Stderr, "tando-hook: %s\n", err)
 		os.Exit(2)

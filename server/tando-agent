@@ -3851,7 +3851,10 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       tls=off|tls=internal|tls=auto) H[tls]=${kv#*=};;
       domain_tls=off|domain_tls=internal|domain_tls=auto) H[domain_tls]=${kv#*=};;
       public_port=*) [[ ${kv#*=} =~ ^[0-9]{0,5}$ ]] || die "bad public_port"; H[public_port]=${kv#*=};;
-      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"; H[unit_drop]=${kv#*=};;
+      unit_drop=*) [[ ${kv#*=} =~ ^[A-Za-z,]*$ ]] || die "bad unit_drop"
+        # (without them every command of an app's units would run as root, with the app's env)
+        [[ ,${kv#*=}, =~ ,(User|Group|NoNewPrivileges), ]] && die "unit_drop cannot drop ${BASH_REMATCH[1]}: an app never runs as root"
+        H[unit_drop]=${kv#*=};;
       postgres=yes|podman=yes|python=yes|node=yes) [[ " ${feats[*]-} " == *" ${kv%=yes} "* ]] || feats+=("${kv%=yes}");;
       postgres_version=*) pg_repin "${kv#*=}"; feats+=(postgres);;   # after a manual upgrade (pg_repin)
       pg_stat_statements=yes) pgss=1;;   # tando host setup --pg-stat-statements (asked first: a restart)

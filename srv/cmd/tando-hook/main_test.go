@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -25,6 +27,7 @@ func TestHookArgv(t *testing.T) {
 		{"job-due", "shop"}, {"wake-admit", "Shop"}, {"wake-admit", "../x"}, {"wake-admit", "-x"},
 		{"job-due", "shop", "--x"}, {"job-due", "shop", "a b"}, {"job-due", "shop", "a/b"},
 		{"wake-mark", "shop", "on"}, {"shell-done", "shop", "0123456789abcdef0123456789abcdef"},
+		{"wake-admit", "a234567890123456789012345"}, {"job-due", "shop", "a" + strings.Repeat("b", 64)},
 	}
 	for _, a := range bad {
 		if _, err := hookArgv(a); err == nil {
@@ -80,6 +83,12 @@ func TestFileHook(t *testing.T) {
 	if err := doFile(d+"/l.up", true); err == nil {
 		t.Fatal("made through a link")
 	}
+	if err := syscall.Mkfifo(d+"/p.up", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := doFile(d+"/p.up", true); err == nil {
+		t.Fatal("a FIFO taken for the mark")
+	}
 }
 
 func TestHookEnv(t *testing.T) {
@@ -90,7 +99,13 @@ func TestHookEnv(t *testing.T) {
 		"SERVICE_RESULT2=x", "EXIT_STATUS=$(x)",
 	}
 	want := []string{basePath, "LC_ALL=C", "SERVICE_RESULT=exit-code", "EXIT_CODE=exited", "EXIT_STATUS=3"}
-	if got := hookEnv(in); !reflect.DeepEqual(got, want) {
+	if got := hookEnv("job-end", in); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q", got)
+	}
+	// (systemd gives the stop values to stop commands only: elsewhere they are the app's)
+	for _, v := range []string{"wake-admit", "job-due", "job-begin", "fw-ctr"} {
+		if got := hookEnv(v, in); !reflect.DeepEqual(got, want[:2]) {
+			t.Fatalf("%s: got %q", v, got)
+		}
 	}
 }
