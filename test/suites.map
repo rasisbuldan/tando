@@ -135,6 +135,7 @@ test/fixtures/json/*     ui-test
 test/fixtures/apps/*     ui-test e2e-frameworks
 test/e2e-frameworks.sh   e2e-frameworks lint
 test/e2e-ref.sh          e2e-ref lint
+test/e2e-progress.sh     e2e-progress lint
 test/pty-run.sh          ui-test e2e-top lint
 test/top-pty.py          e2e-top
 test/install-test.sh     install-test lint

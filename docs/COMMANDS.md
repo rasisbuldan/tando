@@ -51,7 +51,7 @@ the app was last deployed from another directory. `--wait`: as for `deploy`.
 Example: `cd my-app && tando up`
 
 ### deploy
-`tando deploy [-a app] [-H host] [--force] [--yes] [--wait] [--dry-run] [--ref ref] [--clean]`. Arguments: none.
+`tando deploy [-a app] [-H host] [--force] [--yes] [--wait] [--dry-run] [--ref ref] [--clean] [--progress-fd N]`. Arguments: none.
 Build here, upload changes, start the release on a spare port, health-check, switch, check again
 through Caddy, then a soak (30 s, `soak = N`) in which a crash rolls back. Returns once live;
 `--wait` (or `TANDO_WAIT=1`) waits for the soak. `--force`: another directory deployed last;
@@ -102,11 +102,12 @@ lockfile's install command (`npm ci`, `pnpm install --frozen-lockfile`, `yarn in
 Output: the stage line shows the files and the size; each swapped npm package is one line (yellow
 when not verified; docs/CROSS-ARCH.md); a release over 50 MB names its three largest directories.
 Outside a terminal (CI, a log file) every step prints a line when it starts.
+`--progress-fd N`: the progress stream below, on descriptor N (3 to 9).
 Note: `-a` is accepted but not in the usage line (docs/DEV-NOTES.md, mismatch 8).
 Example: `tando deploy`
 
 ### rollback
-`tando rollback [app] [id] [-H host] [--yes]`. Arguments: 0-2, in either order.
+`tando rollback [app] [id] [-H host] [--yes] [--progress-fd N]`. Arguments: 0-2, in either order.
 Back to the previous verified release, or to `<id>` (`tando releases` lists them).
 A stopped app (`tando stop`) is treated as a deploy to it is: when the release rolled back to passes
 its health check it goes live and the app runs; when it fails, the app is left as it was: its
@@ -115,6 +116,34 @@ Rolling back to a release older than one whose release command changed the datab
 (the schema is newer than that code), names the pre-release backup and prints the restore command;
 it asks first, `--yes` goes on. Nothing is restored by itself ("Migrations", below).
 Example: `tando rollback 20261113-171103`
+
+#### Progress stream
+`--progress-fd N` (on `deploy`, `rollback`, `restart`, `stop`, `start`; for `tando mcp`) writes one
+`key=value` line per event to descriptor N, beside the usual output (which does not change). Lines
+are printable ASCII, at most 512 bytes; the key is everything before the first `=` (a value may
+contain `=`: match whole keys, never search inside a line). A key not listed here may be added later
+(ignore it). Every line is written by tando only, once its value has passed the grammar below.
+
+| Key | Values | When |
+|---|---|---|
+| `phase` | deploy: `prepare` (the `--ref` checkout, a dependency install), `build` (only when there is a build), `stage`, `waiting` (another operation holds the app before upload), `upload`, `queued` (the activation waits on the server), `copy`, `preflight`, `release` (with a release command), `switch`, `verify`, `soak` (live), `done` (the activation ended). The others: `waiting` (only while the call waits for the app's lock: a soak, another operation), `running`, `done` | each phase once, in that order; a phase line means the step began or was passed. `running` comes once the call is known to run, which for a quick call is just before `done` |
+| `release` | a release id: `YYYYMMDD-HHMMSS`, optionally `-N` | deploy: the new release, once activate answered; rollback: the release now live |
+| `waiting_for` | 1 to 400 printable ASCII bytes | after `phase=waiting` or `phase=queued`: what it waits for |
+| `already_live` | `1` | deploy: the upload and settings are the live release's; nothing changed, nothing restarted |
+| `refused` | `busy` (deploy: another deploy runs from this folder, or another client's upload or activation holds the app), `not_on_host` (the app is not on the server), `app_too_large` (deploy: over the server's per-app size), `not_started` (any other stop before the server was asked to change anything: deploy before activate was sent, other than a failed build; the others before their call ran, or when ssh failed before its session opened) | at most once, just before `result` |
+| `result` | deploy: `verified` (the server said ok or verified), `superseded`, `failed`, `rolledback`, `bad`, `unknown` (the server said so, or the command stopped once activate had been sent: contact lost, its deadline, a signal), `live` (returned during the soak, without `--wait`), `already_live`, `build_failed` (the `--ref` checkout, the dependency install or the build failed), `refused` (after `refused=busy`, `not_on_host` or `app_too_large`), `not_started` (after `refused=not_started`), `ok` (exit 0 without one of these: `--dry-run`). Rollback, restart, stop, start: `ok`, `unhealthy` (done, but the health check through Caddy fails), `failed` (the call ran and failed), `unknown` (the connection was lost during the call), `refused` (after `refused=not_on_host`), `not_started` | the last line, exactly once |
+
+`result=` and `refused=not_started` go beyond the stream of the `tando mcp` specification (which
+reads the outcome from the server's history): both are advisory, as is every line (below).
+
+**Progress hints, not proof.** The descriptor is moved to 9 and closed for the programs tando
+runs that run other code (the build, dependency installs, the container engine, git, ssh, rsync,
+node, npm and the other package managers), so nothing writes to it by accident. It is not a
+security boundary: code that runs as the same user (a build script) can still reach the stream
+(`/proc/<pid>/fd` on Linux, tando's own files). A consumer confirms every outcome with the server
+(`deploy-status`, `snapshot`, `history`) and never decides from `result=` alone; passing a
+socketpair rather than a pipe makes the `/proc` reopen fail. A reader that goes away ends the
+stream, not the command: the deploy finishes.
 
 ### releases
 `tando releases [app] [-H host] [--json]`. Arguments: 0-1 (the app).
@@ -171,7 +200,7 @@ to a local file. Note: `--until`, `--json` and `-E` are not in the usage lines (
 Example: `tando logs -f --grep error -i`
 
 ### start, stop, restart
-`tando start|stop|restart [app] [-H host]`. Arguments: 0-1 (the app).
+`tando start|stop|restart [app] [-H host] [--progress-fd N]`. Arguments: 0-1 (the app).
 `start` starts a stopped app; `restart` restarts it; requests are held meanwhile. `stop` stops it:
 visitors get 503 "<app> is stopped" until `start`; jobs and workers stop too (a worker gets its
 `worker.<name>.stop_timeout` to finish); nothing is removed. `start` and `restart` start the
