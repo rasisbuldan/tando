@@ -63,14 +63,20 @@ func (g *Gate) dispatchKey(app string, req Request) error {
 		}
 		return g.sudoRoot(app, "end", strings.NewReader("token="+tok+"\n"), 10*60)
 	case VActivate:
-		tok := req.Token
+		tok, prov := req.Token, ""
 		if !req.TokenSent {
-			tok = g.readToken()
+			var err error
+			if tok, prov, err = g.readActivate(); err != nil {
+				return err
+			}
 		}
 		if !validToken(tok) {
 			return die("bad request")
 		}
 		p := fmt.Sprintf("token=%s\nbuild=%s\nupload=%s\n", tok, req.Build, req.Upload)
+		if prov != "" {
+			p += "prov=" + prov + "\n"
+		}
 		return g.sudoRoot(app, "activate", strings.NewReader(p), 2*60*60)
 	case VPreviewUp, VPreviewRm:
 		verb := "preview-up"
@@ -121,23 +127,85 @@ func (g *Gate) sudoRoot(app, verb string, stdin io.Reader, secs int) error {
 
 // readToken reads a token from stdin (`IFS= read -r -t 10 -n 64`): up to a newline or 64 bytes,
 // within 10 s; "" at the end of the input or after the timeout.
-// stdin is used for nothing else afterwards (root mode gets the token on a pipe of its own), so
-// it may be switched to non-blocking for the deadline.
 func (g *Gate) readToken() string {
-	fd, err := syscall.Dup(int(g.Stdin.Fd()))
-	if err != nil {
+	br, done := g.stdinReader()
+	if br == nil {
 		return ""
 	}
-	syscall.CloseOnExec(fd)
-	syscall.SetNonblock(fd, true) // (a pipe or socket gets the deadline; a file needs none)
-	f := os.NewFile(uintptr(fd), "stdin")
-	defer f.Close()
-	f.SetReadDeadline(time.Now().Add(10 * time.Second))
-	s, ok := readPiece(bufio.NewReaderSize(f, 64), 64)
+	defer done()
+	s, ok := readPiece(br, 64)
 	if !ok {
 		return ""
 	}
 	return s
+}
+
+// The keyed lines a deploy key's activate may send after its token (lib/deploy.sh): at most
+// these, each once.
+const (
+	maxActivateLines = 3 // the settings id (always empty for a key), prov=, force=1
+	forceRefusedMsg  = "not allowed with a deploy key: --force (going on without a failed pre-release backup is the admin's decision: tando up --force, or release_backup = off)"
+)
+
+// readActivate reads an activate's stdin (lib/deploy.sh writes it): the token, the id of the
+// deploy's settings, then keyed lines in no set order. Within the same 10 s as readToken.
+//   - line 2, the settings id, must be empty: a deploy key never configures, so it has none
+//   - prov=<sha>:<n>:<branch>, once, exactly the agent's grammar (validProv): passed on
+//   - force=1 is refused (forceRefusedMsg): a deploy key may not skip the pre-release backup
+//   - anything else, a line without its newline, or more lines: refused. Nothing but the
+//     checked prov value reaches root.
+//
+// The token is "" when its line is not there (the caller refuses it); after a timeout, the lines
+// read in full so far count.
+func (g *Gate) readActivate() (tok, prov string, err error) {
+	br, done := g.stdinReader()
+	if br == nil {
+		return "", "", nil
+	}
+	defer done()
+	tok, ok := readPiece(br, 64)
+	if !ok {
+		return "", "", nil
+	}
+	for n := 1; ; n++ {
+		l, ok := readPiece(br, maxParamLine)
+		if !ok {
+			if l != "" { // (a last line without its newline: never written by the client)
+				return "", "", die("bad request")
+			}
+			return tok, prov, nil
+		}
+		if n > maxActivateLines {
+			return "", "", die("bad request")
+		}
+		switch {
+		case n == 1:
+			if l != "" {
+				return "", "", die("bad request")
+			}
+		case l == "force=1":
+			return "", "", die(forceRefusedMsg)
+		case strings.HasPrefix(l, "prov=") && prov == "" && validProv(strings.TrimPrefix(l, "prov=")):
+			prov = strings.TrimPrefix(l, "prov=")
+		default:
+			return "", "", die("bad request")
+		}
+	}
+}
+
+// stdinReader is stdin with a 10 s deadline (nil when it cannot be had); done closes it.
+// stdin is used for nothing else afterwards (root mode gets the values on a pipe of its own), so
+// it may be switched to non-blocking for the deadline.
+func (g *Gate) stdinReader() (*bufio.Reader, func()) {
+	fd, err := syscall.Dup(int(g.Stdin.Fd()))
+	if err != nil {
+		return nil, nil
+	}
+	syscall.CloseOnExec(fd)
+	syscall.SetNonblock(fd, true) // (a pipe or socket gets the deadline; a file needs none)
+	f := os.NewFile(uintptr(fd), "stdin")
+	f.SetReadDeadline(time.Now().Add(10 * time.Second))
+	return bufio.NewReaderSize(f, 512), func() { f.Close() }
 }
 
 // info: the server's CPU and libc, for the client to pick its tools.

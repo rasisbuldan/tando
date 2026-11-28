@@ -925,6 +925,43 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
+# ---- UCI1 a deploy key's shared ssh connection (lib/cmd-ci.sh): its control socket is named after
+# the key and the host keys, so a later job with another key (same runner, same HOME, within
+# ControlPersist) never rides an earlier job's authenticated master. ci_key_ui: a stub.
+cip() { # key-file known-hosts -> the ControlPath ci_key_resolve chose
+  # shellcheck disable=SC2016
+  TMPD=$T/cip TANDO_CONFIG_DIR=$T/cipcfg TANDO_DEPLOY_KEY=$1 TANDO_KNOWN_HOSTS=$2 TANDO_HOST=ci.example.com TANDO_APP=alpha \
+    "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; . "$1/lib/cmd-ci.sh"; ci_key_ui() { :; }; APP=""
+      mkdir -p "$TMPD"; ci_key_resolve; for o in "${SSHO[@]}"; do case $o in ControlPath=*) echo "${o#ControlPath=}";; esac; done' _ "$ROOT"
+}
+k1=$T/cip-key1 k2=$T/cip-key2   # (key files: TANDO_DEPLOY_KEY may name one; their text is all that counts here)
+printf 'one\n' > "$k1"; printf 'two\n' > "$k2"
+hk1="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOne" hk2="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITwo"
+c11=$(cip "$k1" "$hk1") c21=$(cip "$k2" "$hk1") c12=$(cip "$k1" "$hk2")
+check "UCI1a the socket of a deploy key ends in -k<16 hex of the key and host keys>" eval 'case $c11 in */%C-k[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) true;; *) false;; esac'
+check "UCI1b the same key and host keys: the same socket (one job keeps its connection)" eq "$(cip "$k1" "$hk1")" "$c11"
+check "UCI1c another key: another socket" test -n "$c21" -a "$c21" != "$c11"
+check "UCI1d other host keys: another socket" test -n "$c12" -a "$c12" != "$c11"
+# shellcheck disable=SC2016
+check "UCI1e socket paths are measured in bytes (a home with é in it)" eq "$(LC_ALL=en_US.UTF-8 "$BASH" -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; byte_len "/hé/x"' _ "$ROOT")" 6
+d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && [ -n "$d" ] && rm -rf "$d"   # (ctl_dir's private socket directory)
+
+# ---- UCI2 deploy_notice (tando-agent): the alert names branch@commit; a deploy key's provenance
+# says "reported by ci-<key>", a SHA-256 commit counts, and "." in a branch is "_" (no chat app
+# makes a link of a bare domain in a branch a CI client chose)
+echo notify_deploys=on > "$T/alerts.conf"
+dn() { # git_ value -> the notice text (S: one key, so an indexed array does in bash 3.2)
+  # shellcheck disable=SC2016
+  "$BASH" -c 'S[git_r1]=$1; HIST_TOTAL=12; watch_notice() { echo "$3"; }
+    eval "$(cat)"; deploy_notice r1 deploy ok' _ "$1" <<< "$(agent_fn deploy_notice | sed "s#/opt/tando/alerts.conf#$T/alerts.conf#")"
+}
+s40=$(printf 'ab%.0s' $(seq 20)) s64=$(printf 'cd%.0s' $(seq 32))
+check "UCI2a an admin's deploy: branch@commit" eq "$(dn "$s40:0:main")" "release r1 live (main@abababa, 12s)"
+check "UCI2b a deploy key's: reported by the key" eq "$(dn "$s40:0:pr-7:ci-0123456789ab")" "release r1 live (pr-7@abababa reported by ci-0123456789ab, 12s)"
+check "UCI2c a SHA-256 commit" eq "$(dn "$s64:0:main")" "release r1 live (main@cdcdcdc, 12s)"
+check "UCI2d a branch with dots: no bare domain" eq "$(dn "$s40:0:reset-at-evil.example/now")" "release r1 live (reset-at-evil_example/now@abababa, 12s)"
+check "UCI2e anything else after the branch: no branch at all" eq "$(dn "$s40:0:main:x")" "release r1 live (12s)"
+
 # ---- U44 an app's env: the names of the shell, the loader and systemd's stop values are refused
 # (env set, import, staged, the control plane: env_edit), the names an app's runtime reads are not;
 # host setup lists them from an env file written before (names only). Every root command of an

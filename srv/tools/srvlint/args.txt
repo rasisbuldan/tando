@@ -51,14 +51,12 @@ gate/procs.go stopRx	systemctl	systemctl stop -- <after--:g.rxPatterns(app)>
 gate/receive.go receiveConfined	systemd-run	systemd-run --quiet --pipe --wait --collect --unit=<..> -p User=<..> -p Group=<..> -p UMask=0022 -p Environment=LC_ALL=C -p ProtectSystem=strict -p ReadWritePaths=<..> -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes -p PrivateNetwork=yes -p IPAddressDeny=any -p InaccessiblePaths=-/run/user -p NoNewPrivileges=yes -p RestrictSUIDSGID=yes -p CapabilityBoundingSet= -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes -p ProtectProc=invisible -p RestrictNamespaces=yes -p LockPersonality=yes -p MemoryMax=512M -p TasksMax=16 -p LimitFSIZE=<..> -p RuntimeMaxSec=<..> -- tando-gate rx <after--:app> <after--:nonce> <after--:req.Rsync>
 gate/receive.go rxFree	systemctl	systemctl reset-failed -- <after--:n>
 gate/receive.go rxUnits	systemctl	systemctl list-units --all --plain --no-legend --full -- <after--:g.rxPatterns(app)...>
-gate/rootmode.go agent	tando-agent	tando-agent activate <valid:app> <valid:p.Token> <valid:p.Build> <valid:p.Upload>
 gate/rootmode.go agent	tando-agent	tando-agent begin <valid:app> <param who: callers pass constants or validated values>
-gate/rootmode.go agent	tando-agent	tando-agent end <valid:app> <valid:l.Token>
-gate/rootmode.go agent	tando-agent	tando-agent end <valid:app> <valid:p.Token>
-gate/rootmode.go agent	tando-agent	tando-agent end <valid:app> <valid:string(m[1])>
 gate/rootmode.go agent	tando-agent	tando-agent preview-rm <valid:app> <valid:pv>
 gate/rootmode.go agent	tando-agent	tando-agent preview-up <valid:app> <valid:pv>
 gate/rootmode.go agent	tando-agent	tando-agent preview-up <valid:app> <valid:pv> <valid:p.TTL>
+gate/rootmode.go agentIn	tando-agent	tando-agent activate <valid:app> <valid:p.Build> <valid:p.Upload>
+gate/rootmode.go agentIn	tando-agent	tando-agent end <valid:app>
 gate/sshd.go installSSHD	sshd	sshd -t
 gate/sshd.go installSSHD	systemctl	systemctl reload ssh
 gate/sshd.go installSSHD	systemctl	systemctl reload sshd
@@ -159,4 +157,4 @@ watch/verbs_install.go systemctl	systemctl	systemctl enable -q tandod.service
 watch/verbs_install.go systemctl	systemctl	systemctl reset-failed tandod.service
 watch/verbs_install.go systemctl	systemctl	systemctl start tandod.service
 watch/verbs_install.go systemctl	systemctl	systemctl try-restart tandod.service
-# positions: 686 constant, 56 prefixed, 3 int, 81 validated, 6 value of an option, 13 after --, 0 other
+# positions: 678 constant, 56 prefixed, 3 int, 71 validated, 6 value of an option, 13 after --, 0 other

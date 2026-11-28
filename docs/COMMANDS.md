@@ -78,7 +78,9 @@ were uncommitted (`git status`: changed, staged, or untracked and not ignored) w
 The server keeps it with the release (`git_<id>` in the app's `state`, a 14th field of its
 `history.tsv` line); `tando releases`, `history` and `status` show the short sha and, for a deploy
 from an unclean tree, `dirty`; `--json` of the same (and `snapshot`) has `commit`, `branch` and
-`dirty_files` (null for a release without one: no git, a deploy key, an older client). The deploy box
+`dirty_files` (null for a release without one: no git, an older client), and `reported_by`:
+`ci-<key id>` when a deploy key's CI client reported it (not checked against the upload; shown as
+`by ci-<key id>` beside the commit), null otherwise. The deploy box
 names it on the release line (`release 20261124-035747  b964845 on main, dirty: 2 files`).
 A deploy from a tree with uncommitted files prints one warning with the count and `--ref`. With
 `require_clean = true` in tando.conf, or `--clean` (also `tando up --clean`), it is refused instead,

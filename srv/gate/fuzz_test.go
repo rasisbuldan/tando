@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"syscall"
@@ -15,7 +16,7 @@ var keyArgvRe = regexp.MustCompile(`^(sudo -n -- GATE root alpha (begin|end|acti
 	`AGENT (deploy-status alpha [0-9]{8}-[0-9]{6}(-[0-9]{1,3})?( wait=[a-z]{1,16})?|releases alpha|history alpha [0-9]{1,3}|status alpha)|` +
 	`uname -m|logger -p auth\.notice -t tando-gate -- .*)$`)
 
-var paramsRe = regexp.MustCompile(`^token=[0-9a-f-]{36}\n(build=[0-9.]{1,8}\nupload=[0-9.]{1,8}\n)?$`)
+var paramsRe = regexp.MustCompile(`^token=[0-9a-f-]{36}\n(build=[0-9.]{1,8}\nupload=[0-9.]{1,8}\n(prov=[0-9a-f]{40}([0-9a-f]{24})?:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}\n)?)?$`)
 
 func requestSeeds(f *testing.F) {
 	for _, s := range []string{
@@ -92,7 +93,7 @@ func FuzzReadParams(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if (p.Token != "" && !validToken(p.Token)) || (p.Build != "" && !validSecs(p.Build)) || (p.Upload != "" && !validSecs(p.Upload)) {
+		if (p.Prov != "" && !validProv(p.Prov)) || (p.Token != "" && !validToken(p.Token)) || (p.Build != "" && !validSecs(p.Build)) || (p.Upload != "" && !validSecs(p.Upload)) {
 			t.Fatalf("%+v", p)
 		}
 	})
@@ -181,5 +182,30 @@ func FuzzResolve(f *testing.F) {
 			tr.resolvesInside(rel)
 		}
 		tr.escapingLinks()
+	})
+}
+
+// FuzzActivateStdin: whatever a deploy key writes on activate's stdin, root mode gets only a
+// checked token, the timings and at most a checked prov= line (never force=1).
+func FuzzActivateStdin(f *testing.F) {
+	f.Add(tTok + "\n\nprov=" + strings.Repeat("a", 40) + ":0:main\n")
+	f.Add(tTok + "\n\nforce=1\n")
+	f.Add(tTok + "\n\nprov=" + strings.Repeat("a", 40) + ":0:main\nprov=x\n")
+	f.Fuzz(func(t *testing.T, in string) {
+		g, fr := deployGate(t, "")
+		r, w, _ := os.Pipe()
+		go func() { w.WriteString(in); w.Close() }()
+		g.Stdin = r
+		defer r.Close()
+		g.Caller.SSHCommand = "sudo -n " + g.P.Agent + " activate alpha 1.5 2"
+		g.Key([]string{dashC, g.P.Gate + " key 0123456789ab"})
+		for i, a := range fr.calls {
+			if a[0] == "logger" {
+				continue
+			}
+			if in := fr.stdin[i]; !paramsRe.MatchString(in) || strings.Contains(in, "force") {
+				t.Fatalf("stdin %q", in)
+			}
+		}
 	})
 }

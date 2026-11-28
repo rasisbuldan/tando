@@ -13,6 +13,7 @@ databases; scale to zero; faster deploys. Several defaults change: read "On upgr
 ### Security
 
 - Root hooks of app units no longer inherit the app's env: the fix is live only after `tando host setup <host>` rewrites the units, and `tando doctor` shows any unit still carrying an old root hook ("root hooks" fails). Host setup warns about env names that are now refused (bash's and systemd's stop values, names only); `tando env unset` them, and don't run host setup from an older client afterwards.
+- CI deploys record their commit as reported by the deploy key (`by ci-<key id>`, `reported_by` in JSON); `tando deploy --force` with a deploy key is refused (a workflow pinned to an older tando that passes `--force` now fails at activate; remove the flag); CI ssh connections are per key and closed when the job exits.
 
 ### Control plane and origin follow-ups
 

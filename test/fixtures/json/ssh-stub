@@ -117,10 +117,11 @@ case $cmd in
     exit 0;;
   *"tando-agent history"*)
     tab hist shop $((T - 7200)) 20261117-101010 deploy verified 48.2 30.1 4.0 1.2 2.0 0.4 10.5 - 3.1 1234567890abcdef1234567890abcdef12345678:2:main
-    tab hist api $((T - 9000)) 20261117-090909 deploy verified 30.0 20.0 3.0 1.0 2.0 0.4 3.6 "first try" -
+    tab hist api $((T - 9000)) 20261117-090909 deploy verified 30.0 20.0 3.0 1.0 2.0 0.4 3.6 "first try" - abcdef1234567890abcdef1234567890abcdef12:0:pr-7:ci-0123456789ab
     exit 0;;
   *"tando-agent releases"*)
-    tab rel 20261117-101010 verified 1 1 1234567890abcdef1234567890abcdef12345678:2:main; tab rel 20261116-101010 verified 0 0; exit 0;;
+    tab rel 20261117-101010 verified 1 1 1234567890abcdef1234567890abcdef12345678:2:main
+    tab rel 20261116-101010 verified 0 0 abcdef1234567890abcdef1234567890abcdef12:0:pr-7:ci-0123456789ab; exit 0;;
   *"tando-agent env-log"*)
     tab envlog 1 $((T - 4000)) alice set "rotate the session key" - SESSION_SECRET -
     tab envlog 2 $((T - 90000)) alice import - DATABASE_URL,PUBLIC_BASE_URL - -

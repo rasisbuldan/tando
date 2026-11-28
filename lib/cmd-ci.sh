@@ -42,7 +42,7 @@ ci_key_ui() {
 }
 
 ci_key_resolve() {
-  local key=$TANDO_DEPLOY_KEY host=${TANDO_HOST:-} port=${TANDO_PORT:-22} cp="$CFG/cm/%C" a b c t k
+  local key=$TANDO_DEPLOY_KEY host=${TANDO_HOST:-} port=${TANDO_PORT:-22} cp a b c t k
   [ -n "$APP" ] || APP=${TANDO_APP:-}
   [ -n "$APP" ] || die "no app: run in a directory with tando.conf, or set TANDO_APP"
   valid_app "$APP" || die "bad app name: $APP (a-z, 0-9, -; 2-24 characters)"
@@ -67,10 +67,22 @@ ci_key_resolve() {
   done > "$TMPD/known_hosts"
   [ -s "$TMPD/known_hosts" ] || die "TANDO_KNOWN_HOSTS holds no usable host key"
   HOST=$host TARGET="tando-d-$APP@$host"
+  # The control socket is named after this key and these host keys as well (%C is only user, host
+  # and port): on a runner whose HOME outlives a job, a later job within ControlPersist would
+  # otherwise ride the earlier job's authenticated master, its own key never checked (a revoked
+  # or wrong key would still deploy). A shared connection within one job stays: a deploy makes
+  # dozens of calls. (Against another job of the same OS user the socket is no barrier at all:
+  # that user can open it by name. This keeps each job to its own key; it is not isolation.)
+  local tag
+  cat "$TMPD/deploy_key" "$TMPD/known_hosts" > "$TMPD/cm-id"
+  tag=$(sha256_of "$TMPD/cm-id" | cut -c1-16); rm -f "$TMPD/cm-id"
+  case $tag in ????????????????) ;; *) die "cannot hash the deploy key (no shasum or sha256sum)";; esac
+  cp="$CFG/cm/%C-k$tag"
   mkdir -p "$CFG/cm" && chmod 700 "$CFG/cm"
-  if [ $((${#CFG} + 61)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
+  # (unix socket paths: 104 bytes at most; %C is 40 characters, ssh adds 17 while creating it)
+  if [ $(($(byte_len "$CFG") + 4 + 40 + 18 + 17)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
     ctl_dir
-    cp="$CTL_DIR/%C"
+    cp="$CTL_DIR/%C-k$tag"
   fi
   SSHO=(-F /dev/null -p "$port" -i "$TMPD/deploy_key" -o IdentitiesOnly=yes -o IdentityAgent=none
         -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TMPD/known_hosts"
@@ -78,7 +90,19 @@ ci_key_resolve() {
         -o ControlMaster=auto -o "ControlPath=$cp" -o ControlPersist=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3
         -o ConnectTimeout=10 -o ClearAllForwardings=yes -o ForwardAgent=no -o RequestTTY=no
         -o LogLevel=ERROR)
+  MUX_PAT=${cp//%C/\*}   # (ssh_mux_heal: this job's own master, if a wedged one is left over)
+  ssh_mux_heal
+  CI_MUX=1   # (bin/tando's exit trap: ci_mux_stop)
   ci_key_ui
+}
+
+# ci_mux_stop: at the end of a command with a deploy key, its shared connection takes no new
+# sessions and ends with the last one (-O stop, not -O exit: another tando command of the same job
+# that is still running keeps its session; a later one makes a new master). Without it the master
+# would linger ControlPersist (30 s) after the job, open to the next job of the same OS user.
+# (ControlPersist=no is not it: the first call would then be the master and wait for every later one)
+ci_mux_stop() {
+  run_bounded 5 ssh -O stop "${SSHO[@]}" "$TARGET" < /dev/null > /dev/null 2>&1 || true
 }
 
 # ---- admin side ----------------------------------------------------------------------------

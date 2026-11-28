@@ -36,6 +36,7 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | make, deploy to and remove previews `A-<name>` of A (`tando preview`) | yes | yes, only names `A-<slug>`; a preview has no previews | no |
 | the same with a previews key (`tando ci setup --previews`) | yes | previews and A's status only: begin, receive, activate and end of A itself are refused | no |
 | `rollback`, `rollback <id>` | yes | **no** | no |
+| `deploy --force` (go on although the pre-release backup failed) | yes | **no** | no |
 | `up`/`configure` (start command, health, memory, jobs, unit, Caddy) | yes | **no** | no |
 | `env set/unset/ls`, `logs`, `start/stop/restart`, `unlock`, `backup *`, `db *`, `destroy` | yes | **no** | no |
 | read A's env, shared data or releases directly | yes | no (OS permissions) | no |
@@ -43,6 +44,18 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | anything of app B | yes | **no** (B's files are another user's; sudo rules name A only) | no |
 | a shell, pty, port/agent/X11 forwarding, sftp, scp | yes | **no** | no |
 | manage keys (`tando ci ...`) | yes | no | no |
+
+`--force` is not given to the key either: with a deploy key its only effect would be to run the
+release command (migrations) without the backup that should come before it, and whether to do that
+is the admin's call (`tando up --force` once, or `release_backup = off`). The key's activate passes
+the deploy's provenance (`prov=<commit>:<changed files>:<branch>`, checked by tando-gate with the
+agent's grammar), so `tando releases` shows the commit of a CI deploy; any other line is refused.
+That commit is **what the CI client reported**: nothing checks it against the uploaded files, so a
+leaked key can name any commit. It is recorded as reported by the key: `abc1234 by ci-<key id>` in
+`tando releases` and `tando history`, `reported_by` in their `--json` (null for an admin's deploy),
+and "reported by ci-<key id>" in a deploy alert (whose branch shows "." as "_", so no chat app
+links a domain in it). For what really ran, the audit log's `ci-<key id>` and the release's files
+are the record.
 
 Rollback is not given to the key: the activation already rolls back by itself when a release fails
 after the switch, and a manual rollback is an operator decision (it can bring back a release with a
@@ -54,6 +67,12 @@ everything A can: its env (database URLs, API keys) and `shared/` data. Give an 
 only credentials you would also give the CI system: separate, narrowly scoped keys per app, never
 shared with other apps. Protect the key like those secrets (a GitHub environment limited to one
 branch). The key cannot reach other apps' files, root, or tando' configuration.
+
+**Self-hosted runners.** Do not share one OS user (and its HOME) between repositories that should
+not share deploy keys: a job can read what another job of the same user has on disk while it runs,
+its deploy key included, and open its ssh connection. Prefer ephemeral runners, or one runner user
+per repository. tando does its part: a key's shared ssh connection is named after that key (another
+key never rides it) and is stopped when the tando command ends, not kept for 30 s.
 
 ## How it works (server)
 

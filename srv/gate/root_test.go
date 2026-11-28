@@ -337,7 +337,10 @@ func TestRootEnd(t *testing.T) {
 	if err := h.g.Root([]string{"alpha", "end"}); err != nil {
 		t.Fatal(err)
 	}
-	wantArgv(t, h.argvs(), stopRx, "AGENT end alpha "+hToken)
+	wantArgv(t, h.argvs(), stopRx, "AGENT end alpha")
+	if in := h.f.stdin[len(h.f.stdin)-1]; in != hToken+"\n" {
+		t.Errorf("end's stdin %q (the token, out of the argv)", in)
+	}
 	if h.out() != "ok=1\n" {
 		t.Errorf("stdout %q", h.out())
 	}
@@ -349,6 +352,9 @@ func TestRootActivate(t *testing.T) {
 		{"another key's lease", "token=" + hToken + "\nbuild=1\nupload=2\n", "ci-0123456789ac", "", "",
 			"this upload no longer holds alpha's upload lease (another deploy took it over after this one stopped writing, or it is older than 15 min); nothing was activated: run the deploy again"},
 		{"already frozen", "token=" + hToken + "\nbuild=1\nupload=2\n", "ci-" + hKey, "", hToken, "this upload is already being activated"},
+		// root checks the provenance again, and knows no force= at all
+		{"bad provenance", "token=" + hToken + "\nbuild=1\nupload=2\nprov=x;id\n", "ci-" + hKey, "", "", "bad provenance"},
+		{"force", "token=" + hToken + "\nbuild=1\nupload=2\nforce=1\n", "ci-" + hKey, "", "", "unknown parameter"},
 	}
 	for _, tt := range refusals {
 		t.Run(tt.name, func(t *testing.T) {
@@ -366,28 +372,42 @@ func TestRootActivate(t *testing.T) {
 			}
 		})
 	}
-	h := newHost(t)
-	h.lease("ci-"+hKey, "", 1800000000)
-	h.stdin("token=" + hToken + "\nbuild=1.5\nupload=2\n")
-	write(t, filepath.Join(h.g.incoming("alpha"), "server.js"), "x")
-	err := h.g.Root([]string{"alpha", "activate"})
-	fr := filepath.Join(h.g.home("alpha"), "frozen")
-	if b, _ := os.ReadFile(fr); string(b) != "token="+hToken+"\n" || mode(t, fr) != 0o600 {
-		t.Errorf("frozen %q %v (written before anything is stopped)", b, mode(t, fr))
-	}
-	if runtime.GOOS != "linux" { // the scan reads the tree with Linux's *at calls: refused here
-		if err == nil || err.Error() != "could not read the upload" {
-			t.Fatalf("%v", err)
-		}
-		wantArgv(t, h.argvs(), stopRx, "AGENT end alpha "+hToken)
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantArgv(t, h.argvs(), stopRx, "AGENT activate alpha "+hToken+" 1.5 2")
-	if h.out() != "id="+hRel+"\nsame=1\n" {
-		t.Errorf("stdout %q", h.out())
+	// the provenance reaches the agent as the keyed line after the (empty) settings id
+	pv := strings.Repeat("ab", 20) + ":0:pr-7"
+	for _, tt := range []struct{ prov, agentIn string }{{"", hToken + "\n\n"}, {pv, hToken + "\n\nprov=" + pv + "\n"}} {
+		t.Run("prov "+tt.prov, func(t *testing.T) {
+			h := newHost(t)
+			h.lease("ci-"+hKey, "", 1800000000)
+			in := "token=" + hToken + "\nbuild=1.5\nupload=2\n"
+			if tt.prov != "" {
+				in += "prov=" + tt.prov + "\n"
+			}
+			h.stdin(in)
+			write(t, filepath.Join(h.g.incoming("alpha"), "server.js"), "x")
+			err := h.g.Root([]string{"alpha", "activate"})
+			fr := filepath.Join(h.g.home("alpha"), "frozen")
+			if b, _ := os.ReadFile(fr); string(b) != "token="+hToken+"\n" || mode(t, fr) != 0o600 {
+				t.Errorf("frozen %q %v (written before anything is stopped)", b, mode(t, fr))
+			}
+			if runtime.GOOS != "linux" { // the scan reads the tree with Linux's *at calls: refused here
+				if err == nil || err.Error() != "could not read the upload" {
+					t.Fatalf("%v", err)
+				}
+				wantArgv(t, h.argvs(), stopRx, "AGENT end alpha")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// (the token on stdin, not in the argv: out of process lists)
+			wantArgv(t, h.argvs(), stopRx, "AGENT activate alpha 1.5 2")
+			if got := h.f.stdin[len(h.f.stdin)-1]; got != tt.agentIn {
+				t.Errorf("agent's stdin %q, want %q", got, tt.agentIn)
+			}
+			if h.out() != "id="+hRel+"\nsame=1\n" {
+				t.Errorf("stdout %q", h.out())
+			}
+		})
 	}
 }
 
@@ -652,7 +672,7 @@ func TestAdminKeyAddRotateRevoke(t *testing.T) {
 		t.Errorf("rotate: %q", h.out())
 	}
 	a = strings.Join(h.argvs(), "\n")
-	for _, w := range []string{"AGENT end alpha " + hToken, "loginctl terminate-user -- tando-d-alpha", stopRx,
+	for _, w := range []string{"AGENT end alpha", "loginctl terminate-user -- tando-d-alpha", stopRx,
 		"crontab -r -u tando-d-alpha", "atq", "ipcs -m"} {
 		if !strings.Contains(a, w) {
 			t.Errorf("rotate did not run %q:\n%s", w, a)

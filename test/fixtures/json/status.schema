@@ -72,6 +72,8 @@ user:string
 releases[].commit:null-or-string
 releases[].branch:null-or-string
 releases[].dirty_files:null-or-number
+releases[].reported_by:null-or-string
 history[].commit:null-or-string
 history[].branch:null-or-string
 history[].dirty_files:null-or-number
+history[].reported_by:null-or-string

@@ -10,7 +10,7 @@ import (
 
 // Params are root mode's parameters: key=value lines on stdin, written by key mode. Only
 // whitelisted keys, each checked; nothing else is read.
-type Params struct{ Token, Build, Upload, Preview, TTL string }
+type Params struct{ Token, Build, Upload, Preview, TTL, Prov string }
 
 const (
 	maxParamLine = 200 // bytes per read (a longer line is read in pieces, as `read -n 200` did)
@@ -50,6 +50,11 @@ func ReadParams(r io.Reader) (Params, error) {
 				return p, die("bad timing")
 			}
 			p.Upload = v
+		case "prov": // (activate: where the code came from; key mode checked it too)
+			if !validProv(v) {
+				return p, die("bad provenance")
+			}
+			p.Prov = v
 		case "preview":
 			if len(v) > 24 || !valid.App(v) {
 				return p, die("bad preview name")
