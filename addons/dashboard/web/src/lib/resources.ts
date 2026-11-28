@@ -61,19 +61,23 @@ export function useStale(st: PollState<unknown>): boolean {
   return isStale(st, now);
 }
 
-export interface Demand<T> { run: () => void; loading: boolean; result: OnDemand<T> | null; error: ApiError | null; ranAtMs: number | null }
+export interface DemandState<T> { loading: boolean; result: OnDemand<T> | null; error: ApiError | null; ranAtMs: number | null }
+export interface Demand<T> extends DemandState<T> { run: () => void }
+type Setter<T> = (f: DemandState<T> | ((s: DemandState<T>) => DemandState<T>)) => void;
+/** one run of doctor / host status for `host`. An answer that comes back after the page moved to
+ *  another host is dropped: it describes a different machine (current() names the host on screen). */
+export function demandRun<T>(kind: string, host: string, current: () => string, set: Setter<T>, get: typeof apiGet = apiGet): Promise<void> {
+  set((s) => ({ ...s, loading: true, error: null }));
+  return get<OnDemand<T>>(`/api/${kind}?${qs({ host })}`)
+    .then((r) => { if (current() === host) set({ loading: false, result: r, error: r.error ? new ApiError(r.error.code, r.error.message) : null, ranAtMs: Date.now() }); })
+    .catch((e: ApiError) => { if (current() === host) set((s) => ({ ...s, loading: false, error: e })); });
+}
 /** doctor / host status: on demand only, never polled (tando-dash allows one run a minute per host) */
 export function useDemand<T>(kind: "doctor" | "hoststatus", host: string): Demand<T> {
-  const [st, setSt] = useState<{ loading: boolean; result: OnDemand<T> | null; error: ApiError | null; ranAtMs: number | null }>(
-    { loading: false, result: null, error: null, ranAtMs: null });
+  const [st, setSt] = useState<DemandState<T>>({ loading: false, result: null, error: null, ranAtMs: null });
   const host0 = useRef(host);
   useEffect(() => { if (host0.current !== host) { host0.current = host; setSt({ loading: false, result: null, error: null, ranAtMs: null }); } }, [host]);
-  const run = useCallback(() => {
-    setSt((s) => ({ ...s, loading: true, error: null }));
-    apiGet<OnDemand<T>>(`/api/${kind}?${qs({ host })}`)
-      .then((r) => setSt({ loading: false, result: r, error: r.error ? new ApiError(r.error.code, r.error.message) : null, ranAtMs: Date.now() }))
-      .catch((e: ApiError) => setSt((s) => ({ ...s, loading: false, error: e })));
-  }, [kind, host]);
+  const run = useCallback(() => { void demandRun<T>(kind, host, () => host0.current, setSt); }, [kind, host]);
   return { run, ...st };
 }
 export type { DoctorResult, HostStatus };

@@ -280,3 +280,66 @@ func TestCacheBounded(t *testing.T) {
 		t.Fatalf("%d entries", n)
 	}
 }
+
+// G1: a host slower than the overview budget is "slow" and the others answer; its run is not
+// killed with the request, so the next request finds its result in the cache
+func TestOverviewSlowHostKeepsRunning(t *testing.T) {
+	var runs atomic.Int32
+	r := FuncRunner(func(ctx context.Context, q Req) (Result, error) {
+		if q.Host == "b" {
+			runs.Add(1)
+			select {
+			case <-time.After(600 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			}
+		}
+		return Result{Stdout: []byte(`{"host":"` + q.Host + `"}`)}, nil
+	})
+	e := newEnv(t, r, func(c *Config) { c.OverviewHostTimeout = 200 * time.Millisecond })
+	for _, h := range []string{"c"} {
+		os.Remove(filepath.Join(e.dir, "hosts", h))
+	}
+	e.login()
+	_, m := e.get("/api/overview")
+	got := map[string]map[string]any{}
+	for _, h := range m["hosts"].([]any) {
+		hm := h.(map[string]any)
+		got[hm["host"].(string)] = hm
+	}
+	if got["a"] == nil || got["a"]["ok"] != true || got["b"] == nil || errCode(got["b"]) != "slow" {
+		t.Fatalf("overview: %v", got)
+	}
+	time.Sleep(700 * time.Millisecond)
+	_, m = e.get("/api/overview")
+	for _, h := range m["hosts"].([]any) {
+		if hm := h.(map[string]any); hm["host"] == "b" && (hm["ok"] != true || hm["cached"] != true) {
+			t.Fatalf("b after its run finished: %v", hm)
+		}
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("b ran %d times", runs.Load())
+	}
+}
+
+// G4: a doctor run cancelled with its waiters is not kept as the result
+func TestCareCancelledRunNotCached(t *testing.T) {
+	c := newCache(5, true)
+	now := time.Now
+	fetch := func(ctx context.Context) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, &CLIError{Code: "cancelled", Msg: "cancelled"}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	c.get(ctx, context.Background(), "k", time.Minute, time.Second, now, fetch)
+	time.Sleep(100 * time.Millisecond)
+	ok := func(context.Context) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }
+	_, cached, err := c.get(context.Background(), context.Background(), "k", time.Minute, time.Second, now, ok)
+	if cached || err != nil {
+		t.Fatalf("cached=%v err=%v", cached, err)
+	}
+	if _, runs := c.stats(); runs != 2 {
+		t.Fatalf("runs %d", runs)
+	}
+}

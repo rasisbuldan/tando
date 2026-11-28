@@ -32,6 +32,9 @@ type Lock struct {
 	f *os.File
 }
 
+// LockWait: how long a second tando-dash waits for the holder to write its info (start-up budget)
+var LockWait = 25 * time.Second
+
 // AcquireLock: the lock (we are the one instance), or the running instance's info
 func AcquireLock(path string) (*Lock, *LockInfo, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -47,16 +50,21 @@ func AcquireLock(path string) (*Lock, *LockInfo, error) {
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, nil, err
 		}
-		// the holder may be writing it right now: a few tries
-		for i := 0; i < 20; i++ {
+		// the holder is starting (it writes its info after it has probed the CLI: seconds) or is
+		// writing it right now: wait for info of a live process. What a crashed instance left was
+		// emptied by the holder when it took the lock, and a dead pid is never taken for it.
+		for end := time.Now().Add(LockWait); ; time.Sleep(50 * time.Millisecond) {
 			var li LockInfo
-			if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &li) == nil && li.Port > 0 {
+			if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &li) == nil && li.Port > 0 && li.Pid > 0 && pidAlive(li.Pid) {
 				return nil, &li, nil
 			}
-			time.Sleep(50 * time.Millisecond)
+			if time.Now().After(end) {
+				break
+			}
 		}
 		return nil, nil, errors.New("another tando-dash holds " + path + " but has not written it")
 	}
+	_ = f.Truncate(0) // a crashed instance's pid, port and key are not ours to show
 	return &Lock{f: f}, nil, nil
 }
 

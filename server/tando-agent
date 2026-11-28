@@ -592,6 +592,7 @@ drop_release() {
   fi
   [[ -d $D/releases/$1 ]] || return 0
   rm -rf --one-file-system "${D:?}/releases/$1"; rm -f "$D/jobs/$1" "$D/start/$1"
+  mig_gc   # (a migration it ran stays in the state, for the rollback warning, until no target is older)
   [[ ${C[recipe]:-} == container ]] && podman rmi -f "localhost/tando-$A:$1" > /dev/null 2>&1
   return 0
 }
@@ -2056,12 +2057,15 @@ static_ok() { # base curl-options...
 # SW_MOVED tells whether the link had moved (then the caller must go back: the new release may be
 # what runs); "" (no release left) stops the app.
 switch_to() {
-  SW_MOVED=0
+  SW_MOVED=0 SW_ASSETS=""
   if [[ -z $1 ]]; then
     systemctl stop "tando-$A"; rm -f "$D/current" "$D/live"; st current ""
     workers_follow
     return
   fi
+  # (SW_ASSETS: the attempt, not its success: assets_link can fail after it replaced same-name files
+  # (disk or inodes full at the spec write), and fail() must then put the live release's back)
+  SW_ASSETS=$1
   # (not all shared: its .spec goes, so Caddy mounts no prefix for it and the app answers them all,
   # never an older release's file at a path this one has)
   assets_link "$1" || { rm -f "$D/assetlog/$1.spec"
@@ -2296,9 +2300,12 @@ assets_link() {
   while IFS=$'\t' read -r dir url; do
     [[ -n $dir ]] || continue
     src=$rel/$dir root=$D/assets$url
+    # (a prefix that leaves the shared directory, a ".." that got past configure: nothing is linked there)
+    [[ $(readlink -m "$root") == "$(readlink -m "$D/assets")"/* ]] || return 1
     # (a tree tando will not share fails the whole link: its prefix must not be mounted, or an
     # older release's files would answer paths the live release has)
-    [[ $(readlink -f "$src") == "$src" ]] || return 1
+    # (resolved against the resolved release: /opt/tando or its apps/ may itself be a symlink)
+    [[ $(readlink -f "$src") == "$(readlink -f "$rel")/$dir" ]] || return 1
     # at most ASSETS_MAX files per tree: root's work per deploy stays bounded
     (($(find "$src" -type f | head -n $((ASSETS_MAX + 1)) | wc -l) <= ASSETS_MAX)) ||
       { echo "tando-agent: $dir has over $ASSETS_MAX files: not shared (the app answers them)" >&2; return 1; }
@@ -2346,7 +2353,7 @@ assets_link() {
   # every listed file is there: only then does Caddy serve the prefix
   local miss; miss=$(cd "$D/assets" && while IFS= read -r f; do [[ -f $f ]] || echo "$f"; done < "$L/$id" | head -1)
   [[ -z $miss ]] || { echo "tando-agent: asset $miss of release $id could not be linked" >&2; return 1; }
-  [[ -f $L/$id.spec ]] || { printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
+  [[ -f $L/$id.spec ]] || { fp imp.assets3 && printf '%s\n' "$spec" > "$L/$id.spec.tmp" && mv -f "$L/$id.spec.tmp" "$L/$id.spec"; } || return 1
   ASSETS_DONE=$id
   return 0
 }
@@ -2438,6 +2445,23 @@ assets_sample() {
   install -d -m 700 -o root -g root "$D/assetlog" &&
     printf '%s\n' "$cc" > "$D/assetlog/$id.cc" || true
 }
+# mig_gc: the seq_ and migbase_ of releases that are no longer listed (pruned or dropped after a failed
+# deploy) and that migrated go once their seq is below every listed release's: no rollback target is
+# older than them any more (migx rows say nothing for them). Until then they stay: a rollback
+# to an older release that is still kept must warn about them (releases, cmd_releases_verb)
+mig_gc() {
+  local k i first min=0 qs
+  first=$(releases_by_seq | head -n 1)
+  [[ -n $first ]] || return 0
+  qs=${S[seq_$first]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] && min=$((10#$qs))
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]'); do
+    i=${k#migrated_}
+    valid_id "$i" && [[ ! -e $D/releases/$i && ! -L $D/releases/$i ]] || continue
+    qs=${S[seq_$i]:-}
+    # (migrated_ and prerelease_ stay: tando history shows them; seq_ and migbase_ are what migx rows need)
+    [[ $qs =~ ^[0-9]{1,9}$ ]] && ((10#$qs < min)) && unset "S[seq_$i]" "S[migbase_$i]"
+  done
+}
 prune() {
   local i n=0 keep
   for i in $(releases_by_seq | tac); do
@@ -2450,12 +2474,15 @@ prune() {
       # (one that never served, or failed, gets no skew window: its shared files go with it;
       # verified, rolledback and superseded ones served real pages)
       case ${S[status_$i]:-} in verified|rolledback|superseded) ;; *) rm -f "$D/assetlog/$i" "$D/assetlog/$i".*;; esac
-      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[seq_$i]" "S[git_$i]" "S[migrated_$i]" "S[prerelease_$i]"
+      rm -rf "${D:?}/releases/$i" "${D:?}/jobs/$i" "${D:?}/start/$i" "${D:?}/sums/$i" "${D:?}/sums/$i.tmp" "${D:?}/sums/$i.work"; unset "S[status_$i]" "S[git_$i]"
+      # (one that changed the schema keeps its record: a rollback to an older kept release still warns; mig_gc)
+      [[ ${S[migrated_$i]:-} == yes ]] || unset "S[seq_$i]" "S[migrated_$i]" "S[prerelease_$i]" "S[migbase_$i]"
       [[ ${C[recipe]:-node} == container ]] && podman rmi -f "localhost/tando-$A:$i" > /dev/null 2>&1
     fi
   done
   # settings staged by a configure a day ago or more (a deploy whose upload never came)
   [[ -d $D/confs ]] && find "$D/confs" -maxdepth 1 -type f -mmin +1440 ! -name "${S[staged]:-none}" -delete 2> /dev/null
+  mig_gc
   save "$D/state" S
   # the pruned releases' files whose skew window ended (the site mounts the live release's
   # prefixes only: it does not change)
@@ -4644,7 +4671,7 @@ cmd_configure() {
       release_timeout) [[ $v =~ ^[1-9][0-9]{0,3}$ ]] && ((v <= 3600)) || die "bad release_timeout: $v (seconds, 1 to 3600)";;
       release_backup) [[ $v == on || $v == off ]] || die "bad release_backup: $v (on or off)";;
       health) [[ $v =~ ^/[A-Za-z0-9._~/?=\&%-]*$ ]] || die "bad health path: $v";;
-      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ ]] || die "bad path: $v (like /shop)";;
+      path) [[ $v =~ ^(/[A-Za-z0-9._~-]+)+$ && /$v/ != */../* && /$v/ != */./* ]] || die "bad path: $v (like /shop)";;
       spa) [[ $v =~ ^(true|false)$ ]] || die "spa must be true or false";;
       compress) [[ $v =~ ^(on|off)$ ]] || die "compress must be on or off";;
       # previews (docs/COMMANDS.md "Preview apps"): the parent's rules, and a preview's own marks
@@ -5304,6 +5331,13 @@ cmd_run_activation() {
     S[status_$id]=bad
     # the live release's settings: never this release's (applied at the switch: put back)
     conf_copy LC C
+    # (a failed switch_to linked this release's changed files into the shared assets before the link
+    # moved: the live release's own files are put back, as revert does)
+    if [[ ${SW_ASSETS:-} == "$id" && -n $prev && $prev != "$id" ]]; then
+      ASSETS_DONE=""
+      # (when that fails too its spec goes, and the site is written again so that it mounts no prefix for it)
+      assets_link "$prev" || { rm -f "$D/assetlog/$prev.spec"; write_caddy > /dev/null 2>&1 || true; }
+    fi
     { fp fail.start_back && start_back "$prev" && { ((!CONF_PUT)) || conf_put; }; } ||
       echo "tando-agent: could not put back the live release's settings (disk full?)" >&2
     db_follow   # (the role's limits: the live release's again, when the release command had this one's)
@@ -5416,7 +5450,7 @@ cmd_run_activation() {
     if ((prerel)) && [[ -n ${TANDO_FORCE_BACKUP:-} ]]; then
       echo "tando-agent: the pre-release backup failed; going on (--force): $(tail -c 300 "$D/backup.err" | tr '\n' ' ')" >&2
     else
-      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')${prerel:+ (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)}"
+      fail "the pre-deploy backup failed, so the release was not switched in: $(tail -c 300 "$D/backup.err" | tr '\n' ' ')$( ((prerel)) && echo " (tando up --force goes on without it; release_backup = off in tando.conf stops taking it)")"
     fi
   fi
   # the release command (migrations): after the pre-flight passed and the backup was taken, before
@@ -5433,7 +5467,7 @@ cmd_run_activation() {
       local fp1; fp1=$(schema_fp)
       if [[ $fp0 == "?" || $fp1 == "?" ]]; then st "migrated_$id" "?"
       elif [[ $fp0 == "$fp1" ]]; then st "migrated_$id" no
-      else st "migrated_$id" yes; fi
+      else st "migrated_$id" yes; st "migbase_$id" "$prev"; fi   # (migbase: the release it ran on, for migx rows)
       st "prerelease_$id" "$bk"
     fi
     pg t_release "$(el "$t")" phase switch
@@ -5651,9 +5685,11 @@ import_release() {
   [[ -n $prev ]] && { fp imp.unshare; unshare_release "$rel" "$group" || fail "copy failed: could not copy a shared file"; }
   release_own "$rel" "$group" || fail "chown failed"
   open_public "$rel"
+  # (against the resolved release: /opt/tando or its apps/ may be a symlink, and readlink -f resolves it)
+  local relr; relr=$(readlink -f "$rel") || relr=$rel
   while IFS= read -r -d '' l; do
     bad=$(readlink -f "$l") || bad=/
-    [[ $bad == "$rel"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
+    [[ $bad == "$relr"/* ]] || fail "symlink leaves the release: ${l#"$rel"/}"
   done < <(find "$rel" -type l -print0)
   bad=$(find "$rel" -name '.env*' -print -quit)
   [[ -z $bad ]] || fail "secret file in release: ${bad#"$rel"/}"
@@ -6162,7 +6198,7 @@ make_writable() { # release dir
     [[ -L $rel/$d ]] && fail "writable directory $d is a symlink in the release"
     [[ -e $rel/$d && ! -d $rel/$d ]] && fail "writable path $d is not a directory"
     mkdir -p "$rel/$d"
-    [[ $(readlink -f "$rel/$d") == "$rel/$d" ]] || fail "writable directory $d goes through a symlink"
+    [[ $(readlink -f "$rel/$d") == "$(readlink -f "$rel")/$d" ]] || fail "writable directory $d goes through a symlink"
     chown -RhP "$AU:$AU" "$rel/$d"
     chmod -R u+w "$rel/$d"
   done
@@ -8608,10 +8644,31 @@ cmd_releases_verb() {
   cmd_releases "$@"
   # did the release command change the schema: "mig <id> yes|no|? <pre-release backup id or ->",
   # for the releases that have a record (a release command on an app with a database)
-  local i
+  local i q
   for i in $(releases_by_seq | tac); do
     if [[ -n ${S[migrated_$i]:-} ]]; then row mig "$i" "${S[migrated_$i]}" "${S[prerelease_$i]:--}"; fi
   done
+  # a release that changed the schema and then failed is dropped (its directory is gone) but its
+  # migration stays in the database: "migx <id> <pre-release backup id or -> <after>", <after> the
+  # newest release still listed that is older than it (a damaged seq counts as 0, as releases_by_seq
+  # sorts it); every rollback target at or below <after> is older than the migration
+  # (rollback_schema_check). One that shares <after> with another comes in the order of its seq.
+  # srv/status (verb_releases.go, migxRows) makes the same rows.
+  local k a ord qs
+  ord=$(releases_by_seq)
+  for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]' | sort); do
+    i=${k#migrated_}
+    [[ ${S[$k]} == yes && ${S[seq_$i]:-} =~ ^[0-9]{1,9}$ ]] && valid_id "$i" && [[ $'\n'$ord$'\n' != *$'\n'"$i"$'\n'* ]] || continue
+    a=${S[migbase_$i]:-}   # the release it ran on, when still listed (after a rollback that is not the newest older one)
+    if [[ -z $a || $'\n'$ord$'\n' != *$'\n'"$a"$'\n'* ]]; then
+      a=""
+      for q in $ord; do
+        qs=${S[seq_$q]:-0}; [[ $qs =~ ^[0-9]{1,9}$ ]] || qs=0
+        ((10#$qs < 10#${S[seq_$i]})) && a=$q
+      done
+    fi
+    [[ -n $a ]] && echo "$((10#${S[seq_$i]})) $i $a"
+  done | sort -k1,1n -k2,2 | while read -r _ i a; do row migx "$i" "${S[prerelease_$i]:--}" "$a"; done
   skew_rows
   [[ -n ${C[origin]:-} ]] && row origin "${C[origin]}"
   return 0

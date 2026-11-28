@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // MinTando: the oldest tando CLI tando-dash works with. The real gate is the `snapshot`
@@ -87,15 +88,25 @@ func (g *Guard) Version() string {
 	return g.version
 }
 
+// versionProbe: how long `tando --version` gets. The CLI prints its own version first and then,
+// with one server registered (or a tando.conf here), asks that server over ssh; the first line is
+// all the guard needs, so a slow or dead server must not fail the start-up.
+var versionProbe = 8 * time.Second
+
 func (g *Guard) probe(ctx context.Context) (string, error) {
-	res, err := g.Run(ctx, []string{"--version"})
+	vctx, cancel := context.WithTimeout(ctx, versionProbe)
+	res, err := g.Run(vctx, []string{"--version"})
+	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("update tando: `tando --version` failed (%v)", err)
+		if !strings.HasPrefix(strings.TrimSpace(string(res.Stdout)), "tando ") {
+			return "", fmt.Errorf("update tando: `tando --version` failed (%v)", err)
+		}
+		// (its first line came: the ssh after it was the part that did not finish)
 	}
-	v := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(res.Stdout)), "tando "))
+	v := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine(string(res.Stdout))), "tando "))
 	if f := strings.Fields(v); len(f) > 0 {
 		v = f[0]
 	}

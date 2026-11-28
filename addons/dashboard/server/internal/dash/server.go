@@ -29,28 +29,29 @@ type Config struct {
 	CtlKey    string // the key of dash.lock: a second tando-dash asks for a new code with it
 	Version   *Guard // the tando CLI version check; nil: none (tests)
 
-	CodeTTL          time.Duration // one-time code of the opening link: 60 s
-	SessionTTL       time.Duration // cookie: 30 days
-	ConfirmTTL       time.Duration // confirm token: 60 s
-	CacheTTL         time.Duration // snapshot cache: 10 s
-	HostCareTTL      time.Duration // doctor, host status: 60 s
-	AppReadTTL       time.Duration // jobs, requests, errors, env names and log, alerts, history: 60 s
-	ReadTimeout      time.Duration // one read run: 30 s
-	WriteTimeout     time.Duration // one write run: 30 min
-	IdemTTL          time.Duration // idempotency records: 24 h
-	PollVisible      int           // next_poll_s while visible: 15
-	PollHidden       int           // next_poll_s off-screen: 60
-	LivePoll         int           // next_poll_s while visible with live views (live.go): 5; -1: off (PollVisible)
-	MaxBody          int64         // request body: 64 KB
-	MaxCache         int           // cache entries: 256
-	MaxIdem          int           // idempotency records: 500
-	MaxInflight      int           // /api/ requests at once: 64
-	MaxHosts         int           // hosts in the overview: 64
-	OutcomeWait      time.Duration // a write's outcome: how long to wait out a soak (state deploying): 15 min
-	OutcomePoll      time.Duration // and how often to ask: 5 s (also: is a reattached write's CLI gone)
-	ActionPoll       time.Duration // a progress stream reads the output file this often: 250 ms
-	MaxActionStreams int           // progress streams open at once: 32
-	Logs             LogsConfig    // log streams (logs.go)
+	CodeTTL             time.Duration // one-time code of the opening link: 60 s
+	SessionTTL          time.Duration // cookie: 30 days
+	ConfirmTTL          time.Duration // confirm token: 60 s
+	CacheTTL            time.Duration // snapshot cache: 10 s
+	HostCareTTL         time.Duration // doctor, host status: 60 s
+	AppReadTTL          time.Duration // jobs, requests, errors, env names and log, alerts, history: 60 s
+	ReadTimeout         time.Duration // one read run: 30 s
+	OverviewHostTimeout time.Duration // one host in the overview: 12 s (the CLI's per-host watchdog is 15 s)
+	WriteTimeout        time.Duration // one write run: 30 min
+	IdemTTL             time.Duration // idempotency records: 24 h
+	PollVisible         int           // next_poll_s while visible: 15
+	PollHidden          int           // next_poll_s off-screen: 60
+	LivePoll            int           // next_poll_s while visible with live views (live.go): 5; -1: off (PollVisible)
+	MaxBody             int64         // request body: 64 KB
+	MaxCache            int           // cache entries: 256
+	MaxIdem             int           // idempotency records: 500
+	MaxInflight         int           // /api/ requests at once: 64
+	MaxHosts            int           // hosts in the overview: 64
+	OutcomeWait         time.Duration // a write's outcome: how long to wait out a soak (state deploying): 15 min
+	OutcomePoll         time.Duration // and how often to ask: 5 s (also: is a reattached write's CLI gone)
+	ActionPoll          time.Duration // a progress stream reads the output file this often: 250 ms
+	MaxActionStreams    int           // progress streams open at once: 32
+	Logs                LogsConfig    // log streams (logs.go)
 }
 
 func (c *Config) defaults() {
@@ -66,6 +67,7 @@ func (c *Config) defaults() {
 	d(&c.HostCareTTL, 60*time.Second)
 	d(&c.AppReadTTL, 60*time.Second)
 	d(&c.ReadTimeout, 30*time.Second)
+	d(&c.OverviewHostTimeout, 12*time.Second)
 	d(&c.WriteTimeout, 30*time.Minute)
 	d(&c.IdemTTL, 24*time.Hour)
 	d(&c.OutcomeWait, 15*time.Minute)
