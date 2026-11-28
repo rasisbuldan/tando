@@ -199,7 +199,8 @@
     "last_good": true,
     "commit": "1234567890abcdef1234567890abcdef12345678",
     "branch": "main",
-    "dirty_files": 2
+    "dirty_files": 2,
+    "reported_by": null
    },
    {
     "id": "20261116-101010",
@@ -209,7 +210,8 @@
     "last_good": false,
     "commit": null,
     "branch": null,
-    "dirty_files": null
+    "dirty_files": null,
+    "reported_by": null
    },
    {
     "id": "20261115-101010",
@@ -219,7 +221,8 @@
     "last_good": false,
     "commit": null,
     "branch": null,
-    "dirty_files": null
+    "dirty_files": null,
+    "reported_by": null
    }
   ],
   "origin": "alice@laptop:/src/shop",
@@ -242,6 +245,7 @@
     "commit": "1234567890abcdef1234567890abcdef12345678",
     "branch": "main",
     "dirty_files": 2,
+    "reported_by": null,
     "deployer": "ci-bot"
    },
    {
@@ -262,6 +266,7 @@
     "commit": null,
     "branch": null,
     "dirty_files": null,
+    "reported_by": null,
     "deployer": "alice"
    },
    {
@@ -282,6 +287,7 @@
     "commit": null,
     "branch": null,
     "dirty_files": null,
+    "reported_by": null,
     "deployer": null
    }
   ],

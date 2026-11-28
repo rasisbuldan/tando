@@ -243,6 +243,42 @@ CI=true as_key "$E/setup.alpha" "$R" history > "$E/hist.out" 2>&1
 check "2l history with the key: alpha's deploys only" sh -c "grep -q deploy '$E/hist.out' && ! grep -q 'bravo\|charlie' '$E/hist.out'"
 (cd "$E/w/alpha" && "$R" ci ls > "$E/ls2" 2>&1)
 check "2m ci ls shows the last deploy" sh -c "! grep -q never '$E/ls2'"
+# provenance: a deploy key's activate passes prov= through tando-gate (a git copy of alpha, one
+# file more so the upload is not "already live"); --force and any other stdin line are refused
+rm -rf "${E:?}/w/alpha-git"; cp -R "$E/w/alpha" "$E/w/alpha-git"
+( cd "$E/w/alpha-git" && echo x > PROV && GIT_CEILING_DIRECTORIES='' git init -q -b ci-prov && GIT_CEILING_DIRECTORIES='' git add -A &&
+  GIT_CEILING_DIRECTORIES='' git -c user.name=t -c user.email=t@t commit -qm prov ) > /dev/null 2>&1
+PSHA=$(GIT_CEILING_DIRECTORIES='' git -C "$E/w/alpha-git" rev-parse HEAD 2> /dev/null)
+(cd "$E/w/alpha-git" && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy > "$E/dprov.out" 2>&1)
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases > "$E/relprov.out" 2>&1)
+check "2m2 a key's deploy records its commit, as reported by the key: tando releases shows ${PSHA:0:7} by ci-<key id>" \
+  grep -q "${PSHA:0:7} by ci-" "$E/relprov.out"   # (a narrow table cuts the key id; --json has it whole: 2m3b)
+check "2m3 ... and the server's state has it (git_ row: sha, 0 changed files, branch, the key)" \
+  sh -c "'$SSH' 'sudo grep -h ^git_ /opt/tando/apps/alpha/state' | grep -Eq '=$PSHA:0:ci-prov:ci-[0-9a-f]{12}\$'"
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases --json > "$E/relprov.json" 2>&1)
+check "2m3b releases --json: branch ci-prov, reported_by ci-<key id>" \
+  python3 -c 'import json,re,sys; r=[x for x in json.load(open(sys.argv[1]))["releases"] if x["commit"]==sys.argv[2]][0]; assert r["branch"]=="ci-prov" and re.fullmatch("ci-[0-9a-f]{12}", r["reported_by"])' "$E/relprov.json" "$PSHA"
+(cd "$E/w/alpha-git" && echo 5 > VERSION && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy --force > "$E/dforce.out" 2>&1)
+refused_by "2m4 deploy --force with a key is refused before the build" "not allowed with a deploy key: --force" \
+  sh -c "test \$(grep -c 'upload' '$E/dforce.out') = 0 && cat '$E/dforce.out' && false"
+TOKP=$(begin_a)
+refused_by "2m5 the gate refuses force=1 on activate's stdin" "tando-gate: not allowed with a deploy key: --force" \
+  sh -c "printf '%s\n\nforce=1\n' '$TOKP' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+refused_by "2m6 ... and a prov= line carrying anything else" "tando-gate: bad request" \
+  sh -c "printf '%s\n\nprov=%s:0:main;id\n' '$TOKP' '$PSHA' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+end_a "$TOKP"
+# a later job on the same runner (same config directory, within ControlPersist) with another key
+# never rides the earlier job's master: the socket is named after the key, so sshd checks it
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1
+CI=true TANDO_KEYFILE=$KB as_key "$E/setup.alpha" "$R" status > "$E/wrongkey.out" 2>&1; rc=$?
+check "2m7 a wrong key right after a good one is refused by sshd, not let through the shared connection (rc=$rc)" \
+  sh -c "test $rc != 0 && grep -q 'refused the deploy key' '$E/wrongkey.out'"
+# (the socket's name per key is core-unit UCI1's; here: no master outlives its command)
+cmsock() { local d f; for d in "$E/cfg-ci/cm" "$(cat "$E/cfg-ci/ctl-dir" 2> /dev/null)"; do
+  for f in "$d"/*-k????????????????; do [ -S "$f" ] && echo "${f##*/}"; done; done; }
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1; sleep 1
+check "2m8 a key's command stops its shared connection at exit: no socket left for the next job ($(cmsock | tr '\n' ' '))" \
+  test -z "$(cmsock)"
 
 # a failing release: the CI output names the phase, the reason and the HTTP status, and holds
 # no application log line (the app prints CUSTOMER-DATA-LINE at start)

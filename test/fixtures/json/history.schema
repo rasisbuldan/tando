@@ -7,6 +7,7 @@ history[].build_s:null-or-number
 history[].commit:null-or-string
 history[].copy_s:null-or-number
 history[].dirty_files:null-or-number
+history[].reported_by:null-or-string
 history[].kind:null-or-string
 history[].note:null-or-string
 history[].preflight_s:null-or-number

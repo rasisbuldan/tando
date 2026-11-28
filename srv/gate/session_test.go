@@ -327,3 +327,102 @@ func TestKeyModeTokenOnStdin(t *testing.T) {
 		}
 	}
 }
+
+// activate without a token word reads the client's stdin (lib/deploy.sh): the token, an empty
+// settings id, then keyed lines. Only a checked prov= reaches root; force=1, anything else, and
+// every attempt to slip another line or character through, is refused before anything runs.
+func TestKeyModeActivateStdin(t *testing.T) {
+	sha, sha256 := strings.Repeat("0123456789", 4)[:40], strings.Repeat("abcdef0123", 7)[:64]
+	base := "token=" + tTok + "\nbuild=1.5\nupload=2\n"
+	pv := sha + ":3:feature/x-1.2+b_c"
+	ok := map[string]string{
+		tTok + "\n":                                 base,
+		tTok + "\n\n":                               base,
+		tTok + "\n\nprov=" + pv + "\n":              base + "prov=" + pv + "\n",
+		tTok + "\n\nprov=" + sha256 + ":0:-\n":      base + "prov=" + sha256 + ":0:-\n",
+		tTok + "\n\nprov=" + sha + ":999999:main\n": base + "prov=" + sha + ":999999:main\n",
+		tTok + "\n\nprov=" + sha + ":0:ma\x00in\n":  base + "prov=" + sha + ":0:main\n", // (NUL dropped, as bash's read does)
+		tTok + "\n\nprov=" + sha + ":0:" + strings.Repeat("b", 100) + "\n": base + "prov=" + sha + ":0:" + strings.Repeat("b", 100) + "\n",
+	}
+	bad := map[string]string{
+		tTok + "\n\nforce=1\n":                                             forceRefusedMsg,
+		tTok + "\n\nprov=" + pv + "\nforce=1\n":                            forceRefusedMsg,
+		tTok + "\n\nforce=yes\n":                                           "bad request",
+		tTok + "\n\nforce=1 \n":                                            "bad request",
+		tTok + "\n5\n":                                                     "bad request", // a settings id: a key has none
+		tTok + "\n5\nprov=" + pv + "\n":                                    "bad request",
+		tTok + "\n\n\n":                                                    "bad request",
+		tTok + "\n\nprov=" + pv + "\nprov=" + pv + "\n":                    "bad request",
+		tTok + "\n\nprov=" + pv + "\n\n\n":                                 "bad request",
+		tTok + "\n\nprov=" + pv:                                            "bad request", // no newline: not a line
+		tTok + "\n\ncmd=id\n":                                              "bad request",
+		tTok + "\n\ntoken=" + tTok + "\n":                                  "bad request",
+		tTok + "\n\nbuild=99\n":                                            "bad request",
+		tTok + "\n\nPROV=" + pv + "\n":                                     "bad request",
+		tTok + "\n\n prov=" + pv + "\n":                                    "bad request",
+		tTok + "\n\nprov=" + pv + ";id\n":                                  "bad request",
+		tTok + "\n\nprov=" + pv + "$(id)\n":                                "bad request",
+		tTok + "\n\nprov=" + pv + "`id`\n":                                 "bad request",
+		tTok + "\n\nprov=" + pv + " x\n":                                   "bad request",
+		tTok + "\n\nprov=" + pv + "\r\n":                                   "bad request",
+		tTok + "\n\nprov=" + pv + "\tx\n":                                  "bad request",
+		tTok + "\n\nprov=" + pv + "\\nforce=1\n":                           "bad request",
+		tTok + "\n\nprov=" + pv + "\x1b[2J\n":                              "bad request",
+		tTok + "\n\nprov=" + pv + "é\n":                                    "bad request",
+		tTok + "\n\nprov=" + strings.ToUpper(sha256[:40]) + ":0:-\n":       "bad request",
+		tTok + "\n\nprov=" + sha + "0:0:-\n":                               "bad request", // 41 hex
+		tTok + "\n\nprov=" + sha[:39] + ":0:-\n":                           "bad request",
+		tTok + "\n\nprov=" + sha + "abc:0:-\n":                             "bad request", // neither 40 nor 64
+		tTok + "\n\nprov=" + sha + ":1234567:-\n":                          "bad request",
+		tTok + "\n\nprov=" + sha + ":-1:-\n":                               "bad request",
+		tTok + "\n\nprov=" + sha + "::-\n":                                 "bad request",
+		tTok + "\n\nprov=" + sha + ":0:\n":                                 "bad request",
+		tTok + "\n\nprov=" + sha + ":0:" + strings.Repeat("b", 101) + "\n": "bad request",
+		tTok + "\n\nprov=" + sha + ":0:main:x\n":                           "bad request",
+		tTok + "\n\nprov=" + sha + ":0:a=b\n":                              "bad request",
+		tTok + "\n\nprov=\n":                                               "bad request",
+		tTok + "\n\nprov=" + strings.Repeat("a", 300) + "\n":               "bad request", // read in pieces: no piece passes
+		"bad\n\nprov=" + pv + "\n":                                         "bad request",
+		"\n\nprov=" + pv + "\n":                                            "bad request",
+	}
+	run := func(in string) (*fakeRun, error) {
+		g, f := deployGate(t, "")
+		r, w, _ := os.Pipe()
+		go func() { w.WriteString(in); w.Close() }()
+		g.Stdin = r
+		defer r.Close()
+		g.Caller.SSHCommand = "sudo -n " + g.P.Agent + " activate alpha 1.5 2"
+		return f, g.Key([]string{dashC, g.P.Gate + " key 0123456789ab"})
+	}
+	for in, want := range ok {
+		f, err := run(in)
+		if err != nil || len(f.calls) != 1 || strings.Join(f.calls[0][4:], " ") != "root alpha activate" || f.stdin[0] != want {
+			t.Errorf("%q: %v %q %q, want root's stdin %q", in, err, f.calls, f.stdin, want)
+		}
+		if !paramsRe.MatchString(f.stdin[0]) {
+			t.Errorf("%q: root's stdin %q", in, f.stdin[0])
+		}
+	}
+	for in, want := range bad {
+		f, err := run(in)
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+		for _, c := range f.calls {
+			if c[0] != "logger" {
+				t.Errorf("%q: ran %q", in, c)
+			}
+		}
+	}
+	// the token as a word: stdin is not read (no prov from such an older client)
+	g, f := deployGate(t, "sudo -n "+tAgent+" activate alpha "+tTok+" 1.5 2")
+	g.Caller.SSHCommand = strings.NewReplacer(tAgent, g.P.Agent).Replace(g.Caller.SSHCommand)
+	r, w, _ := os.Pipe()
+	w.WriteString("prov=" + pv + "\nforce=1\n")
+	w.Close()
+	g.Stdin = r
+	defer r.Close()
+	if err := g.Key([]string{dashC, g.P.Gate + " key 0123456789ab"}); err != nil || f.stdin[0] != base {
+		t.Errorf("token word: %v %q", err, f.stdin)
+	}
+}

@@ -318,7 +318,7 @@ func (g *Gate) endLeaseOf(app string, ids []string) {
 	}
 	for _, id := range ids {
 		if l.Who == "ci-"+id {
-			g.agent(false, 5*60, "end", app, l.Token)
+			g.agentEnd(app, l.Token)
 		}
 	}
 }

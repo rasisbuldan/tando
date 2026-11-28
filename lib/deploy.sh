@@ -774,6 +774,10 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   BUILD_SECS=0 BUILD_SUMMARY="" STAGE_NOTE="" SWAPPED="" VENV_SHOWN="" STARTED=""
   # where this code comes from (git commit, branch, uncommitted files); a dirty tree is refused with
   # require_clean = true or --clean, else warned about once the box is open
+  # --force with a deploy key: its one effect there, going on past a failed pre-release backup, is
+  # the admin's (srv/gate refuses force=1); said before anything is built
+  [ -z "${DEPLOY_KEY:-}" ] || [ -z "${FORCE:-}" ] || die "not allowed with a deploy key: --force (going on without a" \
+    "failed pre-release backup is the admin's decision: tando up --force, or release_backup = off)"
   prov_detect
   if [ "$PROV_N" -gt 0 ] && { [ "${C_require_clean:-}" = true ] || [ -n "${CLEAN:-}" ]; }; then
     die "$(plural "$PROV_N" "uncommitted file") in this git tree, and $([ -n "${CLEAN:-}" ] && echo "--clean is set" || echo "require_clean = true is set"):" \
@@ -1142,7 +1146,7 @@ plural() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "
 REF_D="" REF_ORIG="" REF_SHA="" REF_BRANCH="" BUILD_LOG_OURS=""
 PROV="" PROV_N=0
 
-# prov_detect: PROV = "<40 hex sha>:<changed files>:<branch>" when the app directory is in a git
+# prov_detect: PROV = "<40 or 64 hex sha>:<changed files>:<branch>" when the app directory is in a git
 # repository with a commit (else ""), PROV_N = the files git status lists in the app directory (changed, staged, or
 # untracked and not ignored). With --ref: the ref's commit, no changes.
 prov_detect() {
@@ -1152,9 +1156,9 @@ prov_detect() {
   command -v git > /dev/null 2>&1 || return 0
   sha=$(git rev-parse --verify -q HEAD 2> /dev/null) || return 0
   case $sha in *[!0-9a-f]*|"") return 0;; esac
-  [ ${#sha} = 40 ] || return 0
+  case ${#sha} in 40|64) ;; *) return 0;; esac   # (SHA-1, or a SHA-256 repository)
   br=$(git symbolic-ref --short -q HEAD 2> /dev/null) || br=""
-  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c1-100)
   # tando's own directory is never a change: it exists without its .gitignore until a stage (target, lock, ref cache)
   # (a git too old for the exclude pathspec fails: then count with .tando, never report a clean tree)
   st=$(git status --porcelain -- . ':(exclude).tando' 2> /dev/null) || st=$(git status --porcelain -- . 2> /dev/null) || st=""
@@ -1190,7 +1194,7 @@ ref_checkout() {
     cur=$(git symbolic-ref --short -q HEAD 2> /dev/null) || cur=""
     [ -z "$cur" ] || [ "$(git rev-parse HEAD 2> /dev/null)" != "$sha" ] || br=$cur
   fi
-  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+\n-' '_' | cut -c1-100)
+  br=$(printf '%s' "$br" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c1-100)
   tb=${TMPDIR:-/tmp}; case $tb in *[[:space:]]*) tb=/tmp;; esac
   REF_D=$(mktemp -d "$tb/tando-ref.XXXXXX") || die "could not make a temporary directory for --ref"
   if ! git worktree add -q --detach "$REF_D/w" "$sha" > "$TMPD/ref.log" 2>&1; then
