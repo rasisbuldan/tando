@@ -896,6 +896,7 @@ do_deploy() { # needs resolve 1; with UP=1 the app is created (after the build) 
   t=$(clock)
   stage
   stage_secs=$(since "$t")
+  [ -z "$REF_SHA" ] || ref_stage_times
   files=$(find "$STAGE" -type f | wc -l | tr -d ' ')
   kb=$(du -sk "$STAGE" 2> /dev/null | awk '{ print $1 }')
   phase_line 2 stage ok "$stage_secs" "$(plural "$files" file), $(ui_bytes $(( ${kb:-0} * 1024 )))${SWAPPED:+, $SWAPPED for $K_arch}"
@@ -1217,6 +1218,21 @@ ref_checkout() {
     fi
   fi
   [ -n "${TANDO_ORIGIN:-}" ] || TANDO_ORIGIN=$REF_ORIG   # (the server records where it was deployed from)
+}
+
+# ref_stage_times: a --ref checkout is new every run, so its files (and the build's output) get new
+# times, and the upload (rsync -t, compared on the server by change times) never matched the live
+# release: every redeploy of one commit made a release. The staged files all get the commit's time;
+# a changed content still differs (rsync -c), a changed time alone no longer does.
+ref_stage_times() {
+  local ct ts
+  ct=$(git -C "$REF_D/w" log -1 --format=%ct "$REF_SHA" 2> /dev/null)
+  case $ct in ""|*[!0-9]*) ct=0;; esac
+  # lint: allow RL02 BSD date -r first; GNU date -d only where that fails (Linux CI)
+  ts=$(date -u -r "$ct" +%Y%m%d%H%M.%S 2> /dev/null) || ts=$(date -u -d "@$ct" +%Y%m%d%H%M.%S 2> /dev/null) || ts=197001010000.00
+  # (touch -t reads the local zone: TZ=UTC; -h: a symlink itself, not its target; a touch without it still sets the files)
+  TZ=UTC find "$STAGE" -exec touch -h -t "$ts" {} + 2> /dev/null || TZ=UTC find "$STAGE" -exec touch -t "$ts" {} + 2> /dev/null
+  return 0
 }
 
 # ref_build_files: the files tando.conf's build_files names, copied from the working tree into the
