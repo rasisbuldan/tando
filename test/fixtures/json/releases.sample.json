@@ -10,7 +10,10 @@
    "last_good": true,
    "commit": "1234567890abcdef1234567890abcdef12345678",
    "branch": "main",
-   "dirty_files": 2
+   "dirty_files": 2,
+   "migrated": null,
+   "pre_release_backup": null,
+   "reported_by": null
   },
   {
    "id": "20261116-101010",
@@ -18,9 +21,13 @@
    "status": "verified",
    "current": false,
    "last_good": false,
-   "commit": null,
-   "branch": null,
-   "dirty_files": null
+   "commit": "abcdef1234567890abcdef1234567890abcdef12",
+   "branch": "pr-7",
+   "dirty_files": 0,
+   "migrated": null,
+   "pre_release_backup": null,
+   "reported_by": "ci-0123456789ab"
   }
- ]
+ ],
+ "pruned_assets": []
 }

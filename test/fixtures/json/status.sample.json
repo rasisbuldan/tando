@@ -3,7 +3,7 @@
  "address": "192.0.2.10",
  "user": "nobody",
  "reachable": true,
- "checked_at": 1795493077,
+ "checked_at": 1795848002,
  "server_version": "0.2.2",
  "client_version": "0.2.2",
  "clock_skew_s": 3,
@@ -41,7 +41,10 @@
    "last_good": true,
    "commit": "1234567890abcdef1234567890abcdef12345678",
    "branch": "main",
-   "dirty_files": 2
+   "dirty_files": 2,
+   "migrated": null,
+   "pre_release_backup": null,
+   "reported_by": null
   },
   {
    "id": "20261116-101010",
@@ -51,12 +54,15 @@
    "last_good": false,
    "commit": null,
    "branch": null,
-   "dirty_files": null
+   "dirty_files": null,
+   "migrated": null,
+   "pre_release_backup": null,
+   "reported_by": null
   }
  ],
  "history": [
   {
-   "at": 1795485877,
+   "at": 1795840802,
    "app": "shop",
    "release": "20261117-101010",
    "kind": "deploy",
@@ -72,7 +78,9 @@
    "release_s": 3.1,
    "commit": "1234567890abcdef1234567890abcdef12345678",
    "branch": "main",
-   "dirty_files": 2
+   "dirty_files": 2,
+   "reported_by": null,
+   "migrated": null
   }
  ],
  "alerts": [
@@ -80,7 +88,7 @@
    "app": "host",
    "check": "disk",
    "state": "pending",
-   "since": 1795492957,
+   "since": 1795847882,
    "detail": "85% used"
   }
  ],

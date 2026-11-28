@@ -244,9 +244,13 @@ rm -rf "${E:?}/w/alpha-git"; cp -R "$E/w/alpha" "$E/w/alpha-git"
 PSHA=$(GIT_CEILING_DIRECTORIES='' git -C "$E/w/alpha-git" rev-parse HEAD 2> /dev/null)
 (cd "$E/w/alpha-git" && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy > "$E/dprov.out" 2>&1)
 (cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases > "$E/relprov.out" 2>&1)
-check "2m2 a key's deploy records its commit: tando releases shows ${PSHA:0:7}" has "$E/relprov.out" "${PSHA:0:7}"
-check "2m3 ... and the server's state has it (git_ row: sha, 0 changed files, branch)" \
-  sh -c "'$SSH' 'sudo grep -h ^git_ /opt/tando/apps/alpha/state' | grep -q '=$PSHA:0:ci-prov\$'"
+check "2m2 a key's deploy records its commit, as reported by the key: tando releases shows ${PSHA:0:7} by ci-<key id>" \
+  grep -Eq "${PSHA:0:7} by ci-[0-9a-f]{12}" "$E/relprov.out"
+check "2m3 ... and the server's state has it (git_ row: sha, 0 changed files, branch, the key)" \
+  sh -c "'$SSH' 'sudo grep -h ^git_ /opt/tando/apps/alpha/state' | grep -Eq '=$PSHA:0:ci-prov:ci-[0-9a-f]{12}\$'"
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases --json > "$E/relprov.json" 2>&1)
+check "2m3b releases --json: branch ci-prov, reported_by ci-<key id>" \
+  python3 -c 'import json,re,sys; r=[x for x in json.load(open(sys.argv[1]))["releases"] if x["commit"]==sys.argv[2]][0]; assert r["branch"]=="ci-prov" and re.fullmatch("ci-[0-9a-f]{12}", r["reported_by"])' "$E/relprov.json" "$PSHA"
 (cd "$E/w/alpha-git" && echo 5 > VERSION && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy --force > "$E/dforce.out" 2>&1)
 refused_by "2m4 deploy --force with a key is refused before the build" "not allowed with a deploy key: --force" \
   sh -c "test \$(grep -c 'upload' '$E/dforce.out') = 0 && cat '$E/dforce.out' && false"

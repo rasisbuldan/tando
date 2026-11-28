@@ -120,6 +120,9 @@ check "N9 restarts are per-bucket deltas clamped at 0 (a counter reset is 0, a g
   q "$SA" '[p["restarts"] for p in d["app"]["metrics"]["series"][-6:]] == [0, 1, None, 0, 1, 0]'
 check "N10 history has the deployer from the audit log's who (deploy, rollback; null when not found)" \
   q "$SA" '[h["deployer"] for h in d["app"]["history"]] == ["ci-bot", "alice", None]'
+check "N10p releases and history --json: a deploy key's provenance has reported_by, and its branch is the branch alone" \
+  eval 'q "$T/out/releases.json" "[(r[\"branch\"], r[\"reported_by\"]) for r in d[\"releases\"]] == [(\"main\", None), (\"pr-7\", \"ci-0123456789ab\")]" &&
+        q "$T/out/history.json" "[(h[\"branch\"], h[\"reported_by\"]) for h in d[\"history\"]] == [(\"main\", None), (\"pr-7\", \"ci-0123456789ab\")]"'
 check "N10b app.origin: where it was last deployed from (the releases verb's origin row)" \
   q "$SA" 'd["app"]["origin"] == "alice@laptop:/src/shop"'
 : > "$T/log"; TANDO_FROM=dashboard tando releases shop -H web-1 > /dev/null 2>&1

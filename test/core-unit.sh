@@ -679,5 +679,21 @@ check "UCI1c another key: another socket" test -n "$c21" -a "$c21" != "$c11"
 check "UCI1d other host keys: another socket" test -n "$c12" -a "$c12" != "$c11"
 d=$(cat "$T/cipcfg/ctl-dir" 2> /dev/null) && [ -n "$d" ] && rm -rf "$d"   # (ctl_dir's private socket directory)
 
+# ---- UCI2 deploy_notice (tando-agent): the alert names branch@commit; a deploy key's provenance
+# says "reported by ci-<key>", a SHA-256 commit counts, and "." in a branch is "_" (no chat app
+# makes a link of a bare domain in a branch a CI client chose)
+echo notify_deploys=on > "$T/alerts.conf"
+dn() { # git_ value -> the notice text (S: one key, so an indexed array does in bash 3.2)
+  # shellcheck disable=SC2016
+  "$BASH" -c 'S[git_r1]=$1; HIST_TOTAL=12; watch_notice() { echo "$3"; }
+    eval "$(cat)"; deploy_notice r1 deploy ok' _ "$1" <<< "$(agent_fn deploy_notice | sed "s#/opt/tando/alerts.conf#$T/alerts.conf#")"
+}
+s40=$(printf 'ab%.0s' $(seq 20)) s64=$(printf 'cd%.0s' $(seq 32))
+check "UCI2a an admin's deploy: branch@commit" eq "$(dn "$s40:0:main")" "release r1 live (main@abababa, 12s)"
+check "UCI2b a deploy key's: reported by the key" eq "$(dn "$s40:0:pr-7:ci-0123456789ab")" "release r1 live (pr-7@abababa reported by ci-0123456789ab, 12s)"
+check "UCI2c a SHA-256 commit" eq "$(dn "$s64:0:main")" "release r1 live (main@cdcdcdc, 12s)"
+check "UCI2d a branch with dots: no bare domain" eq "$(dn "$s40:0:reset-at-evil.example/now")" "release r1 live (reset-at-evil_example/now@abababa, 12s)"
+check "UCI2e anything else after the branch: no branch at all" eq "$(dn "$s40:0:main:x")" "release r1 live (12s)"
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

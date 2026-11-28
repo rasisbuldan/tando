@@ -194,6 +194,8 @@ app.metrics.series[].memory_pressure_pct:null-or-number
 app.releases[].commit:null-or-string
 app.releases[].branch:null-or-string
 app.releases[].dirty_files:null-or-number
+app.releases[].reported_by:null-or-string
 app.history[].commit:null-or-string
 app.history[].branch:null-or-string
 app.history[].dirty_files:null-or-number
+app.history[].reported_by:null-or-string

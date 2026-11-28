@@ -50,6 +50,12 @@ release command (migrations) without the backup that should come before it, and 
 is the admin's call (`tando up --force` once, or `release_backup = off`). The key's activate passes
 the deploy's provenance (`prov=<commit>:<changed files>:<branch>`, checked by tando-gate with the
 agent's grammar), so `tando releases` shows the commit of a CI deploy; any other line is refused.
+That commit is **what the CI client reported**: nothing checks it against the uploaded files, so a
+leaked key can name any commit. It is recorded as reported by the key: `abc1234 by ci-<key id>` in
+`tando releases` and `tando history`, `reported_by` in their `--json` (null for an admin's deploy),
+and "reported by ci-<key id>" in a deploy alert (whose branch shows "." as "_", so no chat app
+links a domain in it). For what really ran, the audit log's `ci-<key id>` and the release's files
+are the record.
 
 Rollback is not given to the key: the activation already rolls back by itself when a release fails
 after the switch, and a manual rollback is an operator decision (it can bring back a release with a
