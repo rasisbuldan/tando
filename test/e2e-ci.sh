@@ -968,7 +968,8 @@ echo 11 > VERSION
 CI=true GITHUB_HEAD_REF=pr-7 as_key "$E/setup.alpha" "$R" preview up > "$E/pv.key" 2>&1; rc=$?
 check "11h a CI deploy key makes and deploys alpha-pr-7 (rc=$rc)" eval 'test $rc = 0 && test "$(ver alpha-pr-7)" = 11'
 check "11h2 the preview is password protected, and a CI key's run never printed the password (a CI log may be public)" \
-  eval '! grep -qi "password" "$E/pv.key" && srv "sudo grep -c \"^preview_auth_hash=\" /opt/tando/apps/alpha-pr-7/app.conf" | grep -qx 1'
+  eval 'pw=$(srv "sudo sed -n s/^cred=//p /opt/tando/apps/alpha-pr-7/preview-auth" | base64 -d 2> /dev/null | sed -n "s/^preview://p")
+        printf "%s" "$pw" | grep -Eqx "[0-9a-f]{32}" && ! grep -q "$pw" "$E/pv.key" && ! grep -Eq "[0-9a-f]{32}" "$E/pv.key"'
 check "11i ... as a deploy user of its own with the same key (tando-d-alpha-pr-7, one key line)" \
   eval 'test "$(srv "getent passwd tando-d-alpha-pr-7 | cut -d: -f7; sudo grep -c ssh-ed25519 /opt/tando/ci/alpha-pr-7/.ssh/authorized_keys" | tr "\n" " ")" = "/opt/tando/bin/tando-gate 1 "'
 echo 12 > VERSION
