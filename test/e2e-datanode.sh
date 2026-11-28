@@ -123,7 +123,7 @@ check "dn27a the data node's PostgreSQL records its memory mode for the studio (
 # (the data node is a container: its kernel is not its own; overcommit=2 stands in for a hardened one)
 srv "echo timeout=4 overcommit=2 | sudo tee /opt/tando/studio.test > /dev/null"   # (the helper's clock: 4 s)
 rm -f "$E/ag.in"; mkfifo "$E/ag.in"
-"$R" db studio -a notes --json < "$E/ag.in" > "$E/ag.out" 2> "$E/ag.err" &
+"$R" db studio -H a -a notes --json < "$E/ag.in" > "$E/ag.out" 2> "$E/ag.err" &
 agpid=$!
 exec 7> "$E/ag.in"
 T_UNTIL_STEP=0.2 t_until 30 eval 'grep -q . "$E/ag.out" || ! kill -0 $agpid 2> /dev/null'
@@ -135,13 +135,14 @@ agq() { curl -s -m 30 -H "Authorization: Bearer $agtok" -H 'Content-Type: applic
   --data-binary "$(perl -MJSON::PP -e 'print encode_json({id => "q", sql => $ARGV[0]})' "$1")" "http://127.0.0.1:$agport/api/query" |
   perl -MJSON::PP -e 'local $/; my $j = eval { decode_json(<STDIN>) } || {}; print $j->{error} ? $j->{error}{code} : "ok"'; }
 ag1=$(agq "SELECT 1")
-ag2=$(agq "DELETE FROM agent_deny") ag3=$(agq "SELECT * FROM agent_deny") ag4=$(agq "SELECT count(*) FROM generate_series(1, 1e10)")
+[ -n "$agtok" ] || { echo "     no agent token: port=$agport code=${agc:+set}"; tail -5 "$E/ag.err"; } >&2
+ag2=$(agq "DELETE FROM agent_deny") ag3=$(agq "SELECT * FROM agent_deny") ag4=$(agq "SELECT count(*) FROM generate_series(1, 1000000) a, generate_series(1, 1000000) b")
 bsql "CREATE EXTENSION IF NOT EXISTS dblink" tando_notes > /dev/null
 ag5=$(agq "SELECT 1")
 bsql "DROP EXTENSION IF EXISTS dblink; DROP TABLE agent_deny" tando_notes > /dev/null
 srv "sudo rm -f /opt/tando/studio.test"
 exec 7>&-; T_UNTIL_STEP=0.2 t_until 20 eval '! kill -0 $agpid 2> /dev/null'; kill -TERM "$agpid" 2> /dev/null; wait "$agpid" 2> /dev/null
-check "dn27 studio agent mode on the data node: query, read-only, denied table, timeout, extension_not_allowed ($ag1 $ag2 $ag3 $ag4 $ag5)" \
+check "dn27 studio agent mode on the data node: query, read-only, denied table, timeout, extension_not_allowed (token $([ -n "$agtok" ] && echo set || echo none): $ag1 $ag2 $ag3 $ag4 $ag5)" \
   eval '[ -n "$agtok" ] && [ "$ag1 $ag2 $ag3 $ag4 $ag5" = "ok read_only scope statement_timeout extension_not_allowed" ]'
 # 5432 holds at most what the node's projects may (here 5 + db_pool 1 + 5 = 11); pgbouncer more
 holdconn() { srv "sudo bash -c 'for i in \$(seq $2); do (exec 3<>/dev/tcp/$BIP/$1 && sleep 3) 2> /dev/null || echo refused & done; wait'" 2>&1 | grep -c refused; }

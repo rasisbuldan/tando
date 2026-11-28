@@ -176,7 +176,8 @@ st() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@"; }
 U=http://127.0.0.1:$ST_PORT
 check "S2a no token: 401" test "$(st "$U/api/info")" = 401
 check "S2b a wrong token: 401" test "$(st -H 'Authorization: Bearer nope' "$U/api/info")" = 401
-check "S2c the code again (used): 401" test "$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" "$U/api/session")" = 401
+s2c=$(st -H 'Content-Type: application/json' --data "{\"code\":\"$ST_CODE\",\"mode\":\"ro\"}" "$U/api/session")
+check "S2c the code again (used): 401 ($s2c)" test "$s2c" = 401
 check "S2d Host evil.example: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: evil.example:$ST_PORT" "$U/api/info")" = 403
 check "S2e Host of another port: 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: 127.0.0.1:1" "$U/api/info")" = 403
 check "S2f Host localhost. (trailing dot): 403" test "$(st -H "Authorization: Bearer $ST_TOKEN" -H "Host: localhost.:$ST_PORT" "$U/api/info")" = 403
@@ -832,15 +833,21 @@ check "S17n the agent session's database process has MemoryHigh 256M on its scop
 # a query that would build about 500 MB in its backend: throttled at MemoryHigh, stopped by the
 # clock, and PostgreSQL's other sessions untouched (no OOM kill, no postmaster restart)
 pm0=$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)
-q "SELECT length(string_agg(md5(a::text || b::text), '')) FROM generate_series(1, 4000) a, generate_series(1, 4000) b" 5
+# (a 500 byte literal per row: it grows faster than the 4 s clock; md5 per row built 50 MB/s, under 256M by then)
+s17l=$(printf '%0500d' 0)
+q "SELECT length(string_agg(a::text || '$s17l', '')) FROM generate_series(1, 4000) a, generate_series(1, 4000) b" 5
 s17t=$(acode)
-s17ev=$([ -n "$s17scope" ] && srv "cat /sys/fs/cgroup/$s17scope/memory.events 2> /dev/null" | awk '$1 == "high" { print $2 }')   # lint: allow RL04 a unit name from systemctl
-check "S17q a 500 MB query is throttled at MemoryHigh (high events: $s17ev) and stopped ($s17t); the postmaster did not restart" \
+# (the scope's cgroup is under its slice: systemd names the path)
+s17cg=$([ -n "$s17scope" ] && srv "systemctl show -P ControlGroup $s17scope")   # lint: allow RL04 a unit name from systemctl
+s17ev=$([ -n "$s17cg" ] && srv "cat /sys/fs/cgroup$s17cg/memory.events 2> /dev/null" | awk '$1 == "high" { print $2 }')   # lint: allow RL04 a cgroup path from systemctl
+check "S17q a query of 1 GB is throttled at MemoryHigh (high events: $s17ev) and stopped ($s17t); the postmaster did not restart" \
   eval '{ [ "$s17t" = statement_timeout ] || [ "$s17t" = sql ]; } && [ "${s17ev:-0}" -gt 0 ] && [ "$(echo "SELECT pg_postmaster_start_time()" | pgsu postgres)" = "$pm0" ] && [ "$(datasum)" = "$SUM17" ]' 
 q "DELETE FROM items" 5; a1=$(acode); q "WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d" 5; a2=$(acode)
 q "COPY items TO STDOUT" 5; a3=$(acode); q "SET statement_timeout = 0" 5; a4=$(acode)
 check "S17b read-only enforced: DELETE, a writing CTE, COPY, SET ($a1 $a2 $a3 $a4)" \
   eval '[ "$a1 $a3 $a4" = "read_only read_only read_only" ] && [ -n "$a2" ] && [ "$(datasum)" = "$SUM17" ]'
+# (agents run at most 10 queries a minute per app, AgentPerMinute: S17a, q and b used 6; a fresh minute)
+sleep 60
 s17c=""
 for t in "SELECT token FROM sess" "SELECT token FROM sess_a" "SELECT * FROM sess_v" "SELECT * FROM sess_mv" "TABLE sess"; do
   q "$t" 5; s17c="$s17c$(acode),"; grep -q tok-agent-canary "$E/body" && s17c="${s17c}LEAK,"
