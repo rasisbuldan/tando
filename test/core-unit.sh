@@ -621,5 +621,26 @@ check "U42 run-activation's backup failure hint is conditional on prerel being 1
 b6pat='== "$(readlink -f "$rel")/'
 check "U43 assets_link and the writable check compare with the resolved release directory (2 places)" eval '[ "$(grep -cF -e "$b6pat" "$ROOT/server/tando-agent")" = 2 ]'
 
+# ---- U44 an app's env: the names of the shell, the loader and systemd's stop values are refused
+# (env set, import, staged, the control plane: env_edit), the names an app's runtime reads are not;
+# host setup lists them from an env file written before (names only). Every root command of an
+# app's units goes through tando-hook (write_unit, sync_jobs, the shell's unit)
+nr() { "$BASH" -c 'eval "$1"; shift; for k; do env_name_refused "$k" && echo "$k"; done' _ "$(agent_fn env_name_refused)" "$@" | tr '\n' ' '; }
+check "U44a refused: BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_* GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS" \
+  eq "$(nr BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG_OUTPUT GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS)" \
+  "BASH_ENV BASH_FUNC_x SHELLOPTS BASHOPTS PS4 IFS GLOBIGNORE LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG_OUTPUT GCONV_PATH LOCPATH SERVICE_RESULT EXIT_CODE EXIT_STATUS "
+check "U44b an app's own: ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS" \
+  eq "$(nr ENV NODE_OPTIONS PYTHONPATH PERL5LIB PATH MALLOC_ARENA_MAX LDAP_URL BASH GOMAXPROCS DATABASE_URL)" ""
+printf '%s\n' 'A="1"' 'BASH_ENV="/x/y"' 'export LD_PRELOAD=/x.so' 'LDAP="z"' '# IFS=x' 'PS4="secret-value"' > "$T/u44.env"
+check "U44c an env file from before: its refused names, never a value" \
+  eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV LD_PRELOAD PS4"
+check "U44d env_edit refuses them before it changes anything" \
+  eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
+# every "+" (full privileges) in a unit line the agent writes is followed by $HOOK
+check "U44e every root command of an app's units starts tando-hook" \
+  eval '! grep -nE "Exec[A-Za-z]+=[-@:!|]*\+" "$ROOT/server/tando-agent" | grep -vE "Exec[A-Za-z]+=[-@:!|]*\+(%s|\\\$HOOK) " | grep -q . &&
+        [ "$(grep -cE "Exec[A-Za-z]+=[-@:!|]*\+(%s|\\\$HOOK) " "$ROOT/server/tando-agent")" -ge 7 ] &&
+        ! grep -nE "Exec[A-Za-z]+=[-@:!|]*\+%s" "$ROOT/server/tando-agent" | grep -q "\"\$AGENT\""'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

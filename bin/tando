@@ -64,7 +64,7 @@ parse() {
 # (tando-offsite), the database studio (tando-studio) and the CI gate (their units and timers are written by `setup` and their own
 # installers; tando-offsite's by `tando backup offsite set`)
 install_agent() {
-  install_helpers tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-offsite tando-host tando-studio tando-gate tando-install-recover ||
+  install_helpers tando-agent tando-logs tando-metrics tando-watch tandod tando-status tando-offsite tando-host tando-studio tando-gate tando-hook tando-install-recover ||
     die "could not install tando on $HOST: $(agent_msgs < "$TMPD/err" | tail -2 | tr '\n' ' ')"
   HELPERS_INSTALLED=1
   # the agent ships with the client: record the version it came with
@@ -272,10 +272,14 @@ cmd_host() {
         ui_box_close "setup stopped; fix that and run tando host setup $HOST again (it continues)"
         exit 1
       fi
+      # (what the server warns about: an env file holding a name it may not hold now)
+      grep -h '^tando-agent: warning: the env of ' "$TMPD/err" "$TMPD/serr" > "$TMPD/swarn" 2> /dev/null
+      while IFS= read -r wl; do box_say "$UI_YELLOW" "${wl#tando-agent: }"; done < "$TMPD/swarn"
       if [ -n "$krl" ]; then   # the control plane's revocation list, as it is (binary)
         kv="ctl-krl$krlforce" f=$krl
         # none (and, when no file has that name, its old name empty) is an empty list, asked for by name
         if [ "$krl" = none ] || { [ "$krl" = empty ] && [ ! -f empty ]; }; then kv="ctl-krl force" f=/dev/null; fi
+        # lint: allow RL04 kv is "ctl-krl", "ctl-krl force" (set just above, constants)
         ssh "${SSHO[@]}" "$TARGET" "sudo -n /opt/tando/bin/tando-gate admin $kv" < "$f" > /dev/null 2> "$TMPD/err" ||
           { while IFS= read -r kv; do box_say "$UI_RED" "$kv"; done < "$TMPD/err"; ui_box_close "the revocation list was not installed"; exit 1; }
       fi
