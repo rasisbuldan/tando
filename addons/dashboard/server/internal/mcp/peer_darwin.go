@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -22,7 +23,9 @@ func peerOf(c *net.UnixConn) string {
 	if pid <= 0 {
 		return "unknown"
 	}
-	out, _ := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	cmd := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "comm=")
+	cmd.Env = ChildEnv(os.Environ())
+	out, _ := cmd.Output()
 	return "pid " + strconv.Itoa(pid) + " " + sanitizeLine(strings.TrimSpace(string(out)), 200)
 }
 

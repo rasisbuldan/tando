@@ -133,25 +133,37 @@ func (s *Server) pendingViews() []pendingView {
 	return out
 }
 
-// viewOf: the plan read again now (git and the server), what the person sees
+// viewOf: what runs (the operation's own plan), with every difference from the plan read again
+// now flagged (review N2): the folder, the live release, the commit, new escalations
 func (s *Server) viewOf(o *op) pendingView {
 	p := o.plan
+	v := viewFrom(o, p)
 	c := s.opCall(o)
-	if np, e := c.makePlan(o.action, string(p.To.Commit), string(p.To.Release)); e == nil {
-		ac := c.conf.Apps[appKey(o.host, o.app)]
-		if ac != nil {
-			s.decideConfirm(np, ac, c.conf)
-		}
-		changed := planDigest(np) != planDigest(p) && !(np.Escalations != nil && len(np.Escalations) > len(p.Escalations))
-		if np.liveRel != p.liveRel || np.To.Commit != p.To.Commit {
-			changed = true
-		}
-		v := viewFrom(o, np)
-		v.Changed = changed
+	np, e := c.makePlan(o.action, string(p.To.Commit), string(p.To.Release))
+	if e != nil {
+		v.Warnings = append(v.Warnings, "the plan could not be read again now; the values are from when it was made")
 		return v
 	}
-	v := viewFrom(o, p)
-	v.Warnings = append(v.Warnings, "the plan could not be read again now; values are from when it was made")
+	if ac := c.conf.Apps[appKey(o.host, o.app)]; ac != nil {
+		s.decideConfirm(np, ac, c.conf)
+		if o.action == "deploy" && ac.Folder != string(p.Folder) {
+			v.Changed = true
+			v.Warnings = append(v.Warnings, "mcp.conf names another folder now; this runs in "+string(p.Folder))
+		}
+	}
+	if np.liveRel != p.liveRel {
+		v.Changed = true
+		v.Warnings = append(v.Warnings, "the live release is "+np.liveRel+" now, not "+p.liveRel+" (it will be refused)")
+	}
+	if np.To.Commit != p.To.Commit {
+		v.Changed = true
+	}
+	for _, x := range np.Escalations {
+		if !contains(enumStrings(p.Escalations), string(x)) {
+			v.Changed = true
+			v.Warnings = append(v.Warnings, "new now: "+string(x))
+		}
+	}
 	return v
 }
 
@@ -174,12 +186,29 @@ func viewFrom(o *op, p *planData) pendingView {
 	if p.BuildChanged != nil && *p.BuildChanged {
 		v.Warnings = append(v.Warnings, "build settings change: the build runs the commit's whole tree")
 	}
+	if len(p.SettingsChanged) > 0 {
+		v.Warnings = append(v.Warnings, "settings that change: "+strings.Join(nameStrings(p.SettingsChanged), ", "))
+	}
+	for _, bf := range p.BuildFiles {
+		v.Warnings = append(v.Warnings, "build file (from the working tree): "+sanitizeLine(string(bf.UntrustedName), 100))
+	}
+	if contains(v.Escalations, escConfUntracked) {
+		v.Warnings = append(v.Warnings, "tando.conf is untracked: the working copy's is used, which no commit covers")
+	}
 	if contains(v.Escalations, escNotOnBranch) {
 		for _, b := range p.branches {
 			v.Branches = append(v.Branches, sanitizeLine(b, 100))
 		}
 	}
 	return v
+}
+
+func nameStrings(n []Name) []string {
+	out := make([]string, len(n))
+	for i, x := range n {
+		out[i] = string(x)
+	}
+	return out
 }
 
 // sanitizeLine: one line, no control or format characters, cut
@@ -196,10 +225,10 @@ func (s *Server) decide(q sockReq, peer string) sockResp {
 		return sockResp{Error: "no such operation"}
 	}
 	o.mu.Lock()
-	wait := !o.done && o.phase == "awaiting_approval"
+	wait := !o.done && !o.timedOut && !o.approved && o.phase == "awaiting_approval"
 	o.mu.Unlock()
 	if !wait {
-		return sockResp{Error: "it does not wait for approval"}
+		return sockResp{Error: "it does not wait for approval (approved, ended or timed out)"}
 	}
 	if q.Op == "deny" {
 		s.audit.Write(Rec{Event: "denied", Host: o.host, App: o.app, Note: "operation " + o.id + " by " + peer})

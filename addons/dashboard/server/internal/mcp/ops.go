@@ -157,6 +157,7 @@ type op struct {
 	killed    bool
 	approved  bool      // a person approved it (the cancel window closes only when its child runs)
 	cancelReq bool      // cancelled after approval, before its child started
+	timedOut  bool      // nobody approved it in time
 	stopO     sync.Once // o.stop is closed once
 	ev        *evidence // what the server said when it ended
 }
@@ -298,6 +299,15 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 	// when the plan was read (review B1): a client-mode write escalates to approve when it would
 	// be the first after an unlock or the first of a further app now
 	ac := c.conf.Apps[appKey(c.host, c.app)]
+	// mcp.conf as it is now (review N1): another folder or branch voids the plan; a confirm line
+	// tightened to approve applies to it
+	if ac == nil || action == "deploy" && (ac.Folder != string(p.Folder) || ac.Branch != string(p.Branch)) {
+		drop()
+		return fail(confirmInvalid("state_changed"))
+	}
+	if ac.Confirm != p.confMode && ac.Confirm == "approve" {
+		p.Confirm = "approve"
+	}
 	if s.unlockedSince(c.host, c.app, c.histNow) && !contains(enumStrings(p.Escalations), escAfterUnlock) {
 		p.Escalations = append(p.Escalations, escAfterUnlock)
 		p.Confirm = "approve"
@@ -333,7 +343,8 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 		o.logPath = filepath.Join(s.opsDir(), o.id+".log")
 		_ = os.WriteFile(o.logPath, []byte(fmt.Sprintf("# tando-mcp operation %s %s %s/%s %d\n", o.id, action, c.host, c.app, o.started.Unix())), 0o600)
 	}
-	s.audit.Write(Rec{Event: "write", Tool: c.tool.Name, Host: c.host, App: c.app, Code: string(p.Confirm), Note: "operation " + o.id})
+	s.audit.Write(Rec{Event: "write", Tool: c.tool.Name, Host: c.host, App: c.app, Code: string(p.Confirm),
+		Note: "operation " + o.id + " target " + string(p.To.Commit) + string(p.To.Release) + " escalations " + strings.Join(enumStrings(p.Escalations), ",")})
 	d := &startedData{OperationID: OpID(o.id), PollAfterS: 5}
 	if p.Confirm == "approve" {
 		o.mu.Lock()
@@ -535,6 +546,9 @@ func (s *Server) awaitApproval(o *op) {
 	case <-o.stop:
 		s.finishOp(o, "cancelled", nil)
 	case <-t.C:
+		o.mu.Lock()
+		o.timedOut = true
+		o.mu.Unlock()
 		s.finishOp(o, "", newErr("approval_timeout", "nobody approved it within 10 minutes", "plan again and ask the person to run `tando mcp approve`", false))
 	}
 }
@@ -602,18 +616,27 @@ func (s *Server) startOp(o *op) {
 	o.setPhase(first, s.o.Now())
 	o.mu.Unlock()
 	lines := make(chan string, 64)
+	readerDone := make(chan struct{})
 	go func() { // the stream; it is ended when the child exits, never by EOF alone
 		defer close(lines)
 		br := bufio.NewReaderSize(pr, 4096)
 		for {
 			l, err := br.ReadString('\n')
 			if len(l) > 0 && strings.HasSuffix(l, "\n") {
-				lines <- strings.TrimSuffix(l, "\n")
+				select {
+				case lines <- strings.TrimSuffix(l, "\n"):
+				case <-readerDone: // (nobody reads any more: a stray writer cannot keep this goroutine, review N8)
+					return
+				}
 			} else if err == bufio.ErrBufferFull {
 				for err == bufio.ErrBufferFull { // an over-long line is dropped whole
 					_, err = br.ReadString('\n')
 				}
-				lines <- string(make([]byte, 600))
+				select {
+				case lines <- string(make([]byte, 600)):
+				case <-readerDone:
+					return
+				}
 			}
 			if err != nil && err != bufio.ErrBufferFull {
 				return
@@ -638,7 +661,7 @@ func (s *Server) startOp(o *op) {
 			case werr = <-exited:
 				running = false
 			case <-deadline.C:
-				_ = syscall.Kill(-o.pgid, syscall.SIGTERM)
+				s.terminate(o, o.pgid) // (TERM, then KILL: review N4)
 			}
 		}
 		// the child ended: what is in the pipe is read; a stray process holding the descriptor
@@ -658,6 +681,7 @@ func (s *Server) startOp(o *op) {
 			}
 		}
 		pr.Close()
+		close(readerDone)
 		logf.Close()
 		code := 0
 		if ee, ok := werr.(*exec.ExitError); ok {
@@ -837,8 +861,10 @@ func (s *Server) judge(o *op, st stream, exit int, ev *evidence) (res, msg, next
 		switch {
 		case st.release != "":
 			return "unknown", "the CLI said it uploaded a release, but the server has no row of it", "call deployments and app_status", tail(10)
-		case exit == 0:
+		case exit == 0 && (st.alreadyLive || o.plan.From.Commit == o.plan.To.Commit):
 			return "already_live", "nothing changed, nothing was restarted: what this commit builds is live already", "", ""
+		case exit == 0:
+			return "unknown", "the CLI ended well but the server shows nothing new", "call deployments and app_status", tail(10)
 		case st.refused != "" && st.refused != "not_started":
 			return "refused", "the server refused it (" + st.refused + ")", "call app_status", tail(10)
 		case st.refused == "" && (st.phase == "prepare" || st.phase == "build" || st.phase == ""):
@@ -1074,6 +1100,9 @@ func (s *Server) lostOp(c *Call, id string) *ErrBody {
 	at, _ := strconv.ParseInt(f[6], 10, 64)
 	msg := "this operation was started by an earlier tando-mcp; no release was created; if a deploy says busy, a person runs `tando unlock " + app + " -H " + host + "`"
 	if validHostApp(host, app) {
+		if ok, _ := c.conf.Granted(c.s.o.Narrow, host, app, gStatus); !ok || !c.conf.AppOK(c.s.o.Narrow, host, app) {
+			return newErr(ecNotFound, "no operation of that id is known here", "", false) // (review N5)
+		}
 		c.host, c.app = host, app
 		if snap, e := c.snapshot(host, app, ""); e == nil {
 			for _, h := range snap.Get("app").Get("history").Arr() {
@@ -1191,21 +1220,13 @@ func (s *Server) terminate(o *op, pg int) {
 	}
 	_ = syscall.Kill(-pg, syscall.SIGTERM)
 	go func() {
-		t := time.NewTimer(termGrace)
-		defer t.Stop()
-		for {
-			if o.isDone() {
-				return
-			}
-			select {
-			case <-t.C:
-				o.mu.Lock()
-				o.killed = true
-				o.mu.Unlock()
-				_ = syscall.Kill(-pg, syscall.SIGKILL)
-				return
-			case <-time.After(200 * time.Millisecond):
-			}
+		time.Sleep(termGrace)
+		// the group, whatever the leader did: members that ignore TERM (build tools, rsync) go too;
+		// nothing is left to signal once the group is empty (ESRCH)
+		if err := syscall.Kill(-pg, syscall.SIGKILL); err == nil && !o.isDone() {
+			o.mu.Lock()
+			o.killed = true
+			o.mu.Unlock()
 		}
 	}()
 }

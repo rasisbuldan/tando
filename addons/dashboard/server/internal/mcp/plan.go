@@ -76,7 +76,8 @@ type planData struct {
 	routine    bool
 	yes        bool // rollback: --yes (an approved schema warning)
 	liveRel    string
-	histTop    int64 // the newest history row when it was planned
+	histTop    int64  // the newest history row when it was planned
+	confMode   string // mcp.conf's confirm line when it was planned
 }
 
 type schemaWarn struct {
@@ -202,6 +203,7 @@ func runChangePlan(c *Call) *Out {
 	}
 	ac := c.conf.Apps[appKey(c.host, c.app)]
 	c.s.decideConfirm(p, ac, c.conf)
+	p.confMode = ac.Confirm
 	p.ConfirmToken = Hex(c.s.tok.issue(p, c.s.o.Now()))
 	p.ExpiresInS = int(tokenTTL.Seconds())
 	p.CommitCall = commitCall(p)

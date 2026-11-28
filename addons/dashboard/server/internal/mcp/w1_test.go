@@ -964,3 +964,26 @@ func TestReviewP3S8BuildLogLink(t *testing.T) {
 		t.Fatalf("a plain build log: %q", got)
 	}
 }
+
+// review N1: a confirm line tightened to approve after the plan applies at commit; another folder
+// voids the plan
+func TestReviewP3N1Conf(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	commitFile(t, e.repo, "a.txt", "1", "one")
+	d := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
+	b, _ := os.ReadFile(filepath.Join(e.dir, "mcp.conf"))
+	_ = writeConf(filepath.Join(e.dir, "mcp.conf"), strings.Replace(string(b), "confirm = client", "confirm = approve", 1))
+	env, raw, _ := e.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
+	if env["data"] == nil || env["data"].(map[string]any)["phase"] != "awaiting_approval" {
+		t.Fatalf("%s", raw)
+	}
+	e2 := newWEnv(t, "client", "")
+	commitFile(t, e2.repo, "a.txt", "1", "one")
+	d = e2.plan(map[string]any{"host": "web-1", "app": "shop", "action": "deploy"})
+	b, _ = os.ReadFile(filepath.Join(e2.dir, "mcp.conf"))
+	_ = writeConf(filepath.Join(e2.dir, "mcp.conf"), strings.Replace(string(b), "folder = "+e2.repo, "folder = /elsewhere", 1))
+	env, _, _ = e2.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
+	if errCode(env) != "confirm_invalid" {
+		t.Fatalf("%v", env)
+	}
+}

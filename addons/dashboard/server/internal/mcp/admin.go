@@ -126,6 +126,10 @@ func (a *Admin) Check() int {
 			fmt.Fprintf(a.Out, "  confirm=%s", ac.Confirm)
 		}
 		fmt.Fprintln(a.Out)
+		if len(ac.ConfirmWith) > 0 { // (review N9: one way only)
+			fmt.Fprintf(a.Out, "       confirm_with: a write of %s after one of %s needs no approve for the second app; not the other way round (that needs the line on those apps)\n",
+				k, strings.Join(ac.ConfirmWith, ", "))
+		}
 		for _, x := range off {
 			fmt.Fprintln(a.Out, "       inactive: "+x)
 		}
