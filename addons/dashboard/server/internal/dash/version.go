@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -18,6 +19,30 @@ import (
 // MinTando: the oldest tando CLI tando-dash works with. The real gate is the `snapshot`
 // command (probed with `tando help snapshot`); bump this to the release that ships it.
 const MinTando = "0.2.2"
+
+// DashVersion: this tando-dash's version (main sets it from its -X main.version)
+var DashVersion = "dev"
+
+// lastCLI: the version of the tando CLI that the last good Guard check found
+var lastCLI atomic.Value
+
+// unknownCmd: a CLI "unknown command" as an API error. The side that is behind is told to update:
+// the CLI when it is the older one, the dashboard when the CLI is newer (a dropped or renamed
+// verb), and a rebuild when both are the same X.Y.Z from different commits.
+func unknownCmd(msg string) *apiError {
+	cli, _ := lastCLI.Load().(string)
+	if _, ok := parseVer(DashVersion); ok && cli != "" && cli != DashVersion {
+		switch {
+		case older(DashVersion, cli):
+			return &apiError{Status: 503, Code: "update_dashboard", Msg: "update the dashboard: it is " + DashVersion +
+				", tando is " + cli + " (tando addon install dashboard): " + msg}
+		case !older(cli, DashVersion):
+			return &apiError{Status: 503, Code: "update_dashboard", Msg: "the dashboard (" + DashVersion + ") and tando (" + cli +
+				") are different builds: run ./install.sh in the tando checkout: " + msg}
+		}
+	}
+	return &apiError{Status: 503, Code: "update_tando", Msg: "update tando: " + msg}
+}
 
 // Guard: refuses the tando CLI when it is older than Min or has no `snapshot` (review S6), and
 // checks again when the file changes on disk (an upgrade underneath tando-dash).
@@ -50,6 +75,9 @@ func (g *Guard) Check(ctx context.Context) error {
 	g.mu.Lock()
 	g.checked, g.stamp, g.err, g.version = true, st, err, v
 	g.mu.Unlock()
+	if err == nil {
+		lastCLI.Store(v)
+	}
 	return err
 }
 
@@ -113,6 +141,13 @@ func parseVer(s string) ([3]int, bool) {
 		out[i] = n
 	}
 	return out, true
+}
+
+// OlderVersion: a and b are both X.Y.Z (a +<sha> ignored) and a is the older
+func OlderVersion(a, b string) bool {
+	_, okA := parseVer(a)
+	_, okB := parseVer(b)
+	return okA && okB && older(a, b)
 }
 
 func older(a, b string) bool {

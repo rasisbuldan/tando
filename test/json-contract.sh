@@ -182,6 +182,20 @@ check "E1 env ls --json lists names through env-names, never env-ls (values neve
   eval 'grep -q "tando-agent env-names shop" "$T/log" && ! grep -q "env-ls" "$T/log" && q "$T/env.json" "d[\"names\"] == [\"DATABASE_URL\", \"SESSION_SECRET\", \"PUBLIC_BASE_URL\"]"'
 : > "$T/log"; tando env ls shop --names > /dev/null 2>&1
 check "E2 env ls --names: names only, through env-names" eval 'grep -q "env-names" "$T/log" && ! grep -q "env-ls" "$T/log"'
+# env diff: names only. A file's lines go to the server (as env import's do); what comes back and
+# what is printed holds names, never a value, a length or a hash.
+printf 'SESSION_SECRET=hunter2-s3cret\nLOCAL_ONLY="quoted-v4lue"\n# c\n' > "$T/work/.env"
+: > "$T/log"; tando env diff -a shop --json > "$T/envdiff.json" 2> "$T/envdiff.err"; tando env diff -a shop > "$T/envdiff.txt" 2>&1
+check "D1 env diff --json: names in three lists and a count, through env-diff only (never env-ls or env-names)" \
+  eval 'grep -q "tando-agent env-diff - shop" "$T/log" && ! grep -q "env-ls" "$T/log" && q "$T/envdiff.json" "d[\"differs\"] == [\"SESSION_SECRET\"] and d[\"only_left\"] == [\"LOCAL_ONLY\"] and d[\"only_right\"] == [\"PUBLIC_BASE_URL\"] and d[\"same\"] == 2 and d[\"left\"] == \".env\" and d[\"right\"] == \"shop\""'
+check "D2 env diff prints no value (not hunter2-s3cret, not quoted-v4lue), in --json, the table or stderr" \
+  eval '! grep -q "hunter2\|v4lue" "$T/envdiff.json" "$T/envdiff.txt" "$T/envdiff.err" && grep -q "SESSION_SECRET" "$T/envdiff.txt" && grep -q "differs" "$T/envdiff.txt"'
+check "D3 the file is parsed like env import: quotes and comments gone, KEY=VALUE lines sent on stdin" \
+  eval 'grep -qx "LOCAL_ONLY=quoted-v4lue" "$T/diff.stdin" && ! grep -q "^#" "$T/diff.stdin"'
+: > "$T/log"; tando env diff -a shop --with shop-pr1 --json > "$T/envdiff2.json" 2>&1
+check "D4 env diff --with: app against app, nothing sent on stdin" \
+  eval 'grep -q "tando-agent env-diff shop shop-pr1" "$T/log" && q "$T/envdiff2.json" "d[\"left\"] == \"shop\" and d[\"right\"] == \"shop-pr1\""'
+check "D5 env diff --show is refused (it never prints values)" eval '! tando env diff -a shop --show > /dev/null 2>&1'
 now=$(date +%s)
 STUB_T=$now tando errors shop --json > "$T/er.json" 2> /dev/null
 check "E3 errors --json: a series per group, one point per hour of the window, its counts from the server" \

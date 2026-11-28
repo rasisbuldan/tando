@@ -7,12 +7,14 @@ You need: a Mac or Linux laptop, and a server with Ubuntu 24.04 or newer where y
 `ssh` in as a user with passwordless sudo.
 
 **1. Install tando on your laptop.**
-Download a release archive from the GitHub Releases page, then:
 
-    ./install.sh --from tando-0.2.2.tar.gz
+    curl -fsSL https://raw.githubusercontent.com/rasisbuldan/tando/main/install.sh | bash
 
-You should see `tando 0.2.2 installed`. Open a new terminal if `tando` is not found.
-(From a checkout of the repository, `./install.sh` also works; it needs Go to build the server programs.)
+You should see `signature ok`, then `tando <version> installed`. Open a new terminal if `tando`
+is not found. A signature that does not match stops the install with `SIGNATURE CHECK FAILED`:
+nothing is installed then. (From a checkout of the repository, `./install.sh` also works; it needs
+Go to build the server programs. Releases up to 0.2.2 are not signed: install those from the
+archive with a checksum from a place you trust, `./install.sh --from tando-0.2.2.tar.gz --sha256 HEX`.)
 
 **2. Check that you can log in to the server.**
 

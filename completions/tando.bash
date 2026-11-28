@@ -75,7 +75,7 @@ _tando() {
     stop) subs="" flags="$flags -H -a" args="apps";;
     restart) subs="" flags="$flags -H -a" args="apps";;
     top) subs="" flags="$flags --watch --read-only -H" args="hosts";;
-    env) subs="ls set unset import log" flags="$flags --show --names --json -a -H --note" args="apps";;
+    env) subs="ls set unset import log diff" flags="$flags --show --names --json -a -H --note --with" args="apps";;
     jobs) subs="run log pause resume ls" flags="$flags -H --json -a -n" args="apps";;
     db) subs="psql url studio info" flags="$flags -a -H --show --no-open --json --idle --stop" args="apps";;
     backup) subs="ls now drill restore pull offsite" flags="$flags --json -a -H --yes --show --saved --import --rotate" args="apps";;
@@ -97,7 +97,7 @@ _tando() {
     audit) subs="" flags="$flags -n -H -a" args="apps";;
     adopt) subs="plan apply undo status site" flags="$flags --health --no-jobs --yes --accept-502 -H --apply" args="apps";;
     help) subs="" flags="$flags " args="";;
-    addon) subs="install uninstall status" flags="$flags --version --from --sha256" args="";;
+    addon) subs="install uninstall status" flags="$flags --version --from --sha256 --allow-downgrade" args="";;
     cheat) subs="" flags="$flags " args="";;
     dashboard) subs="" flags="$flags --no-open --idle --port" args="";;
     go) subs="" flags="$flags --port --key --domain --dns --yes --forget" args="";;

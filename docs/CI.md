@@ -244,7 +244,7 @@ jobs:
         with: { persist-credentials: false }
       - name: install tando (pinned: use the same --ref as deploy.yml)
         run: |
-          git clone https://github.com/OWNER/tando "$HOME/tando"
+          git clone https://github.com/rasisbuldan/tando "$HOME/tando"
           git -C "$HOME/tando" checkout --detach <40-hex commit or tag as in deploy.yml>
           echo "$HOME/tando/bin" >> "$GITHUB_PATH"
       - name: preview up
