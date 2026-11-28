@@ -92,7 +92,17 @@ ci_key_resolve() {
         -o LogLevel=ERROR)
   MUX_PAT=${cp//%C/\*}   # (ssh_mux_heal: this job's own master, if a wedged one is left over)
   ssh_mux_heal
+  CI_MUX=1   # (bin/tando's exit trap: ci_mux_stop)
   ci_key_ui
+}
+
+# ci_mux_stop: at the end of a command with a deploy key, its shared connection takes no new
+# sessions and ends with the last one (-O stop, not -O exit: another tando command of the same job
+# that is still running keeps its session; a later one makes a new master). Without it the master
+# would linger ControlPersist (30 s) after the job, open to the next job of the same OS user.
+# (ControlPersist=no is not it: the first call would then be the master and wait for every later one)
+ci_mux_stop() {
+  run_bounded 5 ssh -O stop "${SSHO[@]}" "$TARGET" < /dev/null > /dev/null 2>&1 || true
 }
 
 # ---- admin side ----------------------------------------------------------------------------

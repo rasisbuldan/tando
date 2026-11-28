@@ -68,6 +68,12 @@ only credentials you would also give the CI system: separate, narrowly scoped ke
 shared with other apps. Protect the key like those secrets (a GitHub environment limited to one
 branch). The key cannot reach other apps' files, root, or tando' configuration.
 
+**Self-hosted runners.** Do not share one OS user (and its HOME) between repositories that should
+not share deploy keys: a job can read what another job of the same user has on disk while it runs,
+its deploy key included, and open its ssh connection. Prefer ephemeral runners, or one runner user
+per repository. tando does its part: a key's shared ssh connection is named after that key (another
+key never rides it) and is stopped when the tando command ends, not kept for 30 s.
+
 ## How it works (server)
 
 - **One login user per app**, `tando-d-<app>`, created by `tando ci setup` with a system uid that no

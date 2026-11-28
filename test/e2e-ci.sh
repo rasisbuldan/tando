@@ -266,8 +266,12 @@ CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1
 CI=true TANDO_KEYFILE=$KB as_key "$E/setup.alpha" "$R" status > "$E/wrongkey.out" 2>&1; rc=$?
 check "2m7 a wrong key right after a good one is refused by sshd, not let through the shared connection (rc=$rc)" \
   sh -c "test $rc != 0 && grep -q 'refused the deploy key' '$E/wrongkey.out'"
-check "2m8 ... and the good key's own connection is there, named after its key" \
-  sh -c "ls '$E/cfg-ci/cm/' \$(cat '$E/cfg-ci/ctl-dir' 2> /dev/null) 2> /dev/null | grep -Eq -- '-k[0-9a-f]{16}\$'"
+# (the socket's name per key is core-unit UCI1's; here: no master outlives its command)
+cmsock() { local d f; for d in "$E/cfg-ci/cm" "$(cat "$E/cfg-ci/ctl-dir" 2> /dev/null)"; do
+  for f in "$d"/*-k????????????????; do [ -S "$f" ] && echo "${f##*/}"; done; done; }
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1; sleep 1
+check "2m8 a key's command stops its shared connection at exit: no socket left for the next job ($(cmsock | tr '\n' ' '))" \
+  test -z "$(cmsock)"
 
 # a failing release: the CI output names the phase, the reason and the HTTP status, and holds
 # no application log line (the app prints CUSTOMER-DATA-LINE at start)
