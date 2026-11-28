@@ -99,5 +99,18 @@ check "HE4a host setup warns: app hk, the names (rc=$rc)" \
         ! grep -q "LD_DEBUG\|LD_LIBRARY_PATH" "$E/setup2.out"'
 check "HE4b never a value" eval '! grep -q "$P\|xtrace\|/run/hke-ld" "$E/setup2.out"'
 
+# ---- HE5. a unit written by an agent from before (or an older one since) ---------------------------
+"$R" doctor test > "$E/doc1.out" 2>&1
+check "HE5a tando doctor: every root command of the app's units starts tando-hook" grep -q "root hooks.*every root command" "$E/doc1.out"
+srv "sudo sed -i 's#^ExecCondition=+/opt/tando/bin/tando-hook wake-admit hk#ExecCondition=+/opt/tando/bin/tando-agent wake-admit hk#' /etc/systemd/system/tando-hk.service"
+"$R" doctor test > "$E/doc2.out" 2>&1
+grep 'root hooks' "$E/doc2.out" | sed 's/^/  /' >&2
+check "HE5b tando doctor fails on a unit with an old root command, names it and says what fixes it" \
+  eval 'grep -q "root hooks.*tando-hk.service.*tando host setup" "$E/doc2.out"'
+"$R" host setup test public_port="$T_HTTP_PORT" > "$E/setup3.out" 2>&1; rc=$?
+check "HE5c host setup rewrites it (rc=$rc): the unit starts tando-hook again, no warning left" \
+  eval '[ $rc = 0 ] && srv "grep -q ^ExecCondition=+/opt/tando/bin/tando-hook /etc/systemd/system/tando-hk.service" &&
+        ! grep -q "units still run" "$E/setup3.out"'
+
 srv "sudo sed -i '/^BASH_ENV=\|^SHELLOPTS=\|^PS4=\|^LD_DEBUG/d' $AD/env; sudo rm -f /run/hke-root.log /run/hke-ld.*"
 t_done

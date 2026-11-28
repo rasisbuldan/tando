@@ -4089,6 +4089,7 @@ EOF
     step queries ok "$RT_DETAIL"
   fi
   step apps run
+  env_names_warn   # (first: a later step that fails does not hide it)
   # settings such as tls change every site: re-render them. O(apps), not O(apps squared): the units
   # and sites are written first (only what changed), then one daemon-reload and one Caddy reload
   # for all of them (DR_FLAG, WC_STAGE), and only when something changed
@@ -4117,8 +4118,19 @@ EOF
   systemctl is-active -q tando-firewall.service || systemctl start tando-firewall.service ||
     die "tando-firewall.service did not start: sudo journalctl -u tando-firewall -n 20 shows why"
   step apps ok "$n app$( ((n == 1)) || echo s); $CORE_DETAIL"
-  env_names_warn
+  local rold; rold=$(root_lines_old)
+  [[ -z $rold ]] || echo "tando-agent: warning: units still run a root command with the app's env: ${rold//$'\n'/ } (run tando host setup again; tando doctor)" >&2
   echo ok=1
+}
+# root_lines_old: the units with an app's env (EnvironmentFile=) that have a root command ("+" or
+# "!") not started by tando-hook: written by an agent from before it, or by an older one since
+root_lines_old() {
+  local f
+  for f in /etc/systemd/system/tando-*.service; do
+    [[ -f $f && ! -L $f ]] && grep -q '^EnvironmentFile=' "$f" || continue
+    grep -E '^Exec[A-Za-z]+=[-@:|+!]*[+!]' "$f" | grepq -vE "^Exec[A-Za-z]+=[-@:|+!]*[+!]$HOOK( |\$)" && echo "${f##*/}"
+  done
+  return 0
 }
 # env_names_warn: (host setup) an app whose env file holds a name env set refuses now (written
 # before it did): the app and the names on stderr, never a value. Its units no longer pass it to a
@@ -4303,6 +4315,12 @@ cmd_doctor() {
   if [[ -e $R/bin/.install.pending ]]; then
     row check fail "install" "an install was cut off between files, so some programs on <host> may be old and some new: tando host setup <host> finishes or undoes it"
   fi
+  # units of apps written by an agent from before tando-hook (or an older one since): a root command
+  # there gets the app's env
+  local rold; rold=$(root_lines_old)
+  if [[ -n $rold ]]; then
+    row check fail "root hooks" "$(grep -c . <<< "$rold") unit(s) run a root command with the app's env (${rold//$'\n'/ }): tando host setup <host> rewrites them"
+  else row check ok "root hooks" "every root command of an app's units starts tando-hook"; fi
   for name in agent gate logs metrics watch status daemon offsite host studio; do
     case $name in
       agent) file=$AGENT want=${1:-};;

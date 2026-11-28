@@ -670,6 +670,14 @@ printf '%s\n' 'server/x:1:x="ExecStartPre=!$AGENT foo"' 'server/x:2:printf "Exec
   'server/x:5:printf "ExecStartPre=+%s x \\"' 'server/x:6:echo "ExecStartPre=+$HOOK fw-ctr $A"' > "$T/u44f"
 check "U44f the check finds a bare !, a + without the hook, \$AGENT, arguments on the next line" \
   eq "$(priv_bad < "$T/u44f" | cut -d: -f2 | tr '\n' ' ')" "1 2 3 5 "
+# root_lines_old (doctor, host setup): units with an app's env whose root command is not tando-hook
+mkdir -p "$T/etc/systemd/system"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecCondition=+/opt/tando/bin/tando-hook wake-admit a1' 'ExecStopPost=-+/opt/tando/bin/tando-hook idle-stopped a1' > "$T/etc/systemd/system/tando-a1.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPost=+/bin/touch /run/tando-wake/a2.up' > "$T/etc/systemd/system/tando-a2.service"
+printf '%s\n' 'EnvironmentFile=/x/env' 'ExecStartPre=!/opt/tando/bin/tando-agent job-begin a3 j' > "$T/etc/systemd/system/tando-a3_job-j.service"
+printf '%s\n' 'ExecStartPre=+/bin/mkdir -p /run/tando-watch' > "$T/etc/systemd/system/tando-watch.service"
+check "U44g root_lines_old names the units of apps with a root command that is not tando-hook (+ and !)" \
+  eq "$("$BASH" -c 'eval "$1"; HOOK=/opt/tando/bin/tando-hook; grepq() { grep "$@" > /dev/null; }; root_lines_old' _ "$(agent_fn root_lines_old | sed "s#/etc/#$T/etc/#g")" | tr '\n' ' ')" "tando-a2.service tando-a3_job-j.service "
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

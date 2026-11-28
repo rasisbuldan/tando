@@ -272,8 +272,9 @@ cmd_host() {
         ui_box_close "setup stopped; fix that and run tando host setup $HOST again (it continues)"
         exit 1
       fi
-      # (what the server warns about: an env file holding a name it may not hold now)
-      grep -h '^tando-agent: warning: the env of ' "$TMPD/err" "$TMPD/serr" > "$TMPD/swarn" 2> /dev/null
+      # (what the server warns about: an env file holding a name it may not hold now, units of apps
+      # with a root command from before tando-hook)
+      grep -h '^tando-agent: warning: the env of \|^tando-agent: warning: units still run ' "$TMPD/err" "$TMPD/serr" > "$TMPD/swarn" 2> /dev/null
       while IFS= read -r wl; do box_say "$UI_YELLOW" "${wl#tando-agent: }"; done < "$TMPD/swarn"
       if [ -n "$krl" ]; then   # the control plane's revocation list, as it is (binary)
         kv="ctl-krl$krlforce" f=$krl
