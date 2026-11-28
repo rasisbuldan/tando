@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -888,5 +889,39 @@ func TestReviewP3S5NoVersion(t *testing.T) {
 	env, _, _ := e.call("deploy", map[string]any{"host": "web-1", "app": "shop", "commit": d["to"].(map[string]any)["commit"], "confirm_token": d["confirm_token"]})
 	if errCode(env) != ecVersionSkew {
 		t.Fatalf("%v", env)
+	}
+}
+
+// review S6: two commits of one app at once: one runs, the other is busy
+func TestReviewP3S6Concurrent(t *testing.T) {
+	e := newWEnv(t, "client", "")
+	e.script("echo phase=running >&3; sleep 2")
+	d1 := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "restart"})
+	prev := e.f.dyn
+	var mu sync.Mutex
+	slow := true
+	e.f.dyn = func(argv []string) ([]byte, bool) {
+		mu.Lock()
+		sl := slow
+		mu.Unlock()
+		if sl {
+			time.Sleep(300 * time.Millisecond)
+		}
+		return prev(argv)
+	}
+	first := make(chan map[string]any, 1)
+	go func() {
+		env, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "restart", "confirm_token": d1["confirm_token"]})
+		first <- env
+	}()
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	slow = false
+	mu.Unlock()
+	d2 := e.plan(map[string]any{"host": "web-1", "app": "shop", "action": "start"})
+	env2, _, _ := e.call("app_power", map[string]any{"host": "web-1", "app": "shop", "action": "start", "confirm_token": d2["confirm_token"]})
+	env1 := <-first
+	if errCode(env1) != "" || errCode(env2) != ecBusy {
+		t.Fatalf("first %v, second %v", env1["error"], env2["error"])
 	}
 }

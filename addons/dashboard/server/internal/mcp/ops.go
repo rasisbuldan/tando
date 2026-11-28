@@ -188,6 +188,10 @@ func (s *Server) opsDir() string { return filepath.Join(s.o.PolicyDir, "cache", 
 func (s *Server) holder(host, app string) *op {
 	s.opt.mu.Lock()
 	defer s.opt.mu.Unlock()
+	return s.holderLocked(host, app)
+}
+
+func (s *Server) holderLocked(host, app string) *op {
 	for _, o := range s.opt.ops {
 		o.mu.Lock()
 		// held until its child ended (review S2: the stream's phase=soak is advisory and could
@@ -265,7 +269,29 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 	if string(p.Action) != action || string(p.Host) != c.host || string(p.App) != c.app || !same(p) {
 		return fail(confirmInvalid("args_differ"))
 	}
+	// the app is taken now, before the slow reads: the busy check and the registration are one
+	// step (review S6)
+	o := &op{id: newOpID(), action: action, host: c.host, app: c.app, plan: p, started: s.o.Now(),
+		approve: make(chan string, 1), stop: make(chan struct{}), changed: make(chan struct{}), histTop: p.histTop}
+	s.opt.mu.Lock()
+	if s.holderLocked(c.host, c.app) != nil {
+		s.opt.mu.Unlock()
+		e := newErr(ecBusy, "another operation of this app is running and has not gone live yet", "poll operation_status of it, then plan again", true)
+		e.RetryAfterS = 15
+		return fail(e)
+	}
+	if s.opt.ops == nil {
+		s.opt.ops = map[string]*op{}
+	}
+	s.opt.ops[o.id] = o
+	s.opt.mu.Unlock()
+	drop := func() {
+		s.opt.mu.Lock()
+		delete(s.opt.ops, o.id)
+		s.opt.mu.Unlock()
+	}
 	if e := c.writeLimits(action); e != nil {
+		drop()
 		return fail(e)
 	}
 	// what depends on this process's state and the unlock marker is decided again now, not only
@@ -290,14 +316,6 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 			s.unreserve(c.host, c.app)
 		}
 	}
-	if h := s.holder(c.host, c.app); h != nil {
-		unreserve()
-		e := newErr(ecBusy, "another operation of this app is running and has not gone live yet", "poll operation_status of it, then plan again", true)
-		e.RetryAfterS = 15
-		return fail(e)
-	}
-	o := &op{id: newOpID(), action: action, host: c.host, app: c.app, plan: p, started: s.o.Now(),
-		approve: make(chan string, 1), stop: make(chan struct{}), changed: make(chan struct{}), histTop: p.histTop}
 	o.argv = writeArgv(p)
 	o.dir = "/"
 	if action == "deploy" {
@@ -305,17 +323,12 @@ func (c *Call) commit(action string, a writeArgs, same func(*planData) bool) *Ou
 	}
 	if err := AllowArgv(o.argv); err != nil {
 		unreserve()
+		drop()
 		return fail(newErr(ecInternal, "tando-mcp built a write outside its shape table (a bug)", "a person runs `tando mcp audit -n 5`", false))
 	}
 	if action == "restart" || action == "stop" || action == "start" {
 		s.limits.take("power:"+c.host+"/"+c.app, 4, time.Hour)
 	}
-	s.opt.mu.Lock()
-	if s.opt.ops == nil {
-		s.opt.ops = map[string]*op{}
-	}
-	s.opt.ops[o.id] = o
-	s.opt.mu.Unlock()
 	if err := os.MkdirAll(s.opsDir(), 0o700); err == nil {
 		o.logPath = filepath.Join(s.opsDir(), o.id+".log")
 		_ = os.WriteFile(o.logPath, []byte(fmt.Sprintf("# tando-mcp operation %s %s %s/%s %d\n", o.id, action, c.host, c.app, o.started.Unix())), 0o600)
