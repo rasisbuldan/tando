@@ -8654,7 +8654,7 @@ cmd_releases_verb() {
   # sorts it); every rollback target at or below <after> is older than the migration
   # (rollback_schema_check). One that shares <after> with another comes in the order of its seq.
   # srv/status (verb_releases.go, migxRows) makes the same rows.
-  local k a ord qs xs
+  local k a ord qs
   ord=$(releases_by_seq)
   for k in $(printf '%s\n' "${!S[@]}" | grep '^migrated_[0-9]' | sort); do
     i=${k#migrated_}
@@ -8668,7 +8668,7 @@ cmd_releases_verb() {
       done
     fi
     [[ -n $a ]] && echo "$((10#${S[seq_$i]})) $i $a"
-  done | sort -k1,1n -k2,2 | while read -r xs i a; do row migx "$i" "${S[prerelease_$i]:--}" "$a"; done
+  done | sort -k1,1n -k2,2 | while read -r _ i a; do row migx "$i" "${S[prerelease_$i]:--}" "$a"; done
   skew_rows
   [[ -n ${C[origin]:-} ]] && row origin "${C[origin]}"
   return 0
