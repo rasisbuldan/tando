@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +34,13 @@ func (g *Gate) agent(stdout bool, secs int, args ...string) ([]byte, error) {
 	if !stdout {
 		c.Stdout = discard{}
 	}
+	return g.Env.Run.Output(context.Background(), c)
+}
+
+// agentIn is agent with stdin and its stdout returned.
+func (g *Gate) agentIn(stdin io.Reader, secs int, args ...string) ([]byte, error) {
+	c := run.Cmd{Argv: append([]string{g.P.Agent}, args...), Env: g.agentEnv(), Stdin: stdin, Stderr: g.Stderr,
+		Timeout: time.Duration(secs) * time.Second}
 	return g.Env.Run.Output(context.Background(), c)
 }
 
@@ -233,7 +241,13 @@ func (g *Gate) rootActivate(app string, uid int, who string) error {
 		g.agent(false, 5*60, "end", app, p.Token)
 		return die("%s", msg)
 	}
-	o, err := g.agent(true, 2*60*60, "activate", app, p.Token, p.Build, p.Upload)
+	// the token on stdin (out of process lists), then an empty settings id (a key never has one:
+	// the activation takes the last configure's), then the checked provenance. Never force=1
+	in := p.Token + "\n\n"
+	if p.Prov != "" {
+		in += "prov=" + p.Prov + "\n"
+	}
+	o, err := g.agentIn(strings.NewReader(in), 2*60*60, "activate", app, p.Build, p.Upload)
 	if err != nil {
 		return Exit{1}
 	}

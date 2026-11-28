@@ -236,6 +236,26 @@ CI=true as_key "$E/setup.alpha" "$R" history > "$E/hist.out" 2>&1
 check "2l history with the key: alpha's deploys only" sh -c "grep -q deploy '$E/hist.out' && ! grep -q 'bravo\|charlie' '$E/hist.out'"
 (cd "$E/w/alpha" && "$R" ci ls > "$E/ls2" 2>&1)
 check "2m ci ls shows the last deploy" sh -c "! grep -q never '$E/ls2'"
+# provenance: a deploy key's activate passes prov= through tando-gate (a git copy of alpha, one
+# file more so the upload is not "already live"); --force and any other stdin line are refused
+rm -rf "$E/w/alpha-git"; cp -R "$E/w/alpha" "$E/w/alpha-git"
+( cd "$E/w/alpha-git" && echo x > PROV && GIT_CEILING_DIRECTORIES= git init -q -b ci-prov && GIT_CEILING_DIRECTORIES= git add -A &&
+  GIT_CEILING_DIRECTORIES= git -c user.name=t -c user.email=t@t commit -qm prov ) > /dev/null 2>&1
+PSHA=$(GIT_CEILING_DIRECTORIES= git -C "$E/w/alpha-git" rev-parse HEAD 2> /dev/null)
+(cd "$E/w/alpha-git" && GIT_CEILING_DIRECTORIES= CI=true as_key "$E/setup.alpha" "$R" deploy > "$E/dprov.out" 2>&1)
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases > "$E/relprov.out" 2>&1)
+check "2m2 a key's deploy records its commit: tando releases shows ${PSHA:0:7}" has "$E/relprov.out" "${PSHA:0:7}"
+check "2m3 ... and the server's state has it (git_ row: sha, 0 changed files, branch)" \
+  sh -c "'$SSH' 'sudo grep -h ^git_ /opt/tando/apps/alpha/state' | grep -q '=$PSHA:0:ci-prov\$'"
+(cd "$E/w/alpha-git" && echo 5 > VERSION && GIT_CEILING_DIRECTORIES= CI=true as_key "$E/setup.alpha" "$R" deploy --force > "$E/dforce.out" 2>&1)
+refused_by "2m4 deploy --force with a key is refused before the build" "not allowed with a deploy key: --force" \
+  sh -c "test \$(grep -c 'upload' '$E/dforce.out') = 0 && cat '$E/dforce.out' && false"
+TOKP=$(begin_a)
+refused_by "2m5 the gate refuses force=1 on activate's stdin" "tando-gate: not allowed with a deploy key: --force" \
+  sh -c "printf '%s\n\nforce=1\n' '$TOKP' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+refused_by "2m6 ... and a prov= line carrying anything else" "tando-gate: bad request" \
+  sh -c "printf '%s\n\nprov=%s:0:main;id\n' '$TOKP' '$PSHA' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+end_a "$TOKP"
 
 # a failing release: the CI output names the phase, the reason and the HTTP status, and holds
 # no application log line (the app prints CUSTOMER-DATA-LINE at start)

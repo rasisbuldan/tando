@@ -5095,10 +5095,10 @@ cmd_activate() {
       case $line in prov=*) prov=${line#prov=} ;; force=1) force=1 ;; esac
     done
   fi
-  # prov: where the code came from, "<40 hex sha>:<changed files>:<branch>" (the client's git
+  # prov: where the code came from, "<40 or 64 hex sha>:<changed files>:<branch>" (the client's git
   # checkout; nothing when it had none). Only this form is kept: it lands in a state file and
-  # in listings, so a stranger's text never gets that far
-  [[ $prov =~ ^[0-9a-f]{40}:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}$ ]] || prov=""
+  # in listings, so a stranger's text never gets that far (srv/gate checks a deploy key's the same)
+  [[ $prov =~ ^[0-9a-f]{40}([0-9a-f]{24})?:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}$ ]] || prov=""
   b=${1:-0} u=${2:-0}
   # conf: the id of this deploy's settings (configure printed it); none from an older client or a
   # deploy key: the activation takes the last configure's
@@ -5333,7 +5333,7 @@ cmd_run_activation() {
   fi
   S[seq]=$(( 10#${S[seq]:-0} + 1 )); S[seq_$id]=${S[seq]}
   # where this release's code came from (the client's git checkout), as activate validated it
-  if [[ ${TANDO_PROV:-} =~ ^[0-9a-f]{40}:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}$ ]]; then S[git_$id]=$TANDO_PROV; else unset "S[git_$id]"; fi
+  if [[ ${TANDO_PROV:-} =~ ^[0-9a-f]{40}([0-9a-f]{24})?:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}$ ]]; then S[git_$id]=$TANDO_PROV; else unset "S[git_$id]"; fi
   # the reservation was given up meanwhile (recover found its unit gone: a stale one)
   [[ -d $rel && -z ${S[status_$id]:-} ]] || die "release $id was given up while it waited"
   P=([id]=$id [kind]=deploy [phase]=copy [result]=running [started]=$(now) [started_ds]=$(ds) [t_build]=$3 [t_upload]=$4); pg

@@ -36,6 +36,7 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | make, deploy to and remove previews `A-<name>` of A (`tando preview`) | yes | yes, only names `A-<slug>`; a preview has no previews | no |
 | the same with a previews key (`tando ci setup --previews`) | yes | previews and A's status only: begin, receive, activate and end of A itself are refused | no |
 | `rollback`, `rollback <id>` | yes | **no** | no |
+| `deploy --force` (go on although the pre-release backup failed) | yes | **no** | no |
 | `up`/`configure` (start command, health, memory, jobs, unit, Caddy) | yes | **no** | no |
 | `env set/unset/ls`, `logs`, `start/stop/restart`, `unlock`, `backup *`, `db *`, `destroy` | yes | **no** | no |
 | read A's env, shared data or releases directly | yes | no (OS permissions) | no |
@@ -43,6 +44,12 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | anything of app B | yes | **no** (B's files are another user's; sudo rules name A only) | no |
 | a shell, pty, port/agent/X11 forwarding, sftp, scp | yes | **no** | no |
 | manage keys (`tando ci ...`) | yes | no | no |
+
+`--force` is not given to the key either: with a deploy key its only effect would be to run the
+release command (migrations) without the backup that should come before it, and whether to do that
+is the admin's call (`tando up --force` once, or `release_backup = off`). The key's activate passes
+the deploy's provenance (`prov=<commit>:<changed files>:<branch>`, checked by tando-gate with the
+agent's grammar), so `tando releases` shows the commit of a CI deploy; any other line is refused.
 
 Rollback is not given to the key: the activation already rolls back by itself when a release fails
 after the switch, and a manual rollback is an operator decision (it can bring back a release with a

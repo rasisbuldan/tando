@@ -214,11 +214,15 @@ var (
 	keyIDRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
 	tokenRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	secsRe  = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9])?$`)
+	// where a deploy's code came from: "<sha>:<changed files>:<branch>", tando-agent's
+	// cmd_activate grammar (a SHA-1 or SHA-256 commit, "-" for no branch)
+	provRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?:[0-9]{1,6}:[A-Za-z0-9._/+-]{1,100}$`)
 )
 
 func validKeyID(s string) bool { return keyIDRe.MatchString(s) }
 func validToken(s string) bool { return tokenRe.MatchString(s) }
 func validSecs(s string) bool  { return secsRe.MatchString(s) }
+func validProv(s string) bool  { return provRe.MatchString(s) }
 
 func (g *Gate) now() int64 { return g.Env.Now().Unix() }
 
