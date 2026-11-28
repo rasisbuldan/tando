@@ -68,7 +68,7 @@ func New(e env.Env, version string) Offsite {
 }
 
 var (
-	reBackupID = regexp.MustCompile(`^([0-9]{8})-([0-9]{6})-(daily|predeploy|manual|safety|final)$`)
+	reBackupID = regexp.MustCompile(`^([0-9]{8})-([0-9]{6})-(daily|interval|predeploy|manual|safety|final)$`)
 	reHostID   = regexp.MustCompile(`^[a-z0-9]{6,32}$`)
 )
 

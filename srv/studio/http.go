@@ -131,11 +131,21 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ok := s.c.cancel(q.ID)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, "{\"cancelled\":%t}\n", ok)
+	case "/api/policy":
+		if s.cfg.Agent == nil {
+			apiErr(w, 404, "not_found", "no such endpoint")
+			return
+		}
+		s.policy(w, r)
 	case "/api/tables":
 		s.tables(w, r)
 	case "/api/table":
 		s.table(w, r)
 	case "/api/rows":
+		if s.cfg.Agent != nil { // (browsing would pass by db_deny's plan check; agents use queries)
+			apiErr(w, 403, "scope", "table browsing is not available to agents: use a query")
+			return
+		}
 		s.rows(w, r)
 	case "/api/query":
 		s.query(w, r)
@@ -167,8 +177,12 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 // its first use (or after a minute): browser history, open's argv and the client's output may
 // keep it.
 func (s *Studio) session(w http.ResponseWriter, r *http.Request) {
-	var q struct{ Code string }
+	var q struct{ Code, Mode string } // (the page sends mode ro; the front's helper code nothing)
 	if !decode(w, r, &q) {
+		return
+	}
+	if q.Mode != "" && q.Mode != "ro" {
+		apiErr(w, 400, "bad_request", "this studio has no agent mode (the server's always-on studio has: tando host setup)")
 		return
 	}
 	fresh := s.cfg.Now().Sub(s.codeAt) <= CodeTTL
@@ -188,10 +202,16 @@ func (s *Studio) info(w http.ResponseWriter) {
 	bw := bufio.NewWriter(w)
 	j := &jw{w: bw}
 	j.obj().k("app").s(s.cfg.App).k("host").s(s.cfg.Host).k("role").s(s.cfg.Role).k("db").s(s.cfg.Database).
-		k("mode").s("ro").k("pg_version").s(s.pgver).k("idle_s").i(int64(s.cfg.Idle / time.Second)).
+		k("mode").s(s.mode()).k("pg_version").s(s.pgver).k("idle_s").i(int64(s.cfg.Idle / time.Second)).
 		k("hkey").s(s.hkey)
-	j.k("limits").obj().k("rows").i(DefaultRows).k("max_rows").i(MaxRows).k("cell_bytes").i(CellBytes).
-		k("resp_bytes").i(RespBytes).k("timeout_ms").i(s.cfg.StmtLimit.Milliseconds()).end()
+	if s.cfg.Agent != nil {
+		j.k("limits").obj().k("rows").i(AgentDefaultRows).k("max_rows").i(AgentMaxRows).k("cell_bytes").i(AgentCellBytes).
+			k("resp_bytes").i(AgentRespBytes).k("timeout_ms").i(s.cfg.StmtLimit.Milliseconds()).k("sql_bytes").i(AgentMaxSQL).
+			k("statements").i(1).k("per_minute").i(AgentPerMinute).end()
+	} else {
+		j.k("limits").obj().k("rows").i(DefaultRows).k("max_rows").i(MaxRows).k("cell_bytes").i(CellBytes).
+			k("resp_bytes").i(RespBytes).k("timeout_ms").i(s.cfg.StmtLimit.Milliseconds()).end()
+	}
 	j.end()
 	bw.Flush()
 }
@@ -203,6 +223,15 @@ func (s *Studio) dbFail(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, context.Canceled) {
+		return
+	}
+	var ar *agentRefusal
+	if errors.As(err, &ar) {
+		st := 403
+		if ar.code == "busy" {
+			st = 409
+		}
+		agentErr(w, st, ar.code, ar.msg, ar.ext)
 		return
 	}
 	fmt.Fprintf(s.cfg.Log, "tando-studio: %v\n", err)

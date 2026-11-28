@@ -7,6 +7,7 @@ releases[].commit:null-or-string
 releases[].current:bool
 releases[].deployed_at:null-or-number
 releases[].dirty_files:null-or-number
+releases[].reported_by:null-or-string
 releases[].id:string
 releases[].last_good:bool
 releases[].status:null-or-string

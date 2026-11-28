@@ -292,5 +292,48 @@ out2=$(cd "$SV" && cp "$E/bad.conf" tando.conf && "$R" deploy 2>&1; cp "$E/good.
 check "K26 skew_window = 2x and 91d are refused with what it takes" \
   eval 'echo "$out" | grep -q "skew_window is a time like 24h" && echo "$out2" | grep -q "skew_window is at most 90d"'
 
-for a in sv nx pv dk ne assetsweep; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
+# a deploy whose switch fails before the link moved (disk full: fault point link.mv) has linked its
+# changed same-name files into the shared directory already: the live release's own are put back
+live=$(body sv / | sed -n 's/.*<h1>sv \([0-9]*\)<.*/\1/p')
+"$SSH" 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=link.mv\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/fault > /dev/null'
+sv_release 9; deploy sv "$SV" svfail; rc=$?
+"$SSH" 'sudo rm -rf /run/tando-test /etc/tando-test-server'
+check "K34 a deploy that fails to switch (rc=$rc) leaves the live release v$live's same-name file in the shared assets, not the failed release's" \
+  eval '[ $rc != 0 ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
+
+# path is a URL prefix (recipe next mounts <path>/_next/static/ under the shared directory): no ".."
+pc() { printf 'check=1\nrecipe=next\nstart=node server.js\nhealth=/health\nmemory=128M\npath=%s\n' "$1" | "$SSH" "sudo $AGENT configure relc" 2>&1; }
+check "K32 path = /../x, /a/../.. and /./a are refused (they would put the shared files outside the app's directory); /shop is not" \
+  eval 'pc /../x | grep -q "bad path" && pc /a/../.. | grep -q "bad path" && pc /./a | grep -q "bad path" && ! pc /shop | grep -q "bad path"'
+
+# /opt/tando/apps is a symlink (the data moved to a bigger volume): skew protection still works (the
+# trees are compared with the resolved release directory, not the literal one)
+"$SSH" 'sudo mv /opt/tando/apps /opt/tando/apps.real && sudo ln -s apps.real /opt/tando/apps'
+sv_release 10; deploy sv "$SV" svl10; rc=$?
+sv_release 11; deploy sv "$SV" svl11; rc2=$?
+check "K33 with /opt/tando/apps a symlink (rc=$rc/$rc2): v10's hashed file still answers after v11 went live, and the deploy did not say it could not share" \
+  eval '[ $rc = 0 ] && [ $rc2 = 0 ] && [ "$(code sv /assets/index-R10abcdef.js)" = 200 ] && ! grep -q "could not all be shared" "$E/svl11.log"'
+# ... also for a Node-style release: a node_modules/.bin link inside the release (import_release's symlink
+# check) and a writable directory (the writable check), both resolved through the symlinked apps/
+LK=$W/lk; rm -rf "$LK"; cp -R "$ROOT/examples/hello" "$LK"; mkdir -p "$LK/node_modules/tool" "$LK/node_modules/.bin" "$LK/cache"
+echo 'console.log("tool")' > "$LK/node_modules/tool/cli.js"; ln -s ../tool/cli.js "$LK/node_modules/.bin/tool"; echo x > "$LK/cache/keep"
+printf 'app = lk\nwritable = cache\n' >> "$LK/tando.conf"
+(cd "$LK" && "$R" up --yes > "$E/lk.log" 2>&1); rc3=$?
+check "K33b with /opt/tando/apps a symlink, a release with a node_modules/.bin link and writable = cache deploys (rc=$rc3)" \
+  eval '[ $rc3 = 0 ] && [ "$(code lk /)" = 200 ] && ! grep -qE "symlink leaves the release|goes through a symlink" "$E/lk.log"'
+"$SSH" 'sudo rm /opt/tando/apps && sudo mv /opt/tando/apps.real /opt/tando/apps'
+
+# the same when the disk fills inside assets_link, after it replaced the same-name files (the spec
+# write fails: fault point imp.assets3) and then the link cannot move either (link.mv, chained as next)
+live=$(body sv / | sed -n 's/.*<h1>sv \([0-9]*\)<.*/\1/p')
+"$SSH" 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server
+        printf "point=link.mv\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/next > /dev/null
+        printf "point=imp.assets3\naction=fail\nverb=run-activation\napp=sv\n" | sudo tee /run/tando-test/fault > /dev/null'
+sv_release 12; deploy sv "$SV" svfail2; rc=$?
+fired=$("$SSH" 'sudo cat /run/tando-test/fired 2> /dev/null' | sed -n 's/^point=//p')
+"$SSH" 'sudo rm -rf /run/tando-test /etc/tando-test-server'
+check "K35 a deploy whose assets_link fails after replacing files (rc=$rc, last fault fired: $fired) leaves the live release v$live's same-name file in the shared assets" \
+  eval '[ $rc != 0 ] && [ "$fired" = link.mv ] && [ -n "$live" ] && body sv / | grep -q "<h1>sv $live<" && [ "$(body sv /assets/chunk-Const123.js)" = "sv const of release $live" ]'
+
+for a in sv nx pv dk ne assetsweep lk; do "$R" destroy "$a" --purge --yes > /dev/null 2>&1; done
 t_done

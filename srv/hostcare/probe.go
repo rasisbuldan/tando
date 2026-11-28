@@ -25,12 +25,14 @@ import (
 
 // Prober asks one URL; tests replace it.
 type Prober interface {
-	Probe(ctx context.Context, url string, timeout time.Duration) (code int, body string, err error)
+	// direct: an adopted app's own address (check_url): no secret probe header, its hand-written
+	// site does not strip it before the app
+	Probe(ctx context.Context, url string, timeout time.Duration, direct bool) (code int, body string, err error)
 }
 
 type httpProber struct{ header string }
 
-func (p httpProber) Probe(ctx context.Context, url string, timeout time.Duration) (int, string, error) {
+func (p httpProber) Probe(ctx context.Context, url string, timeout time.Duration, direct bool) (int, string, error) {
 	d := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil,
@@ -51,7 +53,7 @@ func (p httpProber) Probe(ctx context.Context, url string, timeout time.Duration
 		return 0, "", err
 	}
 	req.Header.Set("User-Agent", "tando-probe")
-	if b, err := os.ReadFile(p.header); err == nil {
+	if b, err := os.ReadFile(p.header); err == nil && !direct {
 		for _, l := range strings.Split(string(b), "\n") {
 			if k, v, ok := strings.Cut(strings.TrimRight(l, "\r"), ":"); ok && k != "" && !strings.ContainsAny(k, " \t") {
 				req.Header.Set(k, strings.TrimSpace(v))
@@ -105,6 +107,7 @@ func itoa(n int) string {
 type appProbe struct {
 	App, URL, Expect string
 	Timeout          time.Duration
+	Direct           bool // an adopted app's check_url: no probe header
 }
 
 // probes: the deployed apps that are not stopped by their owner, with their health URL.
@@ -140,10 +143,12 @@ func (h *Host) probes() []appProbe {
 			hp = "/"
 		}
 		url := scheme + a + "." + dom + conf["path"] + hp
+		direct := false
 		if cu := conf["check_url"]; cu != "" { // adopted app behind a hand-written Caddy site
 			url = cu + conf["path"] + hp
+			direct = true
 		}
-		res = append(res, appProbe{App: a, URL: url, Expect: conf["health_expect"],
+		res = append(res, appProbe{App: a, URL: url, Expect: conf["health_expect"], Direct: direct,
 			Timeout: time.Duration(timeout) * time.Second})
 	}
 	return res
@@ -157,7 +162,7 @@ func (h *Host) verifyApps(ctx context.Context, total time.Duration) (failed []st
 	for len(left) > 0 {
 		var next []appProbe
 		for _, p := range left {
-			code, body, err := h.Probe.Probe(ctx, p.URL, p.Timeout)
+			code, body, err := h.Probe.Probe(ctx, p.URL, p.Timeout, p.Direct)
 			if err != nil || !healthy(code, body, p.Expect) {
 				next = append(next, p)
 			}

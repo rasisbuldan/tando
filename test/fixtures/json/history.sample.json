@@ -2,7 +2,7 @@
  "host": "web-1",
  "history": [
   {
-   "at": 1795485878,
+   "at": 1795840802,
    "app": "shop",
    "release": "20261117-101010",
    "kind": "deploy",
@@ -18,10 +18,12 @@
    "release_s": 3.1,
    "commit": "1234567890abcdef1234567890abcdef12345678",
    "branch": "main",
-   "dirty_files": 2
+   "dirty_files": 2,
+   "reported_by": null,
+   "migrated": null
   },
   {
-   "at": 1795484078,
+   "at": 1795839002,
    "app": "api",
    "release": "20261117-090909",
    "kind": "deploy",
@@ -35,9 +37,11 @@
    "verify_s": 3.6,
    "note": "first try",
    "release_s": null,
-   "commit": null,
-   "branch": null,
-   "dirty_files": null
+   "commit": "abcdef1234567890abcdef1234567890abcdef12",
+   "branch": "pr-7",
+   "dirty_files": 0,
+   "reported_by": "ci-0123456789ab",
+   "migrated": null
   }
  ]
 }

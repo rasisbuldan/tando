@@ -601,5 +601,11 @@ out=$("$R" deploy --clean 2>&1); rc=$?
 check "RF5 deploy --clean in a tree with 1 uncommitted file (the ignored one does not count) is refused" \
   eval 'test $rc != 0 && printf "%s" "$out" | grep -q "1 uncommitted file in this git tree" && printf "%s" "$out" | grep -q -- "--ref"'
 check "RF6 none of that reached a server (ssh/rsync calls: $(calls))" test "$(calls)" = 0
+# B1: tando's own .tando/ (made before a stage, so without its .gitignore) is not an uncommitted file
+git rm -q --cached .gitignore && rm -f .gitignore && git add -A && git commit -q -m two
+mkdir -p .tando && printf 'x\n' > .tando/target
+out=$("$R" deploy --clean 2>&1)
+check "RF7 deploy --clean on a committed tree holding a bare .tando/ (no .gitignore entry) is not refused as dirty: it goes on to the server (calls: $(calls))" \
+  eval '! printf "%s" "$out" | grep -q "uncommitted file" && [ "$(calls)" -gt 0 ]'
 rm -rf "${E:?}/w/hello/.tando" "${E:?}/w/hello/.git" "${E:?}/w/hello/.gitignore" "${E:?}/w/hello/untracked.txt" "${E:?}/w/hello/ignored.log"
 t_done

@@ -16,8 +16,8 @@ usage: tando ci <command>              (run by the admin, in the app's directory
   rotate                 a new key replaces every existing one (they stop working now)
   ls                     keys with fingerprint, created and last deploy
   revoke <id|SHA256:..|all>
-  github [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]
-                         write .github/workflows/deploy.yml
+  github [--previews] [--ref TAG|SHA] [--repo URL] [--branch B] [--node N] [--env NAME] [--force]
+                         write .github/workflows/deploy.yml (--previews: preview.yml, pull-request previews)
   hook [--branch B] [--force] | hook --remove
                          git pre-push hook: deploy the pushed commit before the push
 EOF
@@ -42,7 +42,7 @@ ci_key_ui() {
 }
 
 ci_key_resolve() {
-  local key=$TANDO_DEPLOY_KEY host=${TANDO_HOST:-} port=${TANDO_PORT:-22} cp="$CFG/cm/%C" a b c t k
+  local key=$TANDO_DEPLOY_KEY host=${TANDO_HOST:-} port=${TANDO_PORT:-22} cp a b c t k
   [ -n "$APP" ] || APP=${TANDO_APP:-}
   [ -n "$APP" ] || die "no app: run in a directory with tando.conf, or set TANDO_APP"
   valid_app "$APP" || die "bad app name: $APP (a-z, 0-9, -; 2-24 characters)"
@@ -67,18 +67,42 @@ ci_key_resolve() {
   done > "$TMPD/known_hosts"
   [ -s "$TMPD/known_hosts" ] || die "TANDO_KNOWN_HOSTS holds no usable host key"
   HOST=$host TARGET="tando-d-$APP@$host"
+  # The control socket is named after this key and these host keys as well (%C is only user, host
+  # and port): on a runner whose HOME outlives a job, a later job within ControlPersist would
+  # otherwise ride the earlier job's authenticated master, its own key never checked (a revoked
+  # or wrong key would still deploy). A shared connection within one job stays: a deploy makes
+  # dozens of calls. (Against another job of the same OS user the socket is no barrier at all:
+  # that user can open it by name. This keeps each job to its own key; it is not isolation.)
+  local tag
+  cat "$TMPD/deploy_key" "$TMPD/known_hosts" > "$TMPD/cm-id"
+  tag=$(sha256_of "$TMPD/cm-id" | cut -c1-16); rm -f "$TMPD/cm-id"
+  case $tag in ????????????????) ;; *) die "cannot hash the deploy key (no shasum or sha256sum)";; esac
+  cp="$CFG/cm/%C-k$tag"
   mkdir -p "$CFG/cm" && chmod 700 "$CFG/cm"
-  if [ $((${#CFG} + 61)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
+  # (unix socket paths: 104 bytes at most; %C is 40 characters, ssh adds 17 while creating it)
+  if [ $(($(byte_len "$CFG") + 4 + 40 + 18 + 17)) -gt 103 ]; then   # a private, checked directory (lib/common.sh)
     ctl_dir
-    cp="$CTL_DIR/%C"
+    cp="$CTL_DIR/%C-k$tag"
   fi
   SSHO=(-F /dev/null -p "$port" -i "$TMPD/deploy_key" -o IdentitiesOnly=yes -o IdentityAgent=none
         -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TMPD/known_hosts"
         -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=tando-deploy-host
-        -o ControlMaster=auto -o "ControlPath=$cp" -o ControlPersist=30 -o ServerAliveInterval=10
+        -o ControlMaster=auto -o "ControlPath=$cp" -o ControlPersist=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3
         -o ConnectTimeout=10 -o ClearAllForwardings=yes -o ForwardAgent=no -o RequestTTY=no
         -o LogLevel=ERROR)
+  MUX_PAT=${cp//%C/\*}   # (ssh_mux_heal: this job's own master, if a wedged one is left over)
+  ssh_mux_heal
+  CI_MUX=1   # (bin/tando's exit trap: ci_mux_stop)
   ci_key_ui
+}
+
+# ci_mux_stop: at the end of a command with a deploy key, its shared connection takes no new
+# sessions and ends with the last one (-O stop, not -O exit: another tando command of the same job
+# that is still running keeps its session; a later one makes a new master). Without it the master
+# would linger ControlPersist (30 s) after the job, open to the next job of the same OS user.
+# (ControlPersist=no is not it: the first call would then be the master and wait for every later one)
+ci_mux_stop() {
+  run_bounded 5 ssh -O stop "${SSHO[@]}" "$TARGET" < /dev/null > /dev/null 2>&1 || true
 }
 
 # ---- admin side ----------------------------------------------------------------------------
@@ -219,7 +243,7 @@ ci_tando_source() {
 # ---- tando ci github: .github/workflows/deploy.yml ------------------------------------------
 
 ci_github() {
-  local ref="" repo="" branch="" node="" envname=tando-deploy force="" sha="" fetch out tpl
+  local ref="" repo="" branch="" node="" envname="" force="" sha="" fetch out tpl previews="" tname=github-deploy.yml oname=deploy.yml
   local top sub wdir lock=0 pkg=0
   while [ $# -gt 0 ]; do
     case $1 in
@@ -229,6 +253,7 @@ ci_github() {
       --node) node=${2:-}; shift 2;;
       --env) envname=${2:-}; shift 2;;
       --force) force=1; shift;;
+      --previews) previews=1; shift;;
       *) die "ci github: unknown option $1";;
     esac
   done
@@ -265,11 +290,13 @@ ci_github() {
     [ -n "$node" ] || node=24
   fi
   case $node in *[!0-9.x]*|"") die "bad --node: $node";; esac
+  [ -n "$envname" ] || { envname=tando-deploy; [ -z "$previews" ] || envname=tando-preview; }
   case $envname in ""|*[!A-Za-z0-9_-]*) die "bad --env: $envname";; esac
   wdir=${sub:-.}
-  out=$top/.github/workflows/deploy.yml
+  [ -z "$previews" ] || { tname=github-preview.yml oname=preview.yml; }
+  out=$top/.github/workflows/$oname
   [ -f "$out" ] && [ -z "$force" ] && die "$out exists (use --force to replace it)"
-  ci_template github-deploy.yml; tpl=$CI_TPL
+  ci_template "$tname"; tpl=$CI_TPL
   mkdir -p "$top/.github/workflows"
   awk -v app="$C_app" -v branch="$branch" -v repo="$repo" -v ref="$ref" -v fetch="$fetch" \
       -v sha="$sha" -v node="$node" -v pkg="$pkg" -v lock="$lock" -v wdir="$wdir" -v envn="$envname" '
@@ -281,6 +308,12 @@ ci_github() {
     { gsub(/@APP@/, app); gsub(/@BRANCH@/, branch); gsub(/@REPO@/, repo); gsub(/@REF@/, ref)
       gsub(/@FETCH@/, fetch); gsub(/@SHA@/, sha); gsub(/@NODE@/, node); gsub(/@WDIR@/, wdir)
       gsub(/@ENV@/, envn); print }' "$tpl" > "$out.tmp" && mv "$out.tmp" "$out"
+  if [ -n "$previews" ]; then
+    note "wrote ${out#$top/}: a preview of $C_app for every pull request (comment with the link, removed on close), with tando $ref${sha:+ ($sha)}"
+    note "secrets (environment $envname, which must allow pull request branches): TANDO_DEPLOY_KEY TANDO_HOST TANDO_PORT TANDO_KNOWN_HOSTS (tando ci setup --previews)"
+    note "pull requests from forks are skipped: they never get the key. Use a previews key, never the production one"
+    return 0
+  fi
   note "wrote ${out#$top/}: deploys $C_app on every push to $branch, with tando $ref${sha:+ ($sha)}"
   note "secrets (environment $envname): TANDO_DEPLOY_KEY TANDO_HOST TANDO_PORT TANDO_KNOWN_HOSTS (tando ci setup)"
   note "restrict the environment $envname to the branch $branch (Settings > Environments) so other branches cannot read the key"

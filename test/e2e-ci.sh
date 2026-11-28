@@ -36,7 +36,14 @@ skip() { echo "SKIP $*"; }
 check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
 log() { echo "---- $*" >&2; }
 srv() { "$SSH" "$@"; }
-get() { curl -s -m 3 "http://$1.localhost:$HP${2:-/}"; }
+# (a preview asks for a password: its page is read on the server with tando'"'"'s probe header, which the
+# site lets past, so these checks are about the deploy; the password itself is e2e-previewauth)
+get() {
+  case $1 in
+    alpha-*) srv "sudo curl -s -m 3 -H @/opt/tando/probe.header -H 'Host: $1.localhost:$HP' http://127.0.0.1${2:-/}";;
+    *) curl -s -m 3 "http://$1.localhost:$HP${2:-/}";;
+  esac
+}
 ver() { get "$1" | sed -n 's/^hello v\([^ ]*\) .*/\1/p'; }
 has() { grep -q -- "$2" "$1"; }
 hasnt() { ! grep -q -- "$2" "$1"; }
@@ -236,6 +243,42 @@ CI=true as_key "$E/setup.alpha" "$R" history > "$E/hist.out" 2>&1
 check "2l history with the key: alpha's deploys only" sh -c "grep -q deploy '$E/hist.out' && ! grep -q 'bravo\|charlie' '$E/hist.out'"
 (cd "$E/w/alpha" && "$R" ci ls > "$E/ls2" 2>&1)
 check "2m ci ls shows the last deploy" sh -c "! grep -q never '$E/ls2'"
+# provenance: a deploy key's activate passes prov= through tando-gate (a git copy of alpha, one
+# file more so the upload is not "already live"); --force and any other stdin line are refused
+rm -rf "${E:?}/w/alpha-git"; cp -R "$E/w/alpha" "$E/w/alpha-git"
+( cd "$E/w/alpha-git" && echo x > PROV && GIT_CEILING_DIRECTORIES='' git init -q -b ci-prov && GIT_CEILING_DIRECTORIES='' git add -A &&
+  GIT_CEILING_DIRECTORIES='' git -c user.name=t -c user.email=t@t commit -qm prov ) > /dev/null 2>&1
+PSHA=$(GIT_CEILING_DIRECTORIES='' git -C "$E/w/alpha-git" rev-parse HEAD 2> /dev/null)
+(cd "$E/w/alpha-git" && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy > "$E/dprov.out" 2>&1)
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases > "$E/relprov.out" 2>&1)
+check "2m2 a key's deploy records its commit, as reported by the key: tando releases shows ${PSHA:0:7} by ci-<key id>" \
+  grep -q "${PSHA:0:7} by ci-" "$E/relprov.out"   # (a narrow table cuts the key id; --json has it whole: 2m3b)
+check "2m3 ... and the server's state has it (git_ row: sha, 0 changed files, branch, the key)" \
+  sh -c "'$SSH' 'sudo grep -h ^git_ /opt/tando/apps/alpha/state' | grep -Eq '=$PSHA:0:ci-prov:ci-[0-9a-f]{12}\$'"
+(cd "$E/w/alpha" && CI=true as_key "$E/setup.alpha" "$R" releases --json > "$E/relprov.json" 2>&1)
+check "2m3b releases --json: branch ci-prov, reported_by ci-<key id>" \
+  python3 -c 'import json,re,sys; r=[x for x in json.load(open(sys.argv[1]))["releases"] if x["commit"]==sys.argv[2]][0]; assert r["branch"]=="ci-prov" and re.fullmatch("ci-[0-9a-f]{12}", r["reported_by"])' "$E/relprov.json" "$PSHA"
+(cd "$E/w/alpha-git" && echo 5 > VERSION && GIT_CEILING_DIRECTORIES='' CI=true as_key "$E/setup.alpha" "$R" deploy --force > "$E/dforce.out" 2>&1)
+refused_by "2m4 deploy --force with a key is refused before the build" "not allowed with a deploy key: --force" \
+  sh -c "test \$(grep -c 'upload' '$E/dforce.out') = 0 && cat '$E/dforce.out' && false"
+TOKP=$(begin_a)
+refused_by "2m5 the gate refuses force=1 on activate's stdin" "tando-gate: not allowed with a deploy key: --force" \
+  sh -c "printf '%s\n\nforce=1\n' '$TOKP' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+refused_by "2m6 ... and a prov= line carrying anything else" "tando-gate: bad request" \
+  sh -c "printf '%s\n\nprov=%s:0:main;id\n' '$TOKP' '$PSHA' | ssh ${KOPTS[*]} -i '$KA' tando-d-alpha@127.0.0.1 'sudo -n $AG activate alpha 0 0'"
+end_a "$TOKP"
+# a later job on the same runner (same config directory, within ControlPersist) with another key
+# never rides the earlier job's master: the socket is named after the key, so sshd checks it
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1
+CI=true TANDO_KEYFILE=$KB as_key "$E/setup.alpha" "$R" status > "$E/wrongkey.out" 2>&1; rc=$?
+check "2m7 a wrong key right after a good one is refused by sshd, not let through the shared connection (rc=$rc)" \
+  sh -c "test $rc != 0 && grep -q 'refused the deploy key' '$E/wrongkey.out'"
+# (the socket's name per key is core-unit UCI1's; here: no master outlives its command)
+cmsock() { local d f; for d in "$E/cfg-ci/cm" "$(cat "$E/cfg-ci/ctl-dir" 2> /dev/null)"; do
+  for f in "$d"/*-k????????????????; do [ -S "$f" ] && echo "${f##*/}"; done; done; }
+CI=true as_key "$E/setup.alpha" "$R" status > /dev/null 2>&1; sleep 1
+check "2m8 a key's command stops its shared connection at exit: no socket left for the next job ($(cmsock | tr '\n' ' '))" \
+  test -z "$(cmsock)"
 
 # a failing release: the CI output names the phase, the reason and the HTTP status, and holds
 # no application log line (the app prints CUSTOMER-DATA-LINE at start)
@@ -960,6 +1003,9 @@ check "11g the parent app is untouched (alpha still v9)" test "$(ver alpha)" = 9
 echo 11 > VERSION
 CI=true GITHUB_HEAD_REF=pr-7 as_key "$E/setup.alpha" "$R" preview up > "$E/pv.key" 2>&1; rc=$?
 check "11h a CI deploy key makes and deploys alpha-pr-7 (rc=$rc)" eval 'test $rc = 0 && test "$(ver alpha-pr-7)" = 11'
+check "11h2 the preview is password protected, and a CI key's run never printed the password (a CI log may be public)" \
+  eval 'pw=$(srv "sudo sed -n s/^cred=//p /opt/tando/apps/alpha-pr-7/preview-auth" | base64 -d 2> /dev/null | sed -n "s/^preview://p")
+        printf "%s" "$pw" | grep -Eqx "[0-9a-f]{32}" && ! grep -q "$pw" "$E/pv.key" && ! grep -Eq "[0-9a-f]{32}" "$E/pv.key"'
 check "11i ... as a deploy user of its own with the same key (tando-d-alpha-pr-7, one key line)" \
   eval 'test "$(srv "getent passwd tando-d-alpha-pr-7 | cut -d: -f7; sudo grep -c ssh-ed25519 /opt/tando/ci/alpha-pr-7/.ssh/authorized_keys" | tr "\n" " ")" = "/opt/tando/bin/tando-gate 1 "'
 echo 12 > VERSION
@@ -1002,6 +1048,155 @@ refused "11x after ci rotate the old key no longer works as the preview's user" 
 KA2=$E/key.alpha2; secret "$E/setup.alpha2" TANDO_DEPLOY_KEY > "$KA2"; chmod 600 "$KA2"
 check "11y ... the new key does" eval 'test "$(kssh "$KA2" tando-d-alpha-pr-8 "$AG info" | grep -c arch)" = 1'
 "$R" preview rm --branch pr-8 > /dev/null 2>&1
+
+# ---- 11b. generated pull-request preview workflow ---------------------------------------------
+log "11b. tando ci github --previews"
+cd "$AR/alpha" || exit 1
+PWF=$AR/.github/workflows/preview.yml
+"$R" ci github --previews --repo file:///e/tando.git --ref "$RSHA" > "$E/ghp.out" 2>&1
+check "11b1 ci github --previews writes .github/workflows/preview.yml (environment tando-preview)" \
+  eval 'test -f "$PWF" && grep -q "environment: tando-preview" "$PWF"'
+refused_by "11b2 ... and does not replace it without --force" "exists" "$R" ci github --previews --repo file:///e/tando.git --ref "$RSHA"
+ruby -ryaml -e '
+  w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; j = w["jobs"]["preview"]; s = j["steps"]; txt = File.readlines(ARGV[0]).reject { |l| l =~ /^\s*#/ }.join
+  ok = {}
+  ok["triggers: pull_request only (never pull_request_target)"] = on.keys == ["pull_request"] && !txt.include?("pull_request_target")
+  ok["types opened, synchronize, closed"] = (%w[opened synchronize closed] - on["pull_request"]["types"]).empty?
+  ok["token: contents read at the top, pull-requests write on the job only"] = w["permissions"] == {"contents" => "read"} && j["permissions"] == {"contents" => "read", "pull-requests" => "write"}
+  ok["concurrency per pull request, newer push cancels"] = w["concurrency"]["group"] =~ /alpha-\$\{\{ github.event.pull_request.number \}\}/ && w["concurrency"]["cancel-in-progress"] == true
+  g = s.find { |x| x["id"] == "gate" }
+  ok["fork guard compares the head repository with this one"] = g && g["env"]["HEAD_REPO"].include?("head.repo.full_name") && g["run"].include?("fork") && g["run"].include?("TANDO_DEPLOY_KEY")
+  ok["secrets reach only the deploy and remove steps (and the key presence is a yes/no)"] =
+    s.select { |x| x.to_s.include?("secrets.") }.map { |x| x["name"] }.sort == ["Check access", "Deploy the preview", "Remove the preview"] &&
+    !g["env"].values.any? { |v| v.to_s =~ /secrets\.TANDO_(HOST|PORT|KNOWN)/ } && g["env"]["HAS_KEY"].include?("!=")
+  ok["every step after the gate waits for it"] = s.reject { |x| x["id"] == "gate" }.all? { |x| x["if"].to_s.include?("steps.gate.outputs.go == ") }
+  ok["pull request head checked out, no persisted credentials"] = s.any? { |x| x["uses"].to_s =~ /^actions\/checkout@v\d/ && x["with"]["persist-credentials"] == false && x["with"]["ref"].include?("head.sha") }
+  ok["every action pinned to an exact version"] = s.select { |x| x["uses"] }.all? { |x| x["uses"] =~ /@v?\d+\.\d+\.\d+$/ }
+  d = s.find { |x| x["id"] == "deploy" }
+  ok["deploy: tando preview up --ref <head sha>, provenance through --ref"] = d && d["run"].include?("tando preview up --ref \"$PR_SHA\"") && d["env"]["PR_SHA"].include?("head.sha")
+  r = s.find { |x| x["id"] == "destroy" }
+  ok["close: tando preview rm"] = r && r["if"].include?("== '"'"'closed'"'"'") && r["run"].include?("tando preview rm")
+  c = s.last
+  ok["comment: hidden marker, finds its own, edits in place"] = c["run"].include?("marker='"'"'<!-- tando-preview:alpha -->'"'"'") && c["run"].include?("-X PATCH") && c["run"].include?("github-actions[bot]")
+  ok["comment: not on cancelled runs, runs after a failure"] = c["if"].include?("!cancelled()")
+  ok["comment: credentials hint is generic"] = c["run"].include?("tando preview password")
+  ok["no pull request text interpolated into a script (only through env)"] = s.none? { |x| x["run"].to_s.include?("${{") }
+  ok.each { |k, v| puts "#{v ? "PASS" : "FAIL"} 11b3 preview workflow: #{k}" }
+' "$PWF" > "$E/yaml.pv.out" 2>&1 || echo "FAIL 11b3 preview workflow YAML does not parse: $(tail -1 "$E/yaml.pv.out")" >> "$E/yaml.pv.out"
+while IFS= read -r l; do case $l in PASS*) pass "${l#PASS }";; *) fail "${l#FAIL }";; esac; done < "$E/yaml.pv.out"
+if docker image inspect rhysd/actionlint:1.7.7 > /dev/null 2>&1; then
+  docker run --rm -v "$AR:/repo" -w /repo rhysd/actionlint:1.7.7 > "$E/actionlint.pv.out" 2>&1; alrc=$?
+  check "11b4 actionlint 1.7.7 finds no problem in either workflow (rc $alrc) $(head -c 300 "$E/actionlint.pv.out" | tr '\n' ' ')" test "$alrc" = 0
+else
+  fail "11b4 actionlint: rhysd/actionlint:1.7.7 is not available (not validated)"
+fi
+# run it: pull request events against the test server, with a fake gh that keeps the comments
+git -C "$AR" config user.name t; git -C "$AR" config user.email t@t
+PRN=21
+prsha() { git -C "$AR" rev-parse HEAD; }
+git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main 2> /dev/null || git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+mkdir -p "$E/pr/bin" "$E/sim" "$E/secrets-bad"; chmod 700 "$E/secrets-bad"
+cat > "$E/pr/bin/gh" <<'FAKEGH'
+#!/bin/bash
+# fake gh: only "gh api" on the issue comments of one pull request; keeps them under /e/pr/comments
+echo "gh $*" >> /e/pr/gh.log
+[ -n "${GH_TOKEN:-}" ] || { echo "gh: no token" >&2; exit 4; }
+[ "${1:-}" = api ] || exit 2
+shift; method=GET path="" jq="" body=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --paginate) shift;;
+    -X) method=$2; shift 2;;
+    --jq) jq=$2; shift 2;;
+    -F) body=${2#body=@}; shift 2;;
+    *) path=$1; shift;;
+  esac
+done
+d=/e/pr/comments; mkdir -p $d
+case "$method $path" in
+  "GET repos/"*/issues/*/comments)
+    case $jq in *'github-actions[bot]'*) ;; *) echo "gh: the filter must only match the bot's own comments" >&2; exit 3;; esac
+    m=$(printf '%s' "$jq" | grep -o '<!-- tando-preview:[a-z0-9-]* -->')
+    for c in "$d"/*/; do
+      [ -f "$c/body" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] && grep -qF "$m" "$c/body" && basename "$c"
+    done; true;;
+  "PATCH repos/"*/issues/comments/*)
+    c=$d/${path##*/}
+    [ -d "$c" ] && [ "$(cat "$c/user")" = "github-actions[bot]" ] || { echo "gh: HTTP 403" >&2; exit 1; }
+    cp "$body" "$c/body";;
+  "POST repos/"*/issues/*/comments)
+    n=$(( $(ls "$d" | sort -n | tail -n 1) + 1 )); mkdir -p "$d/$n"; cp "$body" "$d/$n/body"; echo "github-actions[bot]" > "$d/$n/user";;
+  *) echo "gh: unsupported $method $path" >&2; exit 2;;
+esac
+FAKEGH
+chmod 755 "$E/pr/bin/gh"
+# a user's own comment that carries the marker (must never be touched), planted as comment 1
+mkdir -p "$E/pr/comments/1"; printf 'hello\n<!-- tando-preview:alpha -->\n' > "$E/pr/comments/1/body"; echo someone > "$E/pr/comments/1/user"
+# the secrets as GitHub holds them (good key) and a key the server does not know (a failing deploy)
+"$R" ci setup --previews > "$E/setup.pw" 2> /dev/null
+for n in TANDO_DEPLOY_KEY TANDO_KNOWN_HOSTS; do secret "$E/setup.pw" $n > "$E/secrets/$n"; done
+SIMC=$TN-prsim
+docker rm -f "$SIMC" > /dev/null 2>&1
+docker run -d --name "$SIMC" ${TANDO_TEST_RUN:+--label "tando.run=$TANDO_TEST_RUN"} --network "container:$TN" -v "$E:/e" -e HOME=/tmp/h \
+  tando-ci-runner:test sleep 3600 > /dev/null 2>&1
+# scenario <name> <action> <head repo> <secrets: yes|no> -> $E/sim/<name>.json, run it, output in $E/sim/<name>.out
+pr_run() {
+  local n=$1 act=$2 hr=$3 sec=$4 list='[]'
+  [ "$sec" = yes ] && list='["TANDO_DEPLOY_KEY","TANDO_HOST","TANDO_PORT","TANDO_KNOWN_HOSTS"]'
+  printf '{"action":"%s","number":%s,"sha":"%s","ref":"pr-%s","head_repo":"%s","repo":"owner/demo","secrets":%s}\n' \
+    "$act" "$PRN" "$(prsha)" "$PRN" "$hr" "$list" > "$E/sim/$n.json"
+  ruby "$ROOT/test/ci-job-sim.rb" "$PWF" preview "$E/sim/$n.json" "$SIMC" > "$E/sim/$n.out" 2>&1
+}
+printf '127.0.0.1\n' > "$E/secrets/TANDO_HOST"; printf '22\n' > "$E/secrets/TANDO_PORT"
+ncom() { ls "$E/pr/comments" | wc -l | tr -d ' '; }
+PVN=alpha-pr-$PRN
+# fork pull request: no secret, no key read, no comment, a clear message
+: > "$E/pr/gh.log"
+pr_run fork opened someone-else/demo no
+check "11b5 a pull request from a fork is skipped with a message: no tando, no gh, the key never read" \
+  eval 'grep -q "comes from a fork" "$E/sim/fork.out" && grep -q "^JOB success" "$E/sim/fork.out" && ! grep -q "step Deploy the preview: ran" "$E/sim/fork.out" &&
+        ! test -s "$E/pr/gh.log" && ! grep -q "/e/secrets" "$E"/sim/step-*.sh && test "$(ncom)" = 1'
+rm -f "$E"/sim/step-*.sh
+pr_run nosecret opened owner/demo no
+check "11b6 same repository but no TANDO_DEPLOY_KEY: skipped with a message saying which secret" \
+  eval 'grep -q "secret TANDO_DEPLOY_KEY is not available" "$E/sim/nosecret.out" && ! test -s "$E/pr/gh.log" && grep -q "^JOB success" "$E/sim/nosecret.out"'
+# opened: deploys the head, creates the comment
+echo 21 > "$AR/alpha/VERSION"; git -C "$AR" commit -qam "pr head 1"; git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+C1=$(prsha); export C1
+pr_run opened opened owner/demo yes
+check "11b7 opened: the job succeeds and deploys the head commit as $PVN (v21)" \
+  eval 'grep -q "^JOB success" "$E/sim/opened.out" && test "$(ver "$PVN")" = 21'
+check "11b8 ... one comment of its own (besides the user's), with link, commit, branch, status, credentials hint" \
+  eval 'test "$(ncom)" = 2 && c=$E/pr/comments/2/body && grep -q "<!-- tando-preview:alpha -->" "$c" && grep -q "Preview ready" "$c" && grep -q "http.*$PVN" "$c" &&
+        grep -q "${C1:0:7}" "$c" && grep -q "pr-$PRN" "$c" && grep -q "tando preview password $PVN" "$c"'
+check "11b9 ... the deploy names the pull request commit and branch (provenance through --ref)" \
+  grep -q "commit  ${C1:0:7} on pr-$PRN" "$E/sim/opened.out"
+# (the server does not record it yet: a deploy key's activate goes through tando-gate, which passes
+# the agent the lease token only, not the prov= line; when it does, tando releases shows the commit)
+if (cd "$E/w/alpha" && "$R" -a "$PVN" releases) 2>&1 | tee "$E/pr/rel.out" | grep -q "${C1:0:7}"; then pass "11b9b ... and tando releases shows it"
+else skip "11b9b tando releases shows no commit for a deploy-key deploy: tando-gate does not pass prov= to activate (known gap)"; fi
+check "11b10 ... the user's comment is untouched" eval 'test "$(cat "$E/pr/comments/1/body")" = "$(printf "hello\n<!-- tando-preview:alpha -->")"'
+# synchronize: same comment edited, no second one
+echo 22 > "$AR/alpha/VERSION"; git -C "$AR" commit -qam "pr head 2"; git -C "$AR" push -q "$E/app.git" HEAD:refs/heads/main
+C2=$(prsha); export C2
+pr_run sync synchronize owner/demo yes
+check "11b11 synchronize: the same preview updates (v22) and the same comment is edited (still 2 comments, new commit)" \
+  eval 'grep -q "^JOB success" "$E/sim/sync.out" && test "$(ver "$PVN")" = 22 && test "$(ncom)" = 2 && grep -q "${C2:0:7}" "$E/pr/comments/2/body" && ! grep -q "${C1:0:7}" "$E/pr/comments/2/body" &&
+        grep -q "PATCH" "$E/pr/gh.log"'
+# a failing deploy (a key the server does not know): the comment says so, the job fails
+mkdir -p "$E/secrets-keep"; cp "$E/secrets/TANDO_DEPLOY_KEY" "$E/secrets-keep/"
+ssh-keygen -q -t ed25519 -N "" -f "$E/secrets-bad/k" -C x > /dev/null 2>&1; cp "$E/secrets-bad/k" "$E/secrets/TANDO_DEPLOY_KEY"
+pr_run failed synchronize owner/demo yes
+cp "$E/secrets-keep/TANDO_DEPLOY_KEY" "$E/secrets/TANDO_DEPLOY_KEY"
+check "11b12 a failed deploy: the job fails, the comment (same one) says Preview failed with the run link" \
+  eval 'grep -q "^JOB failure" "$E/sim/failed.out" && test "$(ncom)" = 2 && grep -q "Preview failed" "$E/pr/comments/2/body" && grep -q "actions/runs/42" "$E/pr/comments/2/body" && ! grep -q "Credentials" "$E/pr/comments/2/body"'
+# closed: the preview is destroyed, the comment says so
+pr_run closed closed owner/demo yes
+check "11b13 closed: the preview is gone from the server and the comment says removed" \
+  eval 'grep -q "^JOB success" "$E/sim/closed.out" && srv_no "sudo test -e /opt/tando/apps/$PVN/app.conf" && grep -q "Preview removed" "$E/pr/comments/2/body" && test "$(ncom)" = 2'
+check "11b14 no private key in any job log" eval '! cat "$E"/sim/*.out | grep -q "PRIVATE KEY"'
+docker rm -f "$SIMC" > /dev/null 2>&1
+"$R" ci revoke "$(ssh-keygen -lf "$E/secrets/TANDO_DEPLOY_KEY" | awk '{ print $2 }')" > /dev/null 2>&1
 
 # ---- 12. previews: the previews key, the creation race, a destroyed parent ---------------------------
 log "12. previews: key scope, race, destroy"

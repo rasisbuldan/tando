@@ -117,10 +117,11 @@ case $cmd in
     exit 0;;
   *"tando-agent history"*)
     tab hist shop $((T - 7200)) 20261117-101010 deploy verified 48.2 30.1 4.0 1.2 2.0 0.4 10.5 - 3.1 1234567890abcdef1234567890abcdef12345678:2:main
-    tab hist api $((T - 9000)) 20261117-090909 deploy verified 30.0 20.0 3.0 1.0 2.0 0.4 3.6 "first try" -
+    tab hist api $((T - 9000)) 20261117-090909 deploy verified 30.0 20.0 3.0 1.0 2.0 0.4 3.6 "first try" - abcdef1234567890abcdef1234567890abcdef12:0:pr-7:ci-0123456789ab
     exit 0;;
   *"tando-agent releases"*)
-    tab rel 20261117-101010 verified 1 1 1234567890abcdef1234567890abcdef12345678:2:main; tab rel 20261116-101010 verified 0 0; exit 0;;
+    tab rel 20261117-101010 verified 1 1 1234567890abcdef1234567890abcdef12345678:2:main
+    tab rel 20261116-101010 verified 0 0 abcdef1234567890abcdef1234567890abcdef12:0:pr-7:ci-0123456789ab; exit 0;;
   *"tando-agent env-log"*)
     tab envlog 1 $((T - 4000)) alice set "rotate the session key" - SESSION_SECRET -
     tab envlog 2 $((T - 90000)) alice import - DATABASE_URL,PUBLIC_BASE_URL - -
@@ -153,12 +154,22 @@ case $cmd in
     tab path "GET /api/items/:n" 40 30.00 900.00 5
     tab path 'POST /cart "x"' 20 15.00 40.00 0
     exit 0;;
+  *"tando-agent req-errors"*)
+    # req time status ms method uri size ip (oldest first)
+    tab req $((T - 120)).250 502 31.5 GET /api/items/7 120 198.51.100.7   # (the time as the agent prints it: 3 decimals)
+    tab req $((T - 60)) 500 900.2 POST "/cart\"x" 0 198.51.100.8
+    tab req $((T - 30)) 504 10001.0 GET "/a b" 0 198.51.100.9
+    exit 0;;
   *"tando-agent errors"*)
     tab err 0a1b2c3d 3 7 $((T - 7000)) $((T - 100)) 20261117-101010 node "TypeError at handler (server.js)" "TypeError: x is null"
     tab err 4e5f6a7b 1 1 $((T - 300)) $((T - 300)) 20261117-101010 line "error line" "ERROR {db} timeout after 100 ms"
     tab hours 0a1b2c3d $(((T - 7000) / 3600 * 3600)):1,$(((T - 100) / 3600 * 3600)):2
     tab hours 4e5f6a7b $(((T - 300) / 3600 * 3600)):1
     tab sample 0a1b2c3d "TypeError: x is null"
+    tab sample 0a1b2c3d "    at handler (/app/server.js:12:5)	\"quoted\" \\ back"
+    tab sample 0a1b2c3d ""
+    tab sample 0a1b2c3d "$(printf 'x%.0s' $(seq 1 300))"
+    for i in $(seq 1 40); do tab sample 0a1b2c3d "frame $i"; done
     tab sample 4e5f6a7b "ERROR {db} timeout after 100 ms"
     exit 0;;
   *"tando-watch show"*)
@@ -185,6 +196,10 @@ case $cmd in
     exit 0;;
   *"tando-agent env-names"*)
     tab env DATABASE_URL; tab env SESSION_SECRET; tab env PUBLIC_BASE_URL; exit 0;;
+  *"tando-agent env-diff"*)
+    cat > "${STUB_LOG%/*}/diff.stdin"   # (what the laptop sent: the file's lines, for the server to compare)
+    tab envdiff differs SESSION_SECRET; tab envdiff only-left LOCAL_ONLY; tab envdiff only-right PUBLIC_BASE_URL
+    echo same=2; echo left=4; echo right=4; exit 0;;
   *"tando-agent env-ls"*)
     echo "stub: env-ls must not be called for names" >&2; exit 9;;
 esac

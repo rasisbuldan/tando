@@ -8,6 +8,12 @@
 #   scripts/release-dashboard.sh --check          build twice (second time with an empty Go cache), compare the bytes
 #   scripts/release-dashboard.sh --addon mcp      the MCP add-on instead: tando-mcp-<v>-<platform>.tar.gz
 #                                                 (cmd/tando-mcp of the same Go module; no web app)
+#   scripts/release-dashboard.sh --unsigned       build without TANDO_SIGN_KEY (tests, a checkout's own build)
+#   scripts/release-dashboard.sh --version V      call it V (X.Y.Z, or X.Y.Z+<sha>[-dirty] for a checkout's own
+#                                                 build: install.sh does that when the installed add-on is stale)
+#
+# With TANDO_SIGN_KEY set, every archive gets a .sig (ssh-keygen -Y sign; see scripts/release.sh),
+# which `tando addon install` checks on a download.
 #
 # Writes dist/tando-dash-<v>-<platform>.tar.gz and .sha256 (<v> is addons/dashboard/VERSION, which
 # is tando's VERSION). Each archive holds one directory, tando-dash-<v>-<platform>/, with
@@ -21,13 +27,15 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
-out=$ROOT/dist check=0 only="darwin-universal linux-amd64 linux-arm64" web=1 PROG=tando-dash PKG=.
+V="" out=$ROOT/dist check=0 unsigned=0 only="darwin-universal linux-amd64 linux-arm64" web=1 PROG=tando-dash PKG=.
 while [ $# -gt 0 ]; do
   case $1 in
     --out) out=${2:?--out needs a directory}; shift;;
     --only) only=$(printf '%s' "${2:?--only needs a platform list}" | tr ',' ' '); shift;;
     --skip-web) web=0;;
     --check) check=1;;
+    --unsigned) unsigned=1;;
+    --version) V=${2:?--version needs X.Y.Z}; shift;;
     --addon) case ${2:-} in dashboard) ;; mcp) PROG=tando-mcp PKG=./cmd/tando-mcp;; *) echo "release-dashboard: --addon is dashboard or mcp" >&2; exit 2;; esac; shift;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
     *) echo "release-dashboard: unknown argument $1" >&2; exit 2;;
@@ -37,9 +45,14 @@ done
 for p in $only; do
   case $p in darwin-universal|linux-amd64|linux-arm64) ;; *) echo "release-dashboard: unknown platform $p" >&2; exit 2;; esac
 done
+if [ -z "${TANDO_SIGN_KEY:-}" ] && [ "$unsigned" = 0 ] && [ "$check" = 0 ]; then
+  echo "release-dashboard: TANDO_SIGN_KEY is not set: a release must be signed (docs/RELEASING.md); --unsigned builds one for tests" >&2
+  exit 2
+fi
 command -v go > /dev/null 2>&1 || { echo "release-dashboard: Go is needed" >&2; exit 2; }
-V=$(tr -d ' \n' < addons/dashboard/VERSION 2> /dev/null)
-case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release-dashboard: addons/dashboard/VERSION must be X.Y.Z (got '$V')" >&2; exit 2;; esac
+[ -n "$V" ] || V=$(tr -d ' \n' < addons/dashboard/VERSION 2> /dev/null)
+case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release-dashboard: the version must be X.Y.Z (got '$V')" >&2; exit 2;; esac
+case $V in *[!0-9a-z.+-]*) echo "release-dashboard: bad version '$V'" >&2; exit 2;; esac
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2> /dev/null || echo 0)
   [ -n "$SOURCE_DATE_EPOCH" ] || SOURCE_DATE_EPOCH=0
@@ -52,6 +65,22 @@ sha256() {
   else openssl dgst -sha256 -r "$1" | sed 's/ \*/  /'
   fi
 }
+
+# sign <file>: <file>.sig, an SSH signature (ssh-keygen -Y sign, namespace tando-release) made with
+# TANDO_SIGN_KEY (a private key file, or its .pub when the key is in ssh-agent), then checked
+# against lib/release-keys (TANDO_RELEASE_KEYS replaces it): a release signed with a key that
+# install.sh does not carry would be refused by every user. Nothing without TANDO_SIGN_KEY.
+sign() {
+  [ -n "${TANDO_SIGN_KEY:-}" ] || return 0
+  rm -f "$1.sig"
+  ssh-keygen -Y sign -f "$TANDO_SIGN_KEY" -n tando-release "$1" 2> "$1.sig.err" ||
+    { cat "$1.sig.err" >&2; rm -f "$1.sig.err"; echo "release-dashboard: cannot sign $1 with TANDO_SIGN_KEY" >&2; return 1; }
+  rm -f "$1.sig.err"
+  ssh-keygen -Y verify -f "${TANDO_RELEASE_KEYS:-$ROOT/lib/release-keys}" -I tando-release -n tando-release \
+      -s "$1.sig" < "$1" > /dev/null 2>&1 ||
+    { echo "release-dashboard: the signature of ${1##*/} does not verify against ${TANDO_RELEASE_KEYS:-lib/release-keys}: TANDO_SIGN_KEY is not a release key (docs/RELEASING.md)" >&2; return 1; }
+}
+
 
 # gobuild <goos> <goarch> <file>
 gobuild() {
@@ -95,14 +124,15 @@ pack() {
 build() {
   local d=$1 p bin a
   mkdir -p "$d/bin" || return 1
+  printf '%s\n' "$V" > "$d/VERSION" || return 1
   for p in $only; do
     bin=$d/bin/$p
     binary "$p" "$bin" || return 1
     a=$PROG-$V-$p.tar.gz
-    { printf '%s\t%s\n' "$PROG" "$bin"; printf 'VERSION\t%s\n' "$ROOT/addons/dashboard/VERSION"
+    { printf '%s\t%s\n' "$PROG" "$bin"; printf 'VERSION\t%s\n' "$d/VERSION"
       [ -f LICENSE ] && printf 'LICENSE\t%s\n' "$ROOT/LICENSE"; true; } | LC_ALL=C sort |
       pack "$PROG-$V-$p" "$d/$a" || return 1
-    ( cd "$d" && sha256 "$a" > "$a.sha256" )
+    ( cd "$d" && sha256 "$a" > "$a.sha256" ) && sign "$d/$a" || return 1
   done
 }
 
@@ -145,6 +175,7 @@ echo "release-dashboard: $PROG $V, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
 for p in $only; do
   f=$PROG-$V-$p.tar.gz
   cp "$t/$f" "$t/$f.sha256" "$out/" || exit 1
+  if [ -f "$t/$f.sig" ]; then cp "$t/$f.sig" "$out/" || exit 1; else rm -f "$out/$f.sig"; fi
   echo "  ${out#"$ROOT"/}/$f  $(wc -c < "$out/$f" | tr -d ' ') bytes"
   echo "  $(cat "$out/$f.sha256")"
 done

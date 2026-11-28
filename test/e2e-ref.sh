@@ -114,6 +114,11 @@ printf 'o2\n' > "$M/other/o.txt"; printf 'n\n' > "$M/other/new.txt"; printf 'a2\
 check "R2e a monorepo: 3 files changed in the repo, 1 in the app directory: PROV_N is 1" \
   eval '[ "$(cd "$M/app" && bash -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N" 2> /dev/null)" = 1 ]'
 
+# ... and neither is tando's own .tando/, which a --ref deploy leaves in the original tree with no .gitignore
+rm -f "$M/app/new.txt"; git -C "$M" checkout -q -- other; rm -f "$M/other/new.txt"; mkdir -p "$M/app/.tando"; printf 'x\n' > "$M/app/.tando/ref-cache"
+check "R2f a .tando/ with no .gitignore entry is not a changed file: PROV_N is 0" \
+  eval '[ "$(cd "$M/app" && bash -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N" 2> /dev/null)" = 0 ]'
+
 # ---- R3. --clean and require_clean refuse
 n1=$(nrel)
 dep "$E/dep4.out" --clean; rc=$?

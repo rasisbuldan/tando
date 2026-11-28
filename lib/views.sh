@@ -526,18 +526,22 @@ attention() {
 check_exit() { [ -n "$CHECK" ] || return 0; [ "$(attention "$TMPD/st")" = 0 ] || exit 2; }
 cmd_ls() { resolve 0; check_flag; watch_loop render_ls fetch_status; check_exit; }
 
-# prov_cell "sha:N:branch" -> "abc1234", "abc1234 dirty" (colored), or "-" (no git provenance)
+# prov_cell "sha:N:branch[:ci-<key>]" -> "abc1234", "abc1234 dirty" (colored), "abc1234 by ci-<key>"
+# (a deploy key's CI reported it: not checked against the upload), or "-" (no git provenance)
 prov_cell() {
   local sha n
   case ${1:--} in -|"") printf -- '-'; return 0;; esac
-  sha=${1%%:*}; n=${1#*:}; n=${n%%:*}
-  printf '%s' "${sha:0:7}"
-  case $n in 0|"") ;; *) printf ' %sdirty%s' "$UI_YELLOW" "$UI_NC";; esac
+  prov_split "$1"
+  printf '%s' "${PV_SHA:0:7}"
+  case $PV_N in 0|-) ;; *) printf ' %sdirty%s' "$UI_YELLOW" "$UI_NC";; esac
+  [ "$PV_BY" = - ] || printf ' %sby %s%s' "$UI_DIM" "$PV_BY" "$UI_NC"
 }
-# prov_split "sha:N:branch" -> PV_SHA PV_N PV_BR ("-" for what is not there), for the JSON rows
+# prov_split "sha:N:branch[:ci-<key>]" -> PV_SHA PV_N PV_BR PV_BY ("-" for what is not there), for
+# the JSON rows. A branch has no ":", so a 4th field is who reported it (a deploy key)
 prov_split() {
-  PV_SHA=- PV_N=- PV_BR=-
+  PV_SHA=- PV_N=- PV_BR=- PV_BY=-
   case ${1:--} in [0-9a-f]*:[0-9]*:?*) PV_SHA=${1%%:*}; PV_N=${1#*:}; PV_BR=${PV_N#*:}; PV_N=${PV_N%%:*};; esac
+  case $PV_BR in *:ci|*:ci-*) PV_BY=${PV_BR#*:}; PV_BR=${PV_BR%%:*};; esac
 }
 hist_rows() { # max -> TIME (GMT) RELEASE [COMMIT] KIND RESULT TOTAL, newest first; the notes -> $TMPD/notes
   local r a ts id kind res tot b u c p s v note rc pv hp=""
@@ -720,25 +724,31 @@ rel_rows() { # RELEASE STATUS DEPLOYED marks [COMMIT] [MIGRATED], from the rel r
 }
 rel_json() {
   local r id st c g pv m
-  # commit, branch, dirty_files: the git provenance (null for a release without one);
+  # commit, branch, dirty_files: the git provenance (null for a release without one); reported_by:
+  # ci-<key id> when a deploy key's CI reported it (not checked against the upload), else null;
   # migrated: "yes", "no", or null when the server has no record (a release without a release command
   # on a database, or from before it recorded); pre_release_backup: the backup taken before its release command
   while IFS=$TAB read -r r id st c g pv; do
     [ "$r" = rel ] || continue
     prov_split "$pv"
     m=$(awk -F '\t' -v id="$id" '$1 == "mig" && $2 == id { print ($3 == "?" ? "-" : $3) "\t" $4 }' "$TMPD/st")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$(id_epoch "$id")" "$st" "$c" "$g" "$PV_SHA" "$PV_BR" "$PV_N" "${m:--$TAB-}"
-  done < "$TMPD/st" | to_json "id:s,deployed_at:n,status:s,current:b,last_good:b,commit:s,branch:s,dirty_files:n,migrated:s,pre_release_backup:s"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$(id_epoch "$id")" "$st" "$c" "$g" "$PV_SHA" "$PV_BR" "$PV_N" "${m:--$TAB-}" "$PV_BY"
+  done < "$TMPD/st" | to_json "id:s,deployed_at:n,status:s,current:b,last_good:b,commit:s,branch:s,dirty_files:n,migrated:s,pre_release_backup:s,reported_by:s"
 }
-HIST_JSON="at:n,app:s,release:s,kind:s,result:s,total_s:n,build_s:n,upload_s:n,copy_s:n,preflight_s:n,switch_s:n,verify_s:n,note:s,release_s:n,commit:s,branch:s,dirty_files:n"
-# (commit, branch, dirty_files: the git provenance of the release, null for a release without one)
+HIST_JSON="at:n,app:s,release:s,kind:s,result:s,total_s:n,build_s:n,upload_s:n,copy_s:n,preflight_s:n,switch_s:n,verify_s:n,note:s,release_s:n,commit:s,branch:s,dirty_files:n,reported_by:s"
+# (commit, branch, dirty_files: the git provenance of the release, null for a release without one;
+# reported_by: ci-<key id> when a deploy key's CI reported it, else null)
+# HIST_PROV_AWK: awk's prov(v): "sha:N:branch[:ci-<key>]" -> commit, branch, dirty_files, reported_by
+HIST_PROV_AWK='function prov(v,   p, n) { n = split(v, p, ":"); if (n < 3) return "-\t-\t-\t-"
+  return p[1] "\t" p[3] "\t" p[2] "\t" (n >= 4 && p[4] ~ /^ci(-[0-9a-f]+)?$/ ? p[4] : "-") }'
+
 # (release_s: the seconds of the release command, null for a deploy without one)
 # (migrated: yes, no, or null; the server's "mig" rows)
 hist_json() { grep "^hist$TAB" "$TMPD/st" | sort -t "$TAB" -k3,3nr | cut -f2-16 |
   awk -F '\t' -v OFS='\t' -v st="$TMPD/st" '
     BEGIN { while ((getline l < st) > 0) { split(l, f, "\t"); if (f[1] == "mig") m[f[2] SUBSEP f[3]] = (f[4] == "?" ? "-" : f[4]) } }
     { print $2, $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, prov($15), (m[$1 SUBSEP $3] == "" ? "-" : m[$1 SUBSEP $3]) }
-    function prov(v,   p) { if (split(v, p, ":") < 3) return "-\t-\t-"; return p[1] "\t" substr(v, length(p[1] p[2]) + 3) "\t" p[2] }' | to_json "$HIST_JSON,migrated:s"; }
+    '"$HIST_PROV_AWK" | to_json "$HIST_JSON,migrated:s"; }
 # the alert rows of $TMPD/st (firing and pending; host checks have app "host") as a JSON array
 alerts_json() {
   awk -F '\t' -v OFS='\t' '$1 == "alert" { print $2, $3, $4, $5, $6 }' "$TMPD/st" | to_json "app:s,check:s,state:s,since:n,detail:s"
@@ -1045,6 +1055,52 @@ cmd_env_ls() {
   else ui_table "l,l" < "$TMPD/rows"; fi
   if [ -n "$SHOW" ]; then ui_box_close "PORT, HOME and TANDO_DATA_DIR are set by tando"
   else ui_box_close "values hidden: tando env ls --show prints them"; fi
+}
+
+# env diff: variable NAMES that differ between a local .env-style file (or another app, --with) and
+# the app. The server compares SHA-256 of the values and answers rows `envdiff <only-left|only-right|
+# differs> <KEY>` plus counts: no value, length or hash comes back, so none can be printed here.
+cmd_env_diff() {
+  resolve 1
+  local lname rname left file k only_l only_r dif same
+  [ -z "$SHOW" ] || usage_err "env diff never prints values" env
+  if [ -n "$WITH" ]; then
+    [ -z "${ARGS[2]:-}" ] || usage_err "env diff takes a file or --with, not both" env
+    case $WITH in [a-z]*) ;; *) usage_err "bad app name for --with: $WITH" env;; esac
+    left=$APP lname=$APP rname=$WITH
+    agent_raw sudo env-diff "$left" "$WITH" < /dev/null > "$TMPD/st" || exit 1
+  else
+    file=${ARGS[2]:-.env}
+    env_import "$file" > "$TMPD/env" || exit 1
+    lname=$file rname=$APP
+    agent_raw sudo env-diff - "$APP" < "$TMPD/env" > "$TMPD/st" || exit 1
+  fi
+  only_l=$(awk -F '\t' '$1 == "envdiff" && $2 == "only-left" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  only_r=$(awk -F '\t' '$1 == "envdiff" && $2 == "only-right" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  dif=$(awk -F '\t' '$1 == "envdiff" && $2 == "differs" && $3 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { print $3 }' "$TMPD/st")
+  kv_read "$TMPD/st" same
+  same=${K_same:-0}
+  if [ -n "$JSON" ]; then
+    printf '{"host":%s,"left":%s,"right":%s,"same":%s' "$(json_str "$HOST")" "$(json_str "$lname")" "$(json_str "$rname")" "$same"
+    for k in only_left:"$only_l" only_right:"$only_r" differs:"$dif"; do
+      printf ',"%s":[' "${k%%:*}"
+      printf '%s' "${k#*:}" | awk 'NF { printf "%s\"%s\"", (n++ ? "," : ""), $0 }'
+      printf ']'
+    done
+    printf '}\n'; return 0
+  fi
+  ui_box_open "env diff" "$HOST"
+  if [ -z "$only_l$only_r$dif" ]; then
+    ui_box_line "No difference in names or values ($(plural "$same" variable) the same)"
+  else
+    {
+      printf 'NAME\tWHERE\n'
+      for k in $only_l; do printf '%s\tonly in %s\n' "$k" "$lname"; done
+      for k in $only_r; do printf '%s\tonly in %s\n' "$k" "$rname"; done
+      for k in $dif; do printf '%s\tdiffers\n' "$k"; done
+    } | ui_table "l,l"
+  fi
+  ui_box_close "$same the same; names only: no value, length or hash leaves the server"
 }
 
 # env log: the changelog of the app's env, key NAMES only (the agent never stores a value). Rows from

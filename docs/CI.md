@@ -3,7 +3,7 @@
 `tando deploy` from GitHub Actions (or any CI) with a key that can ship code to **one app** and do
 nothing else. The admin keeps everything else: settings, env, rollback, start/stop, logs, destroy.
 
-Commands (run by the admin, in the app's directory): `tando ci setup`, `tando ci github`,
+Commands (run by the admin, in the app's directory): `tando ci setup`, `tando ci github [--previews]`,
 `tando ci hook` (deploy from `git push` on the laptop instead), `tando ci ls`, `tando ci rotate`,
 `tando ci revoke <id|SHA256:...|all>`.
 
@@ -36,6 +36,7 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | make, deploy to and remove previews `A-<name>` of A (`tando preview`) | yes | yes, only names `A-<slug>`; a preview has no previews | no |
 | the same with a previews key (`tando ci setup --previews`) | yes | previews and A's status only: begin, receive, activate and end of A itself are refused | no |
 | `rollback`, `rollback <id>` | yes | **no** | no |
+| `deploy --force` (go on although the pre-release backup failed) | yes | **no** | no |
 | `up`/`configure` (start command, health, memory, jobs, unit, Caddy) | yes | **no** | no |
 | `env set/unset/ls`, `logs`, `start/stop/restart`, `unlock`, `backup *`, `db *`, `destroy` | yes | **no** | no |
 | read A's env, shared data or releases directly | yes | no (OS permissions) | no |
@@ -43,6 +44,18 @@ data: give a CI-deployed app only secrets you would also give your CI (see below
 | anything of app B | yes | **no** (B's files are another user's; sudo rules name A only) | no |
 | a shell, pty, port/agent/X11 forwarding, sftp, scp | yes | **no** | no |
 | manage keys (`tando ci ...`) | yes | no | no |
+
+`--force` is not given to the key either: with a deploy key its only effect would be to run the
+release command (migrations) without the backup that should come before it, and whether to do that
+is the admin's call (`tando up --force` once, or `release_backup = off`). The key's activate passes
+the deploy's provenance (`prov=<commit>:<changed files>:<branch>`, checked by tando-gate with the
+agent's grammar), so `tando releases` shows the commit of a CI deploy; any other line is refused.
+That commit is **what the CI client reported**: nothing checks it against the uploaded files, so a
+leaked key can name any commit. It is recorded as reported by the key: `abc1234 by ci-<key id>` in
+`tando releases` and `tando history`, `reported_by` in their `--json` (null for an admin's deploy),
+and "reported by ci-<key id>" in a deploy alert (whose branch shows "." as "_", so no chat app
+links a domain in it). For what really ran, the audit log's `ci-<key id>` and the release's files
+are the record.
 
 Rollback is not given to the key: the activation already rolls back by itself when a release fails
 after the switch, and a manual rollback is an operator decision (it can bring back a release with a
@@ -54,6 +67,12 @@ everything A can: its env (database URLs, API keys) and `shared/` data. Give an 
 only credentials you would also give the CI system: separate, narrowly scoped keys per app, never
 shared with other apps. Protect the key like those secrets (a GitHub environment limited to one
 branch). The key cannot reach other apps' files, root, or tando' configuration.
+
+**Self-hosted runners.** Do not share one OS user (and its HOME) between repositories that should
+not share deploy keys: a job can read what another job of the same user has on disk while it runs,
+its deploy key included, and open its ssh connection. Prefer ephemeral runners, or one runner user
+per repository. tando does its part: a key's shared ssh connection is named after that key (another
+key never rides it) and is stopped when the tando command ends, not kept for 30 s.
 
 ## How it works (server)
 
@@ -221,55 +240,46 @@ branches, since a branch that can read a key can run code as the app with that k
 A preview gets none of the app's env unless the app's `preview_env` names it (never the database
 URLs), and no release command unless `preview_release = on` (docs/PREVIEWS.md). Limits: 10
 previews per app, 7 days (`preview_ttl` in tando.conf); the app name has at most 18 characters.
-A pull request from a fork has no access to the secrets anyway.
+A pull request from a fork has no access to the secrets anyway (and the workflow skips it).
 
-```yaml
-# .github/workflows/preview.yml (tando ci github writes deploy.yml; this one is added by hand)
-name: preview
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-concurrency:
-  group: tando-preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-permissions:
-  contents: read
-jobs:
-  preview:
-    if: github.event.pull_request.head.repo.full_name == github.repository   # not from forks
-    runs-on: ubuntu-24.04
-    environment: tando-preview         # the key of tando ci setup --previews; TANDO_HOST TANDO_PORT TANDO_KNOWN_HOSTS
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - name: install tando (pinned: use the same --ref as deploy.yml)
-        run: |
-          git clone https://github.com/OWNER/tando "$HOME/tando"
-          git -C "$HOME/tando" checkout --detach <40-hex commit or tag as in deploy.yml>
-          echo "$HOME/tando/bin" >> "$GITHUB_PATH"
-      - name: preview up
-        if: github.event.action != 'closed'
-        run: npm ci && tando preview up      # the branch is GITHUB_HEAD_REF
-        env:
-          TANDO_DEPLOY_KEY: ${{ secrets.TANDO_DEPLOY_KEY }}
-          TANDO_HOST: ${{ secrets.TANDO_HOST }}
-          TANDO_PORT: ${{ secrets.TANDO_PORT }}
-          TANDO_KNOWN_HOSTS: ${{ secrets.TANDO_KNOWN_HOSTS }}
-      - name: preview rm
-        if: github.event.action == 'closed'
-        run: tando preview rm
-        env:
-          TANDO_DEPLOY_KEY: ${{ secrets.TANDO_DEPLOY_KEY }}
-          TANDO_HOST: ${{ secrets.TANDO_HOST }}
-          TANDO_PORT: ${{ secrets.TANDO_PORT }}
-          TANDO_KNOWN_HOSTS: ${{ secrets.TANDO_KNOWN_HOSTS }}
+Generate the workflow (in the app's repository, next to `deploy.yml`):
+
+```
+tando ci github --previews     # writes .github/workflows/preview.yml (tando pinned like deploy.yml)
 ```
 
-`tando preview up` prints the link in the log (add it to the pull request with a comment step if
-you like). A preview that nobody removes expires by itself. A server that was set up before this
-feature needs `tando host setup <host>` once (the gate's sudo rules are rewritten then). The
-workflow above is an example, not generated by `tando ci github` and not run by the test suite; the
-gate and CLI behaviour is (test/e2e-ci.sh, section 11).
+It takes the same options as `tando ci github` (`--ref`, `--repo`, `--node`, `--env`, `--force`);
+the environment defaults to `tando-preview`. What the workflow does (`templates/github-preview.yml`):
+
+- **Opened, updated (`synchronize`), reopened:** checks out the pull request's head commit, installs
+  the pinned tando and runs `tando preview up --ref <head sha>`. The release shows the pull request's
+  commit and branch (the provenance of `tando deploy --ref`, docs/COMMANDS.md); the preview is named
+  from the head branch (`GITHUB_HEAD_REF`).
+- **One comment per pull request and app:** a table with the link, the commit, the status and a hint
+  (`credentials: run tando preview password <preview>`). The comment is found by a hidden marker,
+  `<!-- tando-preview:<app> -->`, and by its author (`github-actions[bot]`: another user's comment
+  that copies the marker is never edited), edited in place on every run and created the first time.
+  A failed deploy says so, with a link to the run; the comment is left alone on a cancelled run.
+  It is posted with `gh api` and the job's `GITHUB_TOKEN`, whose `permissions:` are
+  `contents: read` and, on the job only, `pull-requests: write`.
+- **Closed:** `tando preview rm`, and the comment says the preview was removed.
+- **Forks:** the trigger is `pull_request`, never `pull_request_target`. A first step compares the
+  head repository with this one, and checks that `TANDO_DEPLOY_KEY` exists; otherwise it prints a
+  notice saying why the preview was skipped and every later step is skipped. The four secrets are
+  given to the deploy and remove steps only, and never reach a fork's run.
+- **Concurrency:** one group per pull request, `cancel-in-progress: true`: a push cancels the
+  stale run (the server settles an upload cut short, and the preview is updated by the next run).
+- Actions are pinned to exact versions (`actions/checkout@v4.2.2`, `actions/setup-node@v4.4.0`).
+  Pull request text (branch, commit) reaches scripts only through `env:`, never interpolated.
+
+`tando preview up` prints the link in the log. A preview that nobody removes expires by itself. A
+server that was set up before this feature needs `tando host setup <host>` once (the gate's sudo
+rules are rewritten then). The generated file is checked by test/e2e-ci.sh (section 11b): actionlint
+1.7.7, structural checks (triggers, permissions, the fork guard, the marker, pinned actions), and
+a run of its steps in a runner-like container against the test server for the events opened,
+synchronize (same comment edited), a failing deploy, closed (preview destroyed), a fork and a
+missing secret, with a fake `gh` that records the comment calls. The gate and CLI behaviour are
+section 11.
 
 ## Pre-push hook: `tando ci hook`
 
