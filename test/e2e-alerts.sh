@@ -785,7 +785,10 @@ aset sample_seconds=0 deploy_grace=5
 v=40
 mark
 echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n1.out" 2>&1); wruns 2
-check "33a notify_deploys is off by default: a deploy sends nothing" eq "$(nev deployok hello deploy)/$(nmsg)" 0/0
+# (count deploy events only: a real alert from an earlier section may still resolve in these runs)
+ndep() { since_mark | grep -o '"[a-z]* [^ "]* deploy"' | wc -l | tr -d ' '; }
+since_mark | grep -v '"[a-z]* [^ "]* deploy"' | sed 's/^/     other message: /' >&2
+check "33a notify_deploys is off by default: a deploy sends no deploy event" eq "$(ndep)" 0
 aset hello.notify_deploys=on
 mark
 echo $((++v)) > "$W/hello/VERSION"; (cd "$W/hello" && "$R" deploy --wait > "$E/n2.out" 2>&1); wruns 2
