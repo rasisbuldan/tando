@@ -92,7 +92,7 @@ rt() { # a fresh stage with a file of today's time: its time after ref_stage_tim
   mkdir -p "$T/rt/s/d"; : > "$T/rt/s/d/x"; ln -sf x "$T/rt/s/d/l"
   "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; REF_D=$2; REF_SHA=$(git -C $2/w rev-parse HEAD); STAGE=$2/s
     ref_stage_times
-    cd "$STAGE" && for f in d d/x; do e=$(stat -f %m $f 2> /dev/null || stat -c %Y $f); TZ=UTC date -r "$e" +%Y%m%d%H%M%S 2> /dev/null || TZ=UTC date -d "@$e" +%Y%m%d%H%M%S; done' tando-u1h "$ROOT" "$T/rt" 2> /dev/null
+    cd "$STAGE" && for f in d d/x; do e=$(stat -c %Y $f 2> /dev/null || stat -f %m $f); TZ=UTC date -r "$e" +%Y%m%d%H%M%S 2> /dev/null || TZ=UTC date -d "@$e" +%Y%m%d%H%M%S; done' tando-u1h "$ROOT" "$T/rt" 2> /dev/null
 }
 needs git "U1h staged files and directories get the commit's time (2020-01-02 03:04:05), not now" \
   eq "$(rt | tr '\n' ' ')" "20200102030405 20200102030405 "
@@ -713,9 +713,10 @@ check "U45j the dependency install, the build and the engine close it at their c
 pgp() {
   # shellcheck disable=SC2016
   "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; usage_err() { exit 2; }
+    p0=$(trap -p PIPE)  # (a parent that ignores SIGPIPE, as the CI runner does, shows here already)
     exec 3> >(exit 0); sleep 0.3
     pg_open 3 deploy; pg_emit phase build; pg_emit phase stage; pg_phase upload; pg_result verified
-    echo "alive on=[$PG_ON]"; trap -p PIPE | grep -c . ; { : >&9; } 2> /dev/null || echo closed' _ "$ROOT"
+    echo "alive on=[$PG_ON]"; [ "$(trap -p PIPE)" = "$p0" ] && echo 0 || echo 1; { : >&9; } 2> /dev/null || echo closed' _ "$ROOT"
 }
 check "U45k a write to a closed reader does not kill the command; the stream ends, PIPE stays default" eq "$(pgp 2>/dev/null | tr '\n' ' ')" "alive on=[] 0 closed "
 # pg_end: the result of a run that ended without one
