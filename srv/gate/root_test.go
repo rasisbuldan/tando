@@ -896,8 +896,9 @@ func TestReceiveHoldsLockUntilActive(t *testing.T) {
 		switch {
 		case argv[0] == "systemd-run":
 			started.Store(true)
-			// systemd is slow to create the unit (6 s and more); meanwhile the lock stays taken
-			for end := time.Now().Add(8 * time.Second); polls.Load() < 60 && time.Now().Before(end); {
+			// systemd is slow to create the unit (6 s and more); meanwhile the lock stays taken. The
+			// deadline is generous: 60 polls take about 7 s here, longer under -race on a slow runner.
+			for end := time.Now().Add(30 * time.Second); polls.Load() < 60 && time.Now().Before(end); {
 				if l, err := lock.Acquire(lockFile, 0); err == nil {
 					freed.Store(true)
 					l.Release()
