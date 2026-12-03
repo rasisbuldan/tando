@@ -376,7 +376,7 @@ ls_awk() {
     }
     function badge2(h) { return RED G_ERR " " h NC }
     $1 == "alert" { if ($3 == "down") downal[$2] = 1
-      if ($4 == "firing" && $2 $3 !~ /[^a-z0-9_.-]/) { fired[$2] = ($2 in fired) ? fired[$2] "," $3 : $3; nfire++ } next }
+      if ($4 == "firing" && $2 $3 !~ /[^a-z0-9_.-]/) { if ($2 in fired) fired[$2] = fired[$2] "," $3; else fired[$2] = $3; nfire++ } next }
     $1 == "app" { n++; A[n] = $0; names[$2] = 1 }
     END {
       acol = 0; for (a in fired) if (a in names) { acol = 1; break }

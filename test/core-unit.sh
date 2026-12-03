@@ -18,6 +18,12 @@ check() { # text command...
   n=$((n + 1))
   "$@" > /dev/null 2>&1 || { nf=$((nf + 1)); echo "FAIL core-unit: $t"; }
 }
+# needs <program> text command...: check, or a SKIP line where the program is missing (a client
+# without git has no --ref deploys; debian:stable-slim in test/portability.sh has no git and no ps)
+needs() {
+  local p=$1; shift
+  if command -v "$p" > /dev/null 2>&1; then check "$@"; else echo "SKIP core-unit: $1 (no $p here)"; fi
+}
 # agent_fn names...: the definitions of those functions of the agent, for eval
 agent_fn() {
   local f s=""
@@ -86,9 +92,9 @@ rt() { # a fresh stage with a file of today's time: its time after ref_stage_tim
   mkdir -p "$T/rt/s/d"; : > "$T/rt/s/d/x"; ln -sf x "$T/rt/s/d/l"
   "$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/deploy.sh"; REF_D=$2; REF_SHA=$(git -C $2/w rev-parse HEAD); STAGE=$2/s
     ref_stage_times
-    cd "$STAGE" && for f in d d/x; do TZ=UTC date -r "$(stat -f %m $f 2> /dev/null || stat -c %Y $f)" +%Y%m%d%H%M%S; done' tando-u1h "$ROOT" "$T/rt" 2> /dev/null
+    cd "$STAGE" && for f in d d/x; do e=$(stat -f %m $f 2> /dev/null || stat -c %Y $f); TZ=UTC date -r "$e" +%Y%m%d%H%M%S 2> /dev/null || TZ=UTC date -d "@$e" +%Y%m%d%H%M%S; done' tando-u1h "$ROOT" "$T/rt" 2> /dev/null
 }
-check "U1h staged files and directories get the commit's time (2020-01-02 03:04:05), not now" \
+needs git "U1h staged files and directories get the commit's time (2020-01-02 03:04:05), not now" \
   eq "$(rt | tr '\n' ' ')" "20200102030405 20200102030405 "
 
 # ---- U2 dir_lock (lib/deploy.sh): one deploy at a time from a project directory. A lock left by
@@ -722,7 +728,7 @@ mkdir -p "$T/pg/repo" "$T/pg/cfg"
 (cd "$T/pg/repo" && printf 'app = demo\nhost = nohost\nrecipe = static\n' > tando.conf && echo hi > index.html &&
   git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1) > /dev/null 2>&1
 pgr() { (cd "$T/pg/repo" && TANDO_CONFIG_DIR=$T/pg/cfg TMPDIR=$T/pg "$ROOT/bin/tando" deploy --ref "$1" --progress-fd 3 3> "$T/pg/out") > /dev/null 2>&1; tr '\n' ' ' < "$T/pg/out"; }
-check "U45m3 deploy --ref with an unknown host: not_started, not build_failed" eq "$(pgr main)" "phase=prepare refused=not_started result=not_started "
+needs git "U45m3 deploy --ref with an unknown host: not_started, not build_failed" eq "$(pgr main)" "phase=prepare refused=not_started result=not_started "
 check "U45m4 deploy --ref of a ref that does not exist: the checkout failed, build_failed" eq "$(pgr nosuch)" "phase=prepare result=build_failed "
 check "U45n pg_end: stage, waiting, upload: not_started" eq "$(pge deploy 'pg_phase stage' 1)" "phase=stage refused=not_started result=not_started "
 check "U45o pg_end: a build cut short by a signal is not a failed build" eq "$(pge deploy 'pg_phase build' 143)" "phase=build refused=not_started result=not_started "
@@ -797,7 +803,7 @@ check "U45n5 ... nor written through a symlink in the project: the link is repla
   (cd "$T/pg/rc/ref/w" && "$BASH" -c ". \"\$1/lib/common.sh\"; . \"\$1/lib/deploy.sh\"; git() { :; }; REF_D=\$2 REF_ORIG=\$3 BUILD_LOG_OURS=1; ref_cleanup" \
     _ "$ROOT" "$T/pg/rc/ref" "$T/pg/rc/orig") > /dev/null 2>&1
   [ "$(cat "$T/pg/secret")" = secret ] && [ ! -L "$T/pg/rc/orig/.tando/build.log" ] && [ "$(cat "$T/pg/rc/orig/.tando/build.log")" = log ]'
-check "U45n6 deploy --ref: a .tando committed at the ref (here a build.log symlink) is removed from the checkout first" eval '
+needs git "U45n6 deploy --ref: a .tando committed at the ref (here a build.log symlink) is removed from the checkout first" eval '
   rm -rf "$T/pg/rr"; mkdir -p "$T/pg/rr/.tando" && cd "$T/pg/rr" && echo x > a && ln -s "$T/pg/secret" .tando/build.log &&
   git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c1 &&
   printf "app = demo\nhost = h\n" > tando.conf &&
@@ -828,7 +834,7 @@ sleep 0.2 & dp=$!; wait $dp   # (a pid that is gone)
 check "U45w deploy --ref: the lock is in the folder it was started in, where another deploy holds it: busy" eq "$(dlk orig $hp same "$T/pg/lk/orig")" busy
 check "U45x ... and not the checkout's (a lock committed there is not looked at)" eq "$(dlk co $hp same "$T/pg/lk/orig")" taken
 check "U45y held by a live pid with its start time, whatever its name: busy" eq "$(dlk co $hp same)" busy
-check "U45z a live pid with another start time (reused since): taken over" eq "$(dlk co $hp other)" taken
+needs ps "U45z a live pid with another start time (reused since): taken over" eq "$(dlk co $hp other)" taken
 check "U45z2 a pid that is gone: taken over" eq "$(dlk co $dp same)" taken
 check "U45z3 a live pid without a start time (a lock committed to the repository): taken over" eq "$(dlk co $hp none)" taken
 kill $hp 2> /dev/null; wait $hp 2> /dev/null
@@ -906,8 +912,8 @@ pd() { # -> PROV_N of a committed tree holding a bare .tando/
     git init -q -b main . && echo a > a.txt && git add -A && git commit -q -m m && echo t > .tando/target && [ -z "${1:-}" ] || echo x > "$1" &&
     "$BASH" -c ". \"$ROOT/lib/ui.sh\"; . \"$ROOT/lib/common.sh\"; . \"$ROOT/lib/deploy.sh\"; prov_detect; echo \$PROV_N")
 }
-check "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
-check "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
+needs git "U40a a bare .tando/ in a committed tree is not dirty" eq "$(pd)" 0
+needs git "U40b a real untracked file still counts beside it" eq "$(pd new.txt)" 1
 
 # ---- B2 a migration done by a deploy that then failed (its release dropped, state kept) still
 # makes a rollback warn: the client's check of the agent's "migx" row (the row itself: srv/status

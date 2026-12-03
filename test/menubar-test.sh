@@ -62,8 +62,10 @@ printf 'target=nobody@127.0.0.1\nport=9\nkey=\ninsecure=1\nkind=admin\n' > "$TAN
 out=$(PATH=$T/bin:$PATH "$R/bin/tando" ls --all --json 2> "$T/ls.err")
 check "L1 ls --all --json lists the host's alerts (firing and pending)" \
   eval 'printf "%s" "$out" | grep -q "\"alerts\":\[{\"app\":\"api\",\"check\":\"down\",\"state\":\"firing\",\"since\":1795000000,\"detail\":\"exited\"},{\"app\":\"host\",\"check\":\"disk\",\"state\":\"pending\""'
+if ! command -v python3 > /dev/null 2>&1; then echo "SKIP menubar L2 ls --all --json is one JSON object (no python3 here)"; else
 check "L2 ls --all --json is one JSON object" \
   eval 'printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"hosts\"][0][\"apps\"][1][\"state\"] == \"down\""'
+fi
 [ -z "$out" ] && sed 's/^/    /' "$T/ls.err"
 
 # ---- the app: build, logic, --once --------------------------------------------------------------
