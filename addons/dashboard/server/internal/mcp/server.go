@@ -378,7 +378,7 @@ func (s *Server) initialize(m rpcMsg) {
 
 func (s *Server) listTools() []map[string]any {
 	c, err := s.policy.Get()
-	var out []map[string]any
+	out := []map[string]any{} // an empty list is [], never null (tools/list must carry an array)
 	for _, t := range s.tools {
 		if err != nil { // no or a refused mcp.conf: the R0 tools, which answer not_configured
 			if t.Grant != gStatus {

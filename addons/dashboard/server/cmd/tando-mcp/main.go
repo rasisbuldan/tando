@@ -21,6 +21,9 @@ import (
 
 var version = "dev" // -ldflags "-X main.version=..." (the tando client's version)
 
+// testHome: "yes" only in a test build (-ldflags "-X main.testHome=yes"); see run
+var testHome string
+
 func main() { os.Exit(run()) }
 
 func run() int {
@@ -53,6 +56,11 @@ func run() int {
 	u, err := user.Current()
 	if err == nil {
 		home = u.HomeDir
+	}
+	// a test build only (test/e2e-mcp.sh links testHome=yes): $HOME, so a suite never writes the
+	// policy, audit log or approval sockets of the person who runs it. Release builds never set it.
+	if testHome == "yes" && os.Getenv("HOME") != "" {
+		home = os.Getenv("HOME")
 	}
 	if home == "" {
 		fmt.Fprintln(os.Stderr, "tando-mcp: no home directory")

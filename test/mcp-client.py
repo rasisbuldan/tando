@@ -7,7 +7,8 @@
 #   {"raw": "<a JSON-RPC line>"}             sent as is; the next message is printed
 # An argument value "@<k>.<path>" is taken from call k's structuredContent (dots between keys:
 # "@2.data.confirm_token"); "until": "<path>" repeats a call (up to 60 times) until that path of
-# its structuredContent is set.
+# its structuredContent is set; "until_phase": [...] repeats it until data.phase is one of those
+# (or data.result is set).
 # Usage: mcp-client.py <calls.jsonl> <command> [args...]. Exit 0 when the server answered every call.
 import json
 import subprocess
@@ -62,11 +63,16 @@ def main():
             names = sorted(t["name"] for t in r.get("result", {}).get("tools", []))
             print(json.dumps({"n": k, "names": names, "result": r.get("result")}))
         elif "tool" in c:
-            for _ in range(60 if c.get("until") else 1):
+            until, phases = c.get("until"), c.get("until_phase")
+            for _ in range(60 if until or phases else 1):
                 r = rpc("tools/call", {"name": c["tool"], "arguments": resolve(c.get("args", {}))})
                 res = r.get("result") or {}
                 env = res.get("structuredContent")
-                if not c.get("until") or get(env, c["until"]) is not None or (env or {}).get("error"):
+                if not until and not phases or (env or {}).get("error"):
+                    break
+                if until and get(env, until) is not None:
+                    break
+                if phases and (get(env, "data.phase") in phases or get(env, "data.result") is not None):
                     break
             envs[k] = env
             text = (res.get("content") or [{}])[0].get("text")

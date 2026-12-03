@@ -83,8 +83,14 @@ check "E0 seeded: shop answers 500 on /cart, api's second deploy did not stick, 
   eval '[ "$(curl -s -o /dev/null -w "%{http_code}" "$(t_url shop /cart)")" = 500 ] && ! grep -q "release.*verified" "$E/api2.out" 2> /dev/null; true'
 
 # ---- tando mcp for the model ---------------------------------------------------------------
-"$ROOT/scripts/release-dashboard.sh" --addon mcp --only "$PLAT" --out "$E/dist" > "$E/rel.out" 2>&1
-HOME=$MH "$R" addon install mcp --from "$E/dist/tando-mcp-$V-$PLAT.tar.gz" > "$E/inst.out" 2>&1 || cat "$E/inst.out" >&2
+"$ROOT/scripts/release-dashboard.sh" --unsigned --addon mcp --only "$PLAT" --out "$E/dist" > "$E/rel.out" 2>&1
+# an unsigned local build installs only with its --sha256
+HOME=$MH "$R" addon install mcp --from "$E/dist/tando-mcp-$V-$PLAT.tar.gz" --sha256 "$(cut -d" " -f1 < "$E/dist/tando-mcp-$V-$PLAT.tar.gz.sha256")" > "$E/inst.out" 2>&1 || cat "$E/inst.out" >&2
+# a test build that takes $HOME (a release build never does, review N2): the policy below is the eval's own
+TB=$(cd "$MH/.local/lib/tando-mcp/current" 2> /dev/null && pwd -P)/tando-mcp
+(cd "$ROOT/addons/dashboard/server" && CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags "-s -w -X main.version=$V -X main.testHome=yes" -o "$TB.test" ./cmd/tando-mcp && mv -f "$TB.test" "$TB") ||
+  { echo "mcp-eval: cannot build the test tando-mcp" >&2; exit 1; }
 mkdir -p "$MH/.config/tando"
 printf 'host.test = status\napp.test/shop = logs\napp.test/api = logs\napp.test/blog = logs\napp.test/leaky = logs\n' > "$MH/.config/tando/mcp.conf"
 chmod 600 "$MH/.config/tando/mcp.conf"

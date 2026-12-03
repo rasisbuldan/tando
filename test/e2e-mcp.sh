@@ -53,7 +53,9 @@ esac
 mcp() {
   local f=$1; shift
   HOME=$MH python3 -I "$CLIENT" "$f" "$R" mcp "$@" > "$E/out" 2> "$E/out.err"
+  MCPN=$((MCPN + 1)); cp "$E/out" "$E/out.$MCPN" 2> /dev/null   # (each run kept, to read after a failure)
 }
+MCPN=0
 # calls <line>...: a calls file from its lines
 calls() { printf '%s\n' "$@" > "$E/calls"; }
 # jq_ <n> <python expression on r (the line of call n)>: prints the value
@@ -101,9 +103,17 @@ check "0 two apps up (shop, docs)" eval '"$R" ls -H test 2> /dev/null | grep -q 
 
 # ---- M0 the add-on, init, check ----------------------------------------------------------------
 log "M0 install, init, check"
-"$ROOT/scripts/release-dashboard.sh" --addon mcp --only "$PLAT" --out "$E/dist" > "$E/rel.out" 2>&1 || cat "$E/rel.out" >&2
-HOME=$MH "$R" addon install mcp --from "$E/dist/tando-mcp-$V-$PLAT.tar.gz" > "$E/inst.out" 2>&1; rc=$?
+"$ROOT/scripts/release-dashboard.sh" --unsigned --addon mcp --only "$PLAT" --out "$E/dist" > "$E/rel.out" 2>&1 || cat "$E/rel.out" >&2
+# an unsigned local build installs only with its --sha256
+HOME=$MH "$R" addon install mcp --from "$E/dist/tando-mcp-$V-$PLAT.tar.gz" --sha256 "$(cut -d" " -f1 < "$E/dist/tando-mcp-$V-$PLAT.tar.gz.sha256")" > "$E/inst.out" 2>&1; rc=$?
 check "M0a tando addon install mcp (rc=$rc)" eval 'test $rc = 0 && test -x "$MH/.local/bin/tando-mcp"'
+# a release build reads the policy from the password database's home, never $HOME (review N2): the
+# installed binary is swapped for a test build that takes $HOME, so nothing here touches the real
+# ~/.config/tando of whoever runs the suite
+TB=$(cd "$MH/.local/lib/tando-mcp/current" 2> /dev/null && pwd -P)/tando-mcp
+(cd "$ROOT/addons/dashboard/server" && CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags "-s -w -X main.version=$V -X main.testHome=yes" -o "$TB.test" ./cmd/tando-mcp && mv -f "$TB.test" "$TB") ||
+  { echo "e2e-mcp: cannot build the test tando-mcp: stopping before anything writes to the real home" >&2; exit 1; }
 calls '{"list": true}' '{"tool": "fleet_status"}'
 mcp "$E/calls"
 check "M1a no mcp.conf: the R0 tools are listed ($(names 1))" t_eq "$(names 1)" "$R0"
@@ -150,7 +160,7 @@ calls '{"tool": "fleet_status"}' '{"tool": "app_status", "args": {"app": "shop"}
   '{"tool": "health", "args": {"app": "shop"}}' '{"tool": "doctor"}' '{"tool": "env_names", "args": {"app": "shop"}}' \
   '{"tool": "jobs", "args": {"app": "shop"}}' '{"tool": "backups", "args": {"app": "shop"}}' \
   '{"tool": "previews", "args": {"app": "shop"}}' '{"tool": "db_info", "args": {"app": "shop"}}' \
-  '{"tool": "operation_status", "args": {"operation_id": "00ff"}}' '{"tool": "app_status", "args": {"app": "docs"}}'
+  '{"tool": "operation_status", "args": {"operation_id": "00000000000000ff"}}' '{"tool": "app_status", "args": {"app": "docs"}}'
 mcp "$E/calls"
 budget() { case $1 in fleet_status) echo 8000;; deployments) echo 5000;; doctor) echo 4000;; alerts|metrics) echo 3000;; env_names|previews) echo 1500;; *) echo 2500;; esac; }
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -208,7 +218,8 @@ check "M4 a CLI of another version: tools/list lists the tools, every call answe
 
 # ---- M6 R1 on the real server: logflood within budget, the cursor, search ------------------------
 log "M6 logs"
-cp "$E/init.conf" "$P"; printf 'app.test/logflood = logs\napp.test/crashy = logs\n' >> "$P"
+cp "$E/init.conf" "$P"   # (init grants logs to every app it saw; a line set twice is refused)
+for a in logflood crashy; do grep -qx "app.test/$a = logs" "$P" || printf "app.test/%s = logs\n" "$a" >> "$P"; done
 calls '{"tool": "logs_fetch", "args": {"app": "logflood", "n": 500}}' '{"tool": "logs_fetch", "args": {"app": "logflood", "n": 500, "line_chars": 2000, "max_bytes": 32768}}' \
   '{"tool": "logs_search", "args": {"app": "logflood", "query": "flood", "n": 500}}' '{"tool": "logs_fetch", "args": {"app": "shop", "n": 20}}'
 mcp "$E/calls"
@@ -308,7 +319,8 @@ check "M8.4 a rollback to the previous verified release: verified; its token aga
 calls '{"tool": "change_plan", "args": {"host": "test", "app": "wshop", "action": "stop"}}' \
   '{"tool": "app_power", "args": {"host": "test", "app": "wshop", "action": "stop", "confirm_token": "@1.data.confirm_token"}}' \
   '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 50}, "until": "data.result"}'
-( sleep 8; printf 'wshop\n' | HOME=$MH "$ROOT/test/pty-run.sh" "$E/approve.out" "$R" mcp approve > /dev/null 2>&1 ) &
+# (stdin stays open a while: script(1) on macOS sends ^D when it ends, which can reach the prompt first)
+( sleep 8; { printf 'wshop\n'; sleep 5; } | HOME=$MH "$ROOT/test/pty-run.sh" "$E/approve.out" "$R" mcp approve > /dev/null 2>&1 ) &
 apid=$!
 mcp "$E/calls"
 wait "$apid" 2> /dev/null
@@ -358,13 +370,19 @@ printf '#!/bin/sh\ngrep -q fail flag.txt && { echo "error TS2322: bad type" >&2;
 (cd "$WD" && printf 'soak = 25\n' >> tando.conf)
 gcommit ok5 "a soak of 25 s"
 # M9.3 tando-mcp exits mid-activation (the client goes): the CLI finishes, no SIGPIPE, verified
+# (polled until the switch has begun: a long poll returns at each phase, and an earlier phase
+# is cancellable, so leaving then would end the deploy, by design, D12)
 calls "$plan_deploy" "$do_deploy" '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 20}}' \
-  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 20}}'
+  '{"tool": "operation_status", "args": {"operation_id": "@2.data.operation_id", "wait_s": 20}, "until_phase": ["switch", "verify", "soak"]}'
 mcp "$E/calls"
 rel93=$(jq_ 4 'r["env"]["data"].get("release") or ""')
-T_UNTIL_STEP=5 t_until 120 eval '"$R" history -a wshop -n 5 -H test 2> /dev/null | grep -q verified'
+# (history --json: the row of this commit, a deploy whose result is ok; the table says "● ok")
+c93=$(git -C "$WD" rev-parse HEAD)
+ok93() { "$R" history -a wshop -n 5 --json -H test 2> /dev/null | python3 -I -c 'import json,sys
+print(any(r.get("commit") == sys.argv[1] and r.get("kind") == "deploy" and r.get("result") == "ok" for r in json.load(sys.stdin).get("history", [])))' "$c93" 2> /dev/null; }
+T_UNTIL_STEP=5 t_until 120 eval 'test "$(ok93)" = True'
 check "M9.3 tando-mcp ended mid-activation ($(jq_ 4 'r["env"]["data"]["phase"]')): the deploy finished on its own (verified)" \
-  eval '"$R" history -a wshop -n 3 -H test 2> /dev/null | head -3 | grep -q verified'
+  eval 'case $(jq_ 4 "r[\"env\"][\"data\"][\"phase\"]") in switch|verify|soak) ;; *) false;; esac && test "$(ok93)" = True'
 # M9.4 tando-mcp killed mid-upload: a new one answers the id with operation_lost
 head -c 62914560 /dev/urandom > "$WD/big.bin"; (cd "$WD" && git add big.bin)
 gcommit ok6 "a big upload"
@@ -386,13 +404,13 @@ check "M9.4 killed mid-upload: a new tando-mcp answers $oid with operation_lost 
 "$R" unlock wshop -H test > /dev/null 2>&1
 # M9.5 two deploys whose release command fails lock the app; the lock survives a restart;
 # tando mcp unlock lifts it and the next write waits for approve
-(cd "$WD" && printf 'release = sh -c "exit 3"\n' >> tando.conf && git -c user.name=t -c user.email=t@example.com commit -qam "a failing release command" &&
+(cd "$WD" && printf 'release = false\n' >> tando.conf && git -c user.name=t -c user.email=t@example.com commit -qam "a failing release command" &&
   "$R" deploy --ref HEAD > "$E/rel1.out" 2>&1; echo r2 >> flag.txt; git -c user.name=t -c user.email=t@example.com commit -qam r2; "$R" deploy --ref HEAD > "$E/rel2.out" 2>&1)
 calls "$plan_deploy" "$do_deploy"
 mcp "$E/calls"; c95a=$(code_of 2)
 mcp "$E/calls"; c95b=$(code_of 2)
 check "M9.5 two failed release commands lock the app ($c95a), in a new tando-mcp too ($c95b)" eval 'test "$c95a" = locked && test "$c95b" = locked'
-printf 'y\n' | HOME=$MH "$ROOT/test/pty-run.sh" "$E/unlock.out" "$R" mcp unlock test/wshop > /dev/null 2>&1
+{ printf 'y\n'; sleep 5; } | HOME=$MH "$ROOT/test/pty-run.sh" "$E/unlock.out" "$R" mcp unlock test/wshop > /dev/null 2>&1
 (cd "$WD" && sed -i.bak '/^release = /d' tando.conf && rm -f tando.conf.bak && git -c user.name=t -c user.email=t@example.com commit -qam "fixed")
 calls "$plan_deploy"
 mcp "$E/calls"
