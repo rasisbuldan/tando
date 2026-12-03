@@ -48,6 +48,7 @@ BASE=${TANDO_RELEASE_URL:-https://github.com/$REPO/releases/download}
 # and how to rotate it (an old key stays listed, with valid-before, until its releases are gone).
 # TANDO_RELEASE_KEYS=<file> replaces them (tests, forks).
 RELEASE_KEYS='
+tando-release namespaces="tando-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH39rb6/lHj8MbUe0o0FEHiecURYKQOvQmbkec8UEqOP
 '
 prefix=$HOME/.local system=0 from="" version=${TANDO_VERSION:-} latest=0 sum="" comps=1 SUDO="" insecure=0 proto="=https,file" downgrade=0 builddash=0
 self=${BASH_SOURCE[0]:-}   # empty when the script comes on stdin (curl ... | bash)

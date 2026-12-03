@@ -2,4 +2,5 @@
 #   tando-release namespaces="tando-release" ssh-ed25519 AAAA... [comment]
 # (an old key during a rotation adds valid-before="YYYYMMDD": docs/RELEASING.md). install.sh carries
 # the same lines (RELEASE_KEYS); test/install-test.sh checks that they agree. `tando addon install`
-# checks the dashboard add-on's signature with these. No key yet: releases up to 0.2.2 are unsigned.
+# checks the add-ons' signatures with these. Releases up to 0.2.2 are unsigned; 0.3.0 is the first signed one.
+tando-release namespaces="tando-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH39rb6/lHj8MbUe0o0FEHiecURYKQOvQmbkec8UEqOP
