@@ -1,0 +1,49 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "Metrics of the server web-1 over 24h (144 buckets of 600 s).",
+ "data": {
+  "range": "24h",
+  "bucket_s": 600,
+  "data_since": "2026-11-21T12:40:00Z",
+  "fields": {
+   "cpu_percent": {
+    "min": 3,
+    "max": 12.5,
+    "avg": 7.75,
+    "last": 3,
+    "trend_per_h": -57.179,
+    "peak_at": "2026-11-21T13:00:00Z"
+   },
+   "disk_used_bytes": {
+    "min": 11900000000,
+    "max": 12000000000,
+    "avg": 11950000000,
+    "last": 12000000000,
+    "trend_per_h": 601884937,
+    "peak_at": "2026-11-21T13:10:00Z"
+   },
+   "load": {
+    "min": 0.42,
+    "max": 1.05,
+    "avg": 0.657,
+    "last": 0.5,
+    "trend_per_h": 0.408,
+    "peak_at": "2026-11-21T13:00:00Z"
+   },
+   "memory_used_bytes": {
+    "min": 1000000000,
+    "max": 1024000000,
+    "avg": 1011333333,
+    "last": 1024000000,
+    "trend_per_h": 45501955,
+    "peak_at": "2026-11-21T13:10:00Z"
+   }
+  }
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": false,
+ "source": "tando snapshot"
+}

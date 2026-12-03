@@ -1,0 +1,25 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1: 1 incidents, 99.93% up over 24 h.",
+ "data": {
+  "uptime_24h_pct": 99.93,
+  "uptime_7d_pct": 99.87,
+  "p95_ms": 85,
+  "last": "ok",
+  "incidents": [
+   {
+    "from": "2026-11-20T17:55:29Z",
+    "to": "2026-11-20T18:00:29Z",
+    "check": "down",
+    "untrusted_detail": "exited with status 1"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando health"
+}

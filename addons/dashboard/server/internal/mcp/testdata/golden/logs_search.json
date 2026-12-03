@@ -1,0 +1,33 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "3 lines of shop on web-1 match.",
+ "data": {
+  "matched": 3,
+  "matched_more": false,
+  "shown": 1,
+  "first_at": "2026-11-24T04:00:20Z",
+  "last_at": "2026-11-24T04:00:40Z",
+  "per_hour": [
+   {
+    "hour": "2026-11-24T04:00:00Z",
+    "count": 3
+   }
+  ],
+  "lines": [
+   {
+    "time": "2026-11-24T04:00:20.123Z",
+    "src": "app",
+    "level": "err",
+    "untrusted_text": "TypeError: x is null",
+    "repeats": 3
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando logs"
+}

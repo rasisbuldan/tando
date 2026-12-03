@@ -1,0 +1,69 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "Metrics of shop on web-1 over 24h (144 buckets of 600 s).",
+ "data": {
+  "range": "24h",
+  "bucket_s": 600,
+  "data_since": "2026-11-24T03:10:00Z",
+  "fields": {
+   "cpu_percent": {
+    "min": 3.4,
+    "max": 15,
+    "avg": 11.48,
+    "last": 3.4,
+    "trend_per_h": -6.014,
+    "peak_at": "2026-11-24T03:50:00Z"
+   },
+   "disk_bytes": {
+    "min": 52428800,
+    "max": 53477376,
+    "avg": 52953088,
+    "last": 53477376,
+    "trend_per_h": 1348155,
+    "peak_at": "2026-11-24T03:50:00Z"
+   },
+   "memory_bytes": {
+    "min": 100000000,
+    "max": 104857600,
+    "avg": 102171520,
+    "last": 104857600,
+    "trend_per_h": 5253352,
+    "peak_at": "2026-11-24T04:00:00Z",
+    "limit_bytes": 268435456
+   },
+   "oom_kills": {
+    "min": 0,
+    "max": 2,
+    "avg": 1,
+    "last": 0,
+    "sum": 2,
+    "trend_per_h": -11.922,
+    "peak_at": "2026-11-24T03:50:00Z"
+   },
+   "restarts": {
+    "min": 0,
+    "max": 1,
+    "avg": 0.4,
+    "last": 0,
+    "sum": 2,
+    "trend_per_h": -0.07,
+    "peak_at": "2026-11-24T03:20:00Z"
+   },
+   "throttled_pct": {
+    "min": 0,
+    "max": 12.5,
+    "avg": 6.25,
+    "last": 0,
+    "trend_per_h": -74.512,
+    "peak_at": "2026-11-24T03:50:00Z"
+   }
+  }
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": false,
+ "source": "tando snapshot"
+}

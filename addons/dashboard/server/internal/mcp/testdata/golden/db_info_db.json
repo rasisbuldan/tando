@@ -1,0 +1,43 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1: the database is 13 MB, 3 of 20 connections.",
+ "data": {
+  "bytes": 12582912,
+  "connections": 3,
+  "connection_limit": 20,
+  "latest": {
+   "at": "2026-11-24T04:04:42Z",
+   "max_connections": 20,
+   "active": 1,
+   "idle": 4,
+   "idle_in_transaction": 0,
+   "waiting": 0,
+   "longest_transaction_s": 1,
+   "xid_age": 1200200,
+   "wraparound_pct": 0.05,
+   "size_bytes": 12648448,
+   "server_version_num": 170002
+  },
+  "top_queries": [
+   {
+    "calls": 1200,
+    "mean_ms": 4.41,
+    "total_ms": 5300,
+    "untrusted_query": "SELECT * FROM \"orders\" WHERE id = $1 AND note LIKE $2"
+   },
+   {
+    "calls": 3,
+    "mean_ms": 300,
+    "total_ms": 900,
+    "untrusted_query": "UPDATE stock SET n = n - $1 WHERE path = $2 -- a\\b"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando snapshot"
+}

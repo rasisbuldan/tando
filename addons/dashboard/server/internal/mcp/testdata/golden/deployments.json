@@ -1,0 +1,36 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "2 deploys of shop on web-1, newest first; live: 20261117-101010.",
+ "data": {
+  "current": "20261117-101010",
+  "last_good": "20261117-101010",
+  "items": [
+   {
+    "release": "20261117-101010",
+    "kind": "deploy",
+    "result": "verified",
+    "at": "2026-11-24T02:04:39Z",
+    "total_s": 48.2,
+    "commit": "1234567890abcdef1234567890abcdef12345678",
+    "untrusted_branch": "main",
+    "dirty_files": 2,
+    "untrusted_deployer": "ci-bot"
+   },
+   {
+    "release": "20261116-101010",
+    "kind": "rollback",
+    "result": "verified",
+    "at": "2026-11-23T03:04:39Z",
+    "total_s": 6,
+    "untrusted_deployer": "alice"
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando snapshot; tando releases"
+}

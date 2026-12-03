@@ -1,0 +1,35 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "3 5xx answers of shop on web-1 in the last 1h, newest first.",
+ "data": {
+  "items": [
+   {
+    "time": "2026-11-24T04:04:10Z",
+    "status": 503,
+    "untrusted_path": "GET /",
+    "ms": 1
+   },
+   {
+    "time": "2026-11-24T04:03:20Z",
+    "status": 502,
+    "untrusted_path": "GET /api/items/:n",
+    "ms": 30012.5
+   },
+   {
+    "time": "2026-11-24T03:46:40Z",
+    "status": 500,
+    "untrusted_path": "POST /cart?token=[masked:secret]",
+    "ms": 12.1
+   }
+  ]
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando requests errors",
+ "dropped_fields": 1,
+ "masked": 1
+}

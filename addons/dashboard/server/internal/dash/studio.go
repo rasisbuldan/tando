@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"tando-dash/internal/tcli"
 )
 
 // The database studio from the dashboard (docs/SPEC.md "Database studio"). The server's studio is
@@ -294,7 +296,7 @@ func (st *studios) start(t *tunnel, argv []string, app string) (string, *apiErro
 		inW.Close()
 		return "", &apiError{Status: 502, Code: "start", Msg: "could not run tando: " + err.Error()}
 	}
-	errw := &lockedCap{c: capWriter{max: stderrKeep}}
+	errw := &lockedCap{c: tcli.CapWriter{Max: tcli.StderrKeep}}
 	cmd := exec.Command(path, argv...)
 	cmd.Env = append(append(append(os.Environ(), st.env...), writeEnv...), "TANDO_COLOR=never")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errw
@@ -422,7 +424,7 @@ func (st *studios) closeAll() {
 // lockedCap: a capWriter the exec copier writes while the handler may read it
 type lockedCap struct {
 	mu sync.Mutex
-	c  capWriter
+	c  tcli.CapWriter
 }
 
 func (l *lockedCap) Write(p []byte) (int, error) {
@@ -434,7 +436,7 @@ func (l *lockedCap) Write(p []byte) (int, error) {
 func (l *lockedCap) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.c.b.String()
+	return l.c.String()
 }
 
 // studioPath: the tando CLI and its environment, from the ExecRunner (tests: the fake)

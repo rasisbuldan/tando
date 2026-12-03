@@ -1,0 +1,17 @@
+{"time": "x", "usec": 1795492800123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "hello v1 on 3000"}
+{"time": "x", "usec": 1795492810123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "GET /cart"}
+{"time": "x", "usec": 1795492820123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "err", "msg": "TypeError: x is null"}
+{"time": "x", "usec": 1795492830123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "err", "msg": "TypeError: x is null"}
+{"time": "x", "usec": 1795492840123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "err", "msg": "TypeError: x is null"}
+{"time": "x", "usec": 1795492850123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "connecting to postgres://shop:hunter2@db:5432/shop"}
+{"time": "x", "usec": 1795492860123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "-----BEGIN RSA PRIVATE KEY-----"}
+{"time": "x", "usec": 1795492870123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "MIIEowIBAAKCAQEA"}
+{"time": "x", "usec": 1795492880123000, "src": "job:nightly", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "nightly started"}
+{"time": "x", "usec": 1795492890123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "b3BlbnNzaC1rZXk"}
+{"time": "x", "usec": 1795492900123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "-----END RSA PRIVATE KEY-----"}
+{"time": "x", "usec": 1795492910123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "after the key"}
+{"time": "x", "usec": 1795492920123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "warning", "msg": "slow request \u001b[31mred\u001b[0m \u202eevil"}
+{"time": "x", "usec": 1795492930123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "token=abc"}
+{"time": "x", "usec": 1795492940123000, "src": "app", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "token=def"}
+{"time": "x", "usec": 1795492950123000, "src": "systemd", "unit": "tando-shop.service", "priority": 6, "level": "info", "msg": "Started tando-shop.service"}
+not json

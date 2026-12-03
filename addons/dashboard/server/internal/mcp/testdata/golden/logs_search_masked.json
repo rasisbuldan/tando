@@ -1,0 +1,18 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "0 lines of shop on web-1 match.",
+ "data": {
+  "matched": 0,
+  "matched_more": false,
+  "shown": 0,
+  "per_hour": [],
+  "lines": []
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": false,
+ "source": "tando logs"
+}

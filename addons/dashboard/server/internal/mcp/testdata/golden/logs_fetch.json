@@ -1,0 +1,88 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "16 log lines of shop on web-1 (11 after folding duplicates).",
+ "data": {
+  "lines": [
+   {
+    "time": "2026-11-24T04:00:00.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "hello v1 on 3000"
+   },
+   {
+    "time": "2026-11-24T04:00:10.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "GET /cart"
+   },
+   {
+    "time": "2026-11-24T04:00:20.123Z",
+    "src": "app",
+    "level": "err",
+    "untrusted_text": "TypeError: x is null",
+    "repeats": 3
+   },
+   {
+    "time": "2026-11-24T04:00:50.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "connecting to postgres://[masked:userinfo]@db:5432/shop"
+   },
+   {
+    "time": "2026-11-24T04:01:00.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "[masked:pem]",
+    "repeats": 2
+   },
+   {
+    "time": "2026-11-24T04:01:20.123Z",
+    "src": "job:nightly",
+    "level": "info",
+    "untrusted_text": "nightly started"
+   },
+   {
+    "time": "2026-11-24T04:01:30.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "[masked:pem]",
+    "repeats": 2
+   },
+   {
+    "time": "2026-11-24T04:01:50.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "after the key"
+   },
+   {
+    "time": "2026-11-24T04:02:00.123Z",
+    "src": "app",
+    "level": "warning",
+    "untrusted_text": "slow request red evil"
+   },
+   {
+    "time": "2026-11-24T04:02:10.123Z",
+    "src": "app",
+    "level": "info",
+    "untrusted_text": "token=[masked:secret]",
+    "repeats": 2
+   },
+   {
+    "time": "2026-11-24T04:02:30.123Z",
+    "src": "systemd",
+    "level": "info",
+    "untrusted_text": "Started tando-shop.service"
+   }
+  ],
+  "shown": 11
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando logs",
+ "dropped_fields": 1,
+ "masked": 4
+}

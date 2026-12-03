@@ -1,0 +1,32 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "a path of shop on web-1 that answered 5xx in the last 24 h.",
+ "data": {
+  "item": {
+   "kind": "http_5xx",
+   "fingerprint": "h:4b4e9d031f13",
+   "count": 40,
+   "untrusted_path": "GET /api/items/:n",
+   "count_5xx": 5,
+   "share": 0.125,
+   "window": "24h",
+   "last_5xx_bucket": "2026-11-21T07:47:50Z"
+  },
+  "latency": {
+   "count": 40,
+   "mean_ms": 30,
+   "max_ms": 900,
+   "count_5xx": 5
+  }
+ },
+ "truncated": false,
+ "hints": [
+  "requests_errors {\"host\": \"web-1\", \"app\": \"shop\", \"since\": \"24h\"}",
+  "logs_fetch {\"host\": \"web-1\", \"app\": \"shop\", \"since\": \"@1795247210\", \"until\": \"@1795247390\"}"
+ ],
+ "untrusted": true,
+ "source": "tando requests summary"
+}

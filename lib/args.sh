@@ -59,9 +59,10 @@ help_overview() {
     [ -f "$f" ] || continue
     n=${f##*/cmd-}; n=${n%.sh}
     [ "$n" = logx ] || spec_has "$n" && continue
-    more="${more:+$more ${UI_G_MID} }$n"
+    more="${more:+$more, }$n"
   done
-  # one line (the overview fits a screen): tando help <name> shows each one's "# help:" line
+  # one line (the overview fits a screen; commas: ten names fit in 80 columns): tando help <name>
+  # shows each one's "# help:" line
   [ -n "$more" ] && printf 'Plugins    %s\n' "$more" | fold -s -w 78
   return 0
 }

@@ -1,0 +1,40 @@
+{
+ "ok": true,
+ "host": "web-1",
+ "app": "shop",
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "shop on web-1 is running, release 20261117-101010.",
+ "data": {
+  "state": "running",
+  "state_reason": "running",
+  "link": "https://shop.example.com/",
+  "current": {
+   "release": "20261117-101010",
+   "commit": "1234567890abcdef1234567890abcdef12345678",
+   "untrusted_branch": "main",
+   "deployed_at": "2026-11-17T10:10:10Z"
+  },
+  "last_good": "20261117-101010",
+  "restarts_24h": 2,
+  "memory_bytes": 104857600,
+  "memory_limit_bytes": 268435456,
+  "cpu_pct": 3.4,
+  "uptime_24h_pct": 99.93,
+  "probe_p95_ms": 85,
+  "alerts": [],
+  "last_deploy": {
+   "release": "20261117-101010",
+   "result": "verified",
+   "at": "2026-11-24T02:04:39Z"
+  },
+  "database": {
+   "bytes": 12582912,
+   "connections": 3,
+   "connection_limit": 20
+  }
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": true,
+ "source": "tando snapshot"
+}

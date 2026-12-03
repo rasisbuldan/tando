@@ -1,0 +1,62 @@
+{
+ "ok": true,
+ "as_of": "2026-11-24T04:05:00Z",
+ "summary": "1 servers, 5 apps; 1 down, failed or with a firing alert.",
+ "data": {
+  "hosts": [
+   {
+    "host": "web-1",
+    "reachable": true,
+    "load_1": 0.42,
+    "memory_pct": 50,
+    "disk_pct": 30,
+    "apps_total": 5,
+    "apps": [
+     {
+      "app": "api",
+      "state": "down",
+      "state_reason": "down",
+      "release": "20261117-090909",
+      "alerts_firing": [
+       "down"
+      ]
+     },
+     {
+      "app": "fresh",
+      "state": "not_deployed",
+      "state_reason": "deploying",
+      "alerts_firing": []
+     },
+     {
+      "app": "docs",
+      "state": "static",
+      "state_reason": "static",
+      "release": "20261116-080808",
+      "alerts_firing": []
+     },
+     {
+      "app": "jobs",
+      "state": "stopped",
+      "state_reason": "stopped",
+      "release": "20261115-070707",
+      "alerts_firing": []
+     },
+     {
+      "app": "shop",
+      "state": "running",
+      "state_reason": "running",
+      "release": "20261117-101010",
+      "alerts_firing": []
+     }
+    ]
+   }
+  ],
+  "apps_total": 5,
+  "offset": 0,
+  "shown": 5
+ },
+ "truncated": false,
+ "hints": [],
+ "untrusted": false,
+ "source": "tando snapshot"
+}
