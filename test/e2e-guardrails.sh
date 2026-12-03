@@ -205,7 +205,7 @@ if command -v docker > /dev/null 2>&1 || command -v podman > /dev/null 2>&1; the
   up g-c; rc=$?
   port=$(srv "sudo sed -n 's/^port=//p' /opt/tando/apps/g-c/app.conf")
   check "G28 a container app's slice has its rules (chain containers)" eval '[ $rc = 0 ] && srv "sudo nft list chain inet tando containers" | grep -F -e "tando-g\\x2dc.slice" -e "tando-g-c.slice" | grep -q "tcp dport { 25, 465, 587, 2525 }"'
-  check "G28b its units (app, pre-flight, env check) load the rules before they start, and fail without them" eval 'srv "systemctl cat tando-g-c.service" | grep -q "^ExecStartPre=+/opt/tando/bin/tando-agent fw-ctr g-c\$"'
+  check "G28b its units (app, pre-flight, env check) load the rules before they start, and fail without them" eval 'srv "systemctl cat tando-g-c.service" | grep -q "^ExecStartPre=+/opt/tando/bin/tando-hook fw-ctr g-c\$"'
   m0=$(cnt app_mail)
   srv "sudo podman exec tando-g-c-$port sh -c 'nc -w 4 192.0.2.1 25 < /dev/null'" > /dev/null
   m1=$(cnt app_mail)

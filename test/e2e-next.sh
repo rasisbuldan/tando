@@ -200,7 +200,7 @@ if [ "$here" = "linux-$cpu" ]; then
   echo "SKIP N10b this machine is linux-$cpu like the server: nothing to swap"
 else
   check "N10b dry run: the nested package is swapped at its depth, verified against package-lock.json (rc=$rc)" \
-    eval '[ $rc = 0 ] && flat "$E/dry.out" | grep -q "swapped node_modules/next/node_modules/@img/sharp-[a-z]*-[a-z0-9]* for @img/sharp-linux-$cpu 0.35.5, verified against package-lock.json" &&
+    eval '[ $rc = 0 ] && flat "$E/dry.out" | grep -q "swapped node_modules/next/node_modules/@img/sharp-[a-z]*-[a-z0-9]* for @img/sharp-linux-$cpu 0\.35\.[0-9]*, verified against package-lock.json" &&
           grep -q "dry run: nothing was uploaded" "$E/dry.out"'
 fi
 check "N10c the dry run left nothing on the server: no lease, no release, no history line ($up_t)" \

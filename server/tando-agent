@@ -4428,7 +4428,7 @@ cmd_doctor() {
   local rold; rold=$(root_lines_old)
   if [[ -n $rold ]]; then
     row check fail "root hooks" "$(grep -c . <<< "$rold") unit(s) run a root command with the app's env (${rold//$'\n'/ }): tando host setup <host> rewrites them"
-  else row check ok "root hooks" "every root command of an app's units starts tando-hook"; fi
+  else row check ok "root hooks" "the app units' root commands all start tando-hook"; fi
   for name in agent gate logs metrics watch status daemon offsite host studio; do
     case $name in
       agent) file=$AGENT want=${1:-};;

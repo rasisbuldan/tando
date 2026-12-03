@@ -101,7 +101,7 @@ check "HE4b never a value" eval '! grep -q "$P\|xtrace\|/run/hke-ld" "$E/setup2.
 
 # ---- HE5. a unit written by an agent from before (or an older one since) ---------------------------
 "$R" doctor test > "$E/doc1.out" 2>&1
-check "HE5a tando doctor: every root command of the app's units starts tando-hook" grep -q "root hooks.*every root command" "$E/doc1.out"
+check "HE5a tando doctor: every root command of the app's units starts tando-hook" grep -q "root hooks.*root commands all start tando-hook" "$E/doc1.out"
 srv "sudo sed -i 's#^ExecCondition=+/opt/tando/bin/tando-hook wake-admit hk#ExecCondition=+/opt/tando/bin/tando-agent wake-admit hk#' /etc/systemd/system/tando-hk.service"
 "$R" doctor test > "$E/doc2.out" 2>&1
 grep 'root hooks' "$E/doc2.out" | sed 's/^/  /' >&2

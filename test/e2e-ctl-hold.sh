@@ -124,6 +124,9 @@ APP=nap req w app.release
 check "H23 released, the idle app answers again (socket back)" eval 'ok && [ "$(napc)" = 200 ] && [ "$(sock)" = active ]'
 
 # ---- previews: held with their parent (the same code on another link) ----------------------------
+# (previews ask for a password by default since preview auth: this suite reads the hold's pages,
+# so the preview is made open)
+printf 'preview_auth = off\n' >> "$W/shop/tando.conf"
 (cd "$W/shop" && "$R" preview up --branch pv1 > "$E/pv.log" 2>&1)
 pvc() { curl -s -o "$E/body" -w '%{http_code}' --max-time 20 "$(t_url shop-pv1)"; }
 check "H24 control: shop's preview shop-pv1 serves (200)" eval '[ "$(pvc)" = 200 ]'
