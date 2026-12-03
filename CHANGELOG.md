@@ -4,11 +4,12 @@ All notable changes to tando. The version is in `VERSION`; releases are tagged `
 built by `scripts/release.sh` (see docs/RELEASING.md). Format: one section per release, newest
 first, grouped by area.
 
-## Unreleased
+## 0.3.0 - 2026-12-03
 
 Highlights: a server holds 100 apps and more; a dashboard add-on (web app, installed on the
-laptop); an always-on database studio; cloud-style monitoring of the server, the apps and their
-databases; scale to zero; faster deploys. Several defaults change: read "On upgrade" first.
+laptop); an MCP add-on for AI agents (`tando mcp`); signed releases; an always-on database
+studio; cloud-style monitoring of the server, the apps and their databases; scale to zero; faster
+deploys. Several defaults change: read "On upgrade" first.
 
 ### Security
 
@@ -319,6 +320,53 @@ databases; scale to zero; faster deploys. Several defaults change: read "On upgr
   ranges are refreshed daily with the last good list kept and an alert after three failures;
   `origin_cert=`/`origin_key=` serve an origin certificate from files. Off unless set. Docs:
   docs/COMMANDS.md "Behind an edge: origin mode". Suite `e2e-origin`.
+
+### New: the MCP add-on for AI agents (not in the main archive)
+
+- `tando mcp`: an MCP server on stdio (`tando-mcp`, the add-on: `tando addon install mcp`; an MCP
+  client starts it as `{"command": "tando", "args": ["mcp"]}`). Its tools read the fleet through
+  this CLI's `--json` verbs from a fixed list of argument shapes: fleet and app status, health,
+  deployments, alerts, doctor, jobs, backups, metrics, previews, env names (never values), logs
+  (fetch and search), requests and their errors, error groups, database info, schema and read-only
+  queries (studio agent mode), and the writes deploy, rollback and app power, each behind a change
+  plan.
+- What an agent may do is `~/.config/tando/mcp.conf` (never `TANDO_CONFIG_DIR`; refused when it is
+  a symlink, not yours or readable by others): `tando mcp init` writes servers with `status` and apps
+  with `logs`, never `db` or a write; `tando mcp grant` (at a terminal only) adds `db`, `deploy`,
+  `rollback` and `power` per app with a confirm mode; `tando mcp check` prints the policy as it
+  counts and what is inactive; `--hosts`, `--apps` and `--read-only` only narrow it.
+- Writes wait for `tando mcp approve` at a terminal (with `confirm = approve`, or in `client` mode
+  whenever a write is not routine); after two failed deploys an app's writes are locked until
+  `tando mcp unlock`. Every call is in `~/.config/tando/mcp-audit.log` (`tando mcp audit`), and the
+  server's audit records them as `TANDO_FROM=mcp`. Secrets in logs and errors are masked; text
+  written by apps and their users comes under `untrusted_` keys. Against a client that also has a
+  shell this is not a security boundary: such an agent can run `tando` itself.
+- For it: `tando deploy|rollback|restart|stop|start --progress-fd N`, a machine-readable progress
+  stream; `tando errors --json` with a sample per group and `tando requests errors --json`; the
+  database studio's agent mode (the app's own scopes only, bounded queries).
+- `tando addon install|uninstall mcp` installs `tando-mcp-<v>-<platform>.tar.gz` like the
+  dashboard (signature, or `--sha256` for a local build), into `~/.local/lib/tando-mcp/<v>/` with
+  `~/.local/bin/tando-mcp`; uninstall leaves `mcp.conf` and `mcp-audit.log`.
+  `scripts/release-dashboard.sh --addon mcp` builds it. Suite `e2e-mcp`.
+
+### New: signed releases, notifications, safety
+
+- Releases are signed (SSH signatures, namespace `tando-release`; docs/RELEASING.md "Signing"):
+  `install.sh` checks `<archive>.sig` against the keys it carries and stops with `SIGNATURE CHECK
+  FAILED` on a mismatch; a download without a signature needs `--sha256 HEX` (0.2.2 and older);
+  an archive whose VERSION is not the one asked for, or an older version than the one installed
+  (without `--allow-downgrade`), is refused. `tando addon install` checks the add-ons the same way,
+  with `lib/release-keys`. From a checkout, install.sh runs `npm ci` for the dashboard only with
+  `--build-dashboard` or a yes at its question.
+- Deploy notifications, opt-in: `tando alerts set notify_deploys=on` (or `<app>.notify_deploys=on`)
+  sends each deploy and manual rollback through the alert notifiers. `tando env diff [.env |
+  --with other-app]` compares variable names, never values.
+- Preview links are protected by basic auth by default (`tando preview password`; `preview_auth =
+  off` in the parent's tando.conf turns it off); `tando ci github --previews` writes a
+  pull-request preview workflow.
+- `tando host setup` and `tando go` close with up to two safety hints; `tando doctor` warns when the
+  offsite key can delete or overwrite the backups; `backup_interval` (5m to 23h) adds interval
+  backups next to the nightly queue (docs/BACKUP.md).
 
 ### New: the dashboard add-on (not in the main archive)
 

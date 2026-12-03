@@ -17,10 +17,13 @@ completions/gen.sh                             # if commands changed (lint warns
 export TANDO_SIGN_KEY=~/.ssh/tando-release     # the release key (see "Signing"); never in the repo
 scripts/release.sh                             # dist/tando-0.2.3.tar.gz, .sha256, .sig, SHA256SUMS(.sig)
 scripts/release-dashboard.sh                   # dist/tando-dash-0.2.3-<platform>.tar.gz, .sha256, .sig
+scripts/release-dashboard.sh --addon mcp       # dist/tando-mcp-0.2.3-<platform>.tar.gz, .sha256, .sig
 scripts/release.sh --check                     # optional: builds twice (Go from an empty cache), compares bytes
 v=0.2.3 files="dist/tando-$v.tar.gz dist/tando-$v.tar.gz.sig dist/tando-$v.tar.gz.sha256 dist/SHA256SUMS dist/SHA256SUMS.sig"
 for p in darwin-universal linux-amd64 linux-arm64; do
-  files="$files dist/tando-dash-$v-$p.tar.gz dist/tando-dash-$v-$p.tar.gz.sig dist/tando-dash-$v-$p.tar.gz.sha256"
+  for a in tando-dash tando-mcp; do
+    files="$files dist/$a-$v-$p.tar.gz dist/$a-$v-$p.tar.gz.sig dist/$a-$v-$p.tar.gz.sha256"
+  done
 done
 ls $files > /dev/null &&                       # every file there, each .sig too, or stop here
 git tag -a v$v -m "tando $v" && git push origin v$v &&
@@ -28,7 +31,8 @@ gh release create v$v $files install.sh --notes-file <(sed -n "/^## $v/,/^## /p"
 ```
 
 The files are named one by one, each archive with its `.sig`: a missing signature stops the
-upload before the tag.
+upload before the tag. Both add-ons (the dashboard, `tando-dash`, and the MCP server, `tando-mcp`)
+are release assets of the same version: `tando addon install dashboard|mcp` downloads them from it.
 
 `scripts/release.sh` and `scripts/release-dashboard.sh` stop at once without `TANDO_SIGN_KEY`
 (`--unsigned` builds an unsigned one, for tests and packages: never publish it). Each signature is

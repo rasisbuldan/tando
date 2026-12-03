@@ -188,7 +188,7 @@ loop 0.1%. `tando ls` renders 200 apps in 0.17 s. Method and raw numbers are in 
 spike audits kept with the project; the design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 "Many apps on one server".
 
-On a real 1 CPU, 2 GB server (this tree, 0.3.0 unreleased, against 0.2.2 where it was measured):
+On a real 1 CPU, 2 GB server (0.3.0, against 0.2.2 where it was measured):
 
 | | 0.2.2 | now |
 |---|---|---|
@@ -268,7 +268,7 @@ checks are `care`, `updates`, `reboot`, `exposed`, `ssh`, `units`, `readonly`, `
 
 ## Status
 
-Pre-1.0 (released 0.2.2; this tree is 0.3.0, unreleased). Tested on Ubuntu 26.04. Offsite backup is tested against a fake S3 only.
+Pre-1.0 (0.3.0). Tested on Ubuntu 26.04. Offsite backup is tested against a fake S3 only.
 See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is open.
 
 ## Documentation
