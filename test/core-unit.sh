@@ -1101,6 +1101,54 @@ check "U50a props puts HOST=127.0.0.1 in the units' env beside PORT" eval 'agent
 check "U50b init: Django, FastAPI, Flask listen on \$HOST; no start command names 127.0.0.1" eval '
   [ "$(grep -cF -e "gunicorn -b \\\$HOST:" -e "--host \\\$HOST " "$ROOT/lib/build.sh")" = 3 ] && ! grep -q "start=\"[^\"]*127[.]0[.]0[.]1" "$ROOT/lib/build.sh"'
 
+# ---- U51 retire_ctl (host setup): control plane mode of tando 0.3.0 is turned off: its sshd
+# drop-in (sshd -t must pass without it, else it is put back and setup stops), sudo rule, CA and
+# the login of tando-ctl (locked); its data stays. Only what 0.3.0 wrote: other contents are left.
+# (sshd, systemctl, getent, usermod, pkill: stubs; $T/rc/calls: what ran)
+rc_tree() { # [other]: 0.3.0's files, or files with other contents
+  rm -rf "$T/rc"; mkdir -p "$T/rc/r/ctl/store" "$T/rc/ssh/sshd_config.d" "$T/rc/sudo"; : > "$T/rc/ssh/sshd_config"
+  if [ "${1:-}" = other ]; then
+    echo "AuthorizedPrincipalsCommand /opt/other/bin/gate ctl-principals %s %i" > "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf"
+    echo "tando-ctl ALL=(root) NOPASSWD: /opt/other/bin/gate ctl-root" > "$T/rc/sudo/tando-ctl"
+    echo "TrustedUserCAKeys $T/rc/r/ctl/ca.pub" > "$T/rc/ssh/sshd_config.d/60-other.conf"
+  else
+    echo "AuthorizedPrincipalsCommand $T/rc/r/bin/tando-gate ctl-principals %s %i" > "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf"
+    echo "tando-ctl ALL=(root) NOPASSWD: $T/rc/r/bin/tando-gate ctl-root" > "$T/rc/sudo/tando-ctl"
+  fi
+  echo "ssh-ed25519 AAAA" > "$T/rc/r/ctl/ca.pub"
+}
+rcr() { # sshd-t-rc shell-of-tando-ctl fn -> output of fn, then the stubs' calls
+  # shellcheck disable=SC2016 # (the agent's functions with stubs, in their own shell)
+  "$BASH" -c 'eval "$1"; T=$2 SRC=$3 SH=$4 R=$2/rc/r RET_SSHD=$2/rc/ssh RET_SUDOERS=$2/rc/sudo RET_CTL_KEEP="$2/rc/r/ctl"
+    grepq() { grep "$@" > /dev/null; }; die() { echo "die: $*"; exit 1; }
+    sshd() { echo "sshd $*" >> "$T/rc/calls"; return "$SRC"; }; systemctl() { echo "systemctl $*" >> "$T/rc/calls"; }
+    getent() { [ -n "$SH" ] && echo "tando-ctl:x:990:990::/nonexistent:$SH"; }
+    usermod() { echo "usermod $*" >> "$T/rc/calls"; }; pkill() { echo "pkill $*" >> "$T/rc/calls"; }
+    rm -f "$T/rc/calls"; '"$3"'; cat "$T/rc/calls" 2> /dev/null' _ "$(agent_fn retired_ctl_left retired_kept retire_ctl)" "$T" "$1" "$2"
+}
+rc_tree
+check "U51a 0.3.0's leftovers are listed (doctor)" eq "$(rcr 0 "$T/rc/r/bin/tando-gate" retired_ctl_left | tr '\n' '|')" \
+  "sshd drop-in $T/rc/ssh/sshd_config.d/50-tando-ctl.conf|sudo rule $T/rc/sudo/tando-ctl|CA $T/rc/r/ctl/ca.pub|login of the user tando-ctl|"
+check "U51b turned off: drop-in, sudo rule, CA and the login go, sshd checked and reloaded, the data stays" eval '
+  o=$(rcr 0 "$T/rc/r/bin/tando-gate" "retire_ctl; echo \"\$RET_CTL\"")
+  [ "$(printf "%s\n" "$o" | head -1)" = "control plane mode (removed in 0.4.0) is now off: sshd drop-in, sudo rule, CA, tando-ctl locked; its data is kept in $T/rc/r/ctl" ] &&
+  printf "%s\n" "$o" | grep -qx "sshd -t" && printf "%s\n" "$o" | grep -qx "systemctl reload ssh" &&
+  printf "%s\n" "$o" | grep -qx "usermod -L -e 1 -s /usr/sbin/nologin tando-ctl" &&
+  [ ! -e "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf" ] && [ ! -e "$T/rc/sudo/tando-ctl" ] && [ ! -e "$T/rc/r/ctl/ca.pub" ] && [ -d "$T/rc/r/ctl/store" ]'
+check "U51c ... after which nothing is left to list or do" eval '
+  [ -z "$(rcr 0 "" retired_ctl_left)" ] && [ -z "$(rcr 0 "" "retire_ctl; echo \"\$RET_CTL\"" | tr -d "\n")" ]'
+rc_tree
+check "U51d sshd -t fails without the drop-in: it is put back, setup stops, nothing else changed" eval '
+  o=$(rcr 1 "$T/rc/r/bin/tando-gate" retire_ctl)
+  printf "%s\n" "$o" | grep -q "^die: control plane mode (removed in 0.4.0) could not be turned off: sshd -t fails" &&
+  [ -f "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf" ] && [ -f "$T/rc/sudo/tando-ctl" ] && [ -f "$T/rc/r/ctl/ca.pub" ] && ! printf "%s\n" "$o" | grep -q usermod'
+rc_tree other
+check "U51e files another program wrote, a CA another sshd file names, a tando-ctl with another shell: left as they are" eval '
+  o=$(rcr 0 /opt/other/bin/gate "retire_ctl; echo \"ret=\$RET_CTL\"")
+  [ "$o" = "ret=" ] && [ -f "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf" ] && [ -f "$T/rc/sudo/tando-ctl" ] && [ -f "$T/rc/r/ctl/ca.pub" ] &&
+  [ -z "$(rcr 0 /opt/other/bin/gate retired_ctl_left)" ]'
+check "U51f host setup retires it in the system step; doctor reports leftovers" eval '
+  agent_fn cmd_setup | grep -qF "retire_ctl; [[ -z \$RET_CTL ]] || got+=" && agent_fn cmd_doctor | grep -qF "[[ \$EUID == 0 ]] && retired_doctor"'
 
 # ---- U52 data nodes (removed in 0.4.0): a data node, or a server whose databases are on one, is
 # refused by host setup unless data_node=off; that turns it off and keeps the data; configure never

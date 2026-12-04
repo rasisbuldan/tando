@@ -3810,21 +3810,69 @@ EOF
   systemctl daemon-reload && systemctl enable -q tando-firewall.service
 }
 
-# ---- removed in 0.4.0: data nodes ------------------------------------------------------------
-# A server set up by tando 0.3.0 may be a data node, or use one. host setup refuses it until asked
-# (retire_data_check), then turns it off with data_node=off (retire_data); tando doctor reports
-# what is left (retired_doctor). The data stays on disk and is no longer written: a data node's
-# records ($R/data), certificates (/etc/tando-data) and its projects' roles and databases; an app
-# node's pinned CA ($R/db-ca.pem).
-RET_UNITS=/etc/systemd/system
+# ---- removed in 0.4.0: control plane mode and data nodes ------------------------------------
+# A server set up by tando 0.3.0 may still have either on. host setup turns them off (retire_ctl,
+# and retire_data with data_node=off) and tando doctor reports what is left (retired_doctor).
+# Their data stays on disk and is no longer written: the control plane's request store and
+# revocation list ($R/ctl), its artifacts and specs (/var/lib/tando/ctl), the usage ledger
+# (/var/lib/tando/usage); a data node's records ($R/data), certificates (/etc/tando-data) and its
+# projects' roles and databases; an app node's pinned CA ($R/db-ca.pem). Only what 0.3.0's
+# tando-gate and agent wrote is removed: a file with other contents is left as it is.
+RET_SSHD=/etc/ssh RET_SUDOERS=/etc/sudoers.d RET_UNITS=/etc/systemd/system
+RET_CTL_KEEP="$R/ctl /var/lib/tando/ctl /var/lib/tando/usage"
 RET_DATA_KEEP="$R/data /etc/tando-data $R/db-ca.pem"
 RET_HBA_BEGIN="# >>> tando data node (written by tando: edits inside this block do not last)"
 RET_HBA_END="# <<< tando data node"
+# retired_ctl_left: what of control plane mode is still set up, one item a line
+retired_ctl_left() {
+  local d=$RET_SSHD/sshd_config.d/50-tando-ctl.conf
+  [[ -f $d ]] && grepq -F "$R/bin/tando-gate ctl-principals" "$d" && echo "sshd drop-in $d"
+  [[ -f $RET_SUDOERS/tando-ctl ]] && grepq -F "$R/bin/tando-gate ctl-root" "$RET_SUDOERS/tando-ctl" && echo "sudo rule $RET_SUDOERS/tando-ctl"
+  # (the CA: unless an sshd file other than that drop-in names it)
+  [[ -f $R/ctl/ca.pub ]] && ! grep -rlsF "$R/ctl/ca.pub" "$RET_SSHD/sshd_config" "$RET_SSHD/sshd_config.d" | grepq -v '/50-tando-ctl\.conf$' &&
+    echo "CA $R/ctl/ca.pub"
+  [[ $(getent passwd tando-ctl | cut -d: -f7) == "$R/bin/tando-gate" ]] && echo "login of the user tando-ctl"
+  return 0
+}
 # retired_kept dirs...: those of them that exist, space separated
 retired_kept() {
   local x o=""
   for x; do [[ -e $x ]] && o+="${o:+ }$x"; done
   echo "$o"
+}
+# retire_ctl (host setup): control plane mode off. The drop-in goes first and sshd must accept the
+# configuration without it (else it is put back and setup stops); then the sudo rule, the CA when
+# no sshd file names it any more, and the user's login (locked, expired, no shell). RET_CTL says
+# what it did (empty: nothing was on).
+retire_ctl() {
+  local d=$RET_SSHD/sshd_config.d/50-tando-ctl.conf did=() keep
+  RET_CTL=""
+  if [[ -f $d ]] && grepq -F "$R/bin/tando-gate ctl-principals" "$d"; then
+    mv -f "$d" "$d.retired" || die "could not remove $d"
+    if sshd -t > /dev/null 2>&1; then
+      rm -f "$d.retired"
+      systemctl reload ssh > /dev/null 2>&1 || systemctl reload sshd > /dev/null 2>&1 || true
+      did+=("sshd drop-in")
+    else
+      mv -f "$d.retired" "$d"
+      die "control plane mode (removed in 0.4.0) could not be turned off: sshd -t fails (above); fix sshd's configuration, then run tando host setup again"
+    fi
+  fi
+  if [[ -f $RET_SUDOERS/tando-ctl ]] && grepq -F "$R/bin/tando-gate ctl-root" "$RET_SUDOERS/tando-ctl"; then
+    rm -f "$RET_SUDOERS/tando-ctl" && did+=("sudo rule")
+  fi
+  if [[ -f $R/ctl/ca.pub ]] && ! grep -rqsF "$R/ctl/ca.pub" "$RET_SSHD/sshd_config" "$RET_SSHD/sshd_config.d"; then
+    rm -f "$R/ctl/ca.pub" && did+=("CA")
+  fi
+  if [[ $(getent passwd tando-ctl | cut -d: -f7) == "$R/bin/tando-gate" ]]; then
+    usermod -L -e 1 -s /usr/sbin/nologin tando-ctl > /dev/null 2>&1 || die "could not lock the user tando-ctl"
+    pkill -KILL -u tando-ctl 2> /dev/null
+    did+=("tando-ctl locked")
+  fi
+  ((${#did[@]})) || return 0
+  keep=$(retired_kept $RET_CTL_KEEP)
+  RET_CTL="control plane mode (removed in 0.4.0) is now off: $(printf '%s, ' "${did[@]}")"
+  RET_CTL="${RET_CTL%, }${keep:+; its data is kept in $keep}"
 }
 # retired_db_host_msg: an app node whose databases were on a data node (host.conf db_host)
 retired_db_host_msg() {
@@ -3877,7 +3925,11 @@ retire_data() {
 }
 # retired_doctor: rows for what is left of them
 retired_doctor() {
-  local keep
+  local left keep
+  left=$(retired_ctl_left | paste -sd, - | sed 's/,/, /g')
+  keep=$(retired_kept $RET_CTL_KEEP)
+  if [[ -n $left ]]; then row check warn "control plane" "removed in 0.4.0 but still set up here ($left): tando host setup <host> turns it off"
+  elif [[ -n $keep ]]; then row check ok "control plane" "off (removed in 0.4.0); its data is kept in $keep: delete it when no longer needed"; fi
   if [[ ${H[role]:-} == data ]]; then row check fail "data node" "removed in 0.4.0 but still on here: move its projects' databases, then tando host setup <host> data_node=off"
   elif [[ -n ${H[db_host]:-} ]]; then row check fail "data node" "this server's databases are on the data node ${H[db_host]}, removed in 0.4.0: stay on 0.3.0, or tando host setup <host> data_node=off"
   elif [[ -f $RET_UNITS/tando-data-renew.timer ]]; then row check warn "data node" "removed in 0.4.0; tando-data-renew.timer is still here: tando host setup <host> data_node=off removes it"
@@ -4137,6 +4189,7 @@ EOF
   studio_setup || die "could not install the studio service (sudo journalctl -u tando-studio shows why)"
   got="units, journals"
   # what tando 0.3.0 had on and 0.4.0 removed (retire_data_check refused it above unless asked)
+  retire_ctl; [[ -z $RET_CTL ]] || got+="; $RET_CTL"
   ((dnoff)) && { retire_data; [[ -z $RET_DATA ]] || got+="; $RET_DATA"; }
   local mem; mem=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
   if [[ $swap != no ]] && ! swapon --show=NAME --noheadings 2> /dev/null | grepq . &&
