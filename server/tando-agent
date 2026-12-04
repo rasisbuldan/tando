@@ -6078,7 +6078,8 @@ build_venv() {
 # static: no process to pre-flight; the health path must exist as a file in the release
 preflight_static() {
   has_unit && return 0
-  local f=$rel/${C[health]#/}
+  local h=${C[health]:-/}   # (an app.conf without the key: /, under set -u)
+  local f=$rel/${h#/}
   [[ -d $f ]] && f=$f/index.html
   [[ -f $f ]] || fail "pre-flight: ${C[health]:-/} is not a file in the release"
 }

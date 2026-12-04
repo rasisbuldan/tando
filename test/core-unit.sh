@@ -1063,6 +1063,17 @@ check "U44g root_lines_old names the units of apps with a root command that is n
   eq "$("$BASH" -c 'eval "$1"; HOOK=/opt/tando/bin/tando-hook; grepq() { grep "$@" > /dev/null; }; root_lines_old' _ "$(agent_fn root_lines_old | sed "s#/etc/#$T/etc/#g")" | tr '\n' ' ')" "tando-a2.service tando-a3_job-j.service "
 
 
+# ---- U47 preflight_static: an app.conf without a health key is checked at / (index.html), not
+# stopped by set -u ("unbound variable")
+# (C is an associative array: bash 4 or later, so a SKIP under macOS's bash 3.2)
+mkdir -p "$T/ps/rel"; : > "$T/ps/rel/index.html"
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  # shellcheck disable=SC2016 # (the agent's function with stubs, in its own shell)
+  check "U47 preflight_static with no health key: / is the release's index.html, under set -u" \
+    eq "$("$BASH" -c 'set -u; declare -A C=([start]=x); eval "$1"; has_unit() { return 1; }; fail() { echo "fail: $*"; exit 1; }
+      rel=$2; preflight_static && echo ok' _ "$(agent_fn preflight_static)" "$T/ps/rel" 2>&1)" ok
+else echo "SKIP core-unit: U47 preflight_static with no health key (needs bash 4 or later)"; fi
+
 # ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
 # 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
 # alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)
