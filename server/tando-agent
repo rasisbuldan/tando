@@ -5174,7 +5174,6 @@ cmd_configure() {
                cat "$D/confs/$conf" "$AGENT"; } | cksum | cut -d' ' -f1)
   if ((!new)) && [[ ${S[applied]:-} == "$applied" ]] && [[ -f /etc/caddy/tando/$A.caddy || ${C[caddy]:-} == external ]]; then
     echo "port=${C[port]:-}"; echo "link=$(link)"; echo "created=0"; echo "changed=0"; echo "conf=$conf"
-    [[ -z $dbro ]] || echo "$dbro"
     AUDIT_VERB=""   # nothing changed (every deploy asks): nothing to record
     return 0
   fi
@@ -5212,7 +5211,6 @@ cmd_configure() {
   cfg_reload "$new"
   st applied "$applied"
   echo "port=${C[port]:-}"; echo "link=$(link)"; echo "created=$new"; echo "changed=1"; echo "conf=$conf"
-  [[ -z $dbro ]] || echo "$dbro"
 }
 
 # cfg_reload new: configure's one daemon-reload (with 200 apps 4.5-8 s of PID 1, and new apps
