@@ -2,8 +2,8 @@
 
 Who and what tando defends against, where the trust boundaries are, which mechanism holds each
 one (with the file to read), what is left open, and where an outside reviewer should start. It is
-written for an operator who runs many small apps for other people on a few servers ("many small
-apps on one node"), but every statement also holds for one person with one server. It summarises
+written for the owner of one VM that runs many small apps ("many small apps on one node"). Several
+such VMs managed from one laptop are each an install of their own: nothing here crosses between them. It summarises
 and indexes the longer reasoning in [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundaries) (trust
 boundaries and the third review), [SECURITY-REVIEW-2.md](SECURITY-REVIEW-2.md),
 [SECURITY-REVIEW-CI.md](SECURITY-REVIEW-CI.md), [STUDIO.md](STUDIO.md), [PREVIEWS.md](PREVIEWS.md),
@@ -15,11 +15,11 @@ Status words: **built** (in the tree and tested), **partial** (built, with a nam
 
 ## 1. The model in one paragraph
 
-A node is one Linux VM running systemd. Tenants' apps run on it as ordinary processes, each as its
+A node is one Linux VM running systemd. The apps run on it as ordinary processes, each as its
 own unix user in its own cgroup slice with a sandbox of systemd directives and per-uid firewall
-rules. They share the kernel, the disk, Caddy, PostgreSQL and the network. The operator's laptop
+rules. They share the kernel, the disk, Caddy, PostgreSQL and the network. The owner's laptop
 drives the node over ssh as an administrator with passwordless sudo, and root runs only one agent
-program (`tando-agent`) with a fixed set of verbs. tando is a **single-tenant-per-uid, shared-kernel**
+program (`tando-agent`) with a fixed set of verbs. tando is a **one-app-per-uid, shared-kernel**
 design: it makes one app unable to read, starve or impersonate another through the usual paths, and
 it limits what a compromised app can reach. It does not make a kernel exploit harmless (section 7).
 
@@ -27,16 +27,16 @@ it limits what a compromised app can reach. It does not make a kernel exploit ha
 
 | Asset | Where | Why it matters |
 |---|---|---|
-| App source and releases | `/opt/tando/apps/<app>/releases` (root-owned, readable by the app's group) | tenant IP; tampering means code execution as the app |
+| App source and releases | `/opt/tando/apps/<app>/releases` (root-owned, readable by the app's group) | the owner's code; tampering means code execution as the app |
 | App env (secrets, database URL) | `/opt/tando/apps/<app>/env` (root:tando-<app> 640) | credentials for third parties; never in a release, a unit file or an argv |
-| App data and database | `shared/` and one PostgreSQL role and database per app | tenant data |
-| The node's root and the agent | `server/tando-agent`, sudoers, `/opt/tando` | root on the node is every tenant's data |
-| Admin ssh key (laptop) | the operator's laptop | sudo on every node it is registered with |
+| App data and database | `shared/` and one PostgreSQL role and database per app | the app's data |
+| The node's root and the agent | `server/tando-agent`, sudoers, `/opt/tando` | root on the node is every app's data |
+| Admin ssh key (laptop) | the owner's laptop | sudo on every node it is registered with |
 | CI deploy keys | one ssh key per app, shell `tando-gate` | may deploy one app only |
-| Backups and the recovery key | `/var/backups/tando`, object storage, `offsite.key` (root 600) | a copy of every tenant's data; the key decrypts the offsite copy |
+| Backups and the recovery key | `/var/backups/tando`, object storage, `offsite.key` (root 600) | a copy of every app's data; the key decrypts the offsite copy |
 | Caddy admin API and TLS state | unix socket `/run/caddy/admin.sock` | would let a caller take over any domain |
 | Cloud metadata service | `169.254.169.254` | instance credentials on many clouds |
-| Node capacity (CPU, memory, disk, connections, ports, inodes, entropy) | the kernel | one tenant's use is another's outage |
+| Node capacity (CPU, memory, disk, connections, ports, inodes, entropy) | the kernel | one app's use is another's outage |
 | Audit and request logs | `/var/log/tando`, per-app journal namespaces | evidence; per-app logs hold visitors' addresses |
 
 ## 3. Actors
@@ -44,13 +44,13 @@ it limits what a compromised app can reach. It does not make a kernel exploit ha
 | Actor | Trust | Capabilities assumed |
 |---|---|---|
 | **Visitor** | none | any request to an app's public link; large, slow, malformed and many requests |
-| **Tenant app** (its code, as written) | low, even if the tenant is honest: apps have bugs and dependencies | runs as `tando-<app>` with the sandbox; reads its env; talks to its database; makes outbound connections |
-| **Compromised tenant** | hostile | arbitrary code as that uid inside the sandbox: fork bombs, memory and disk hogging, port scans of loopback, attacks on the shared services, on other apps, on the kernel, outbound abuse (spam, scans, floods), reading anything world-readable |
+| **App** (its code, as written) | low, even when written in good faith: apps have bugs and dependencies | runs as `tando-<app>` with the sandbox; reads its env; talks to its database; makes outbound connections |
+| **Compromised app** | hostile | arbitrary code as that uid inside the sandbox: fork bombs, memory and disk hogging, port scans of loopback, attacks on the shared services, on other apps, on the kernel, outbound abuse (spam, scans, floods), reading anything world-readable |
 | **Preview author / pull request** | hostile until reviewed | code deployed to a public link by CI before anyone reviewed it |
 | **CI deploy key holder** | low | one app's upload and activation only, through `tando-gate` |
-| **Operator laptop** | high | sudo on every registered node; holds the admin key, the config directory, the dashboard and the studio tabs |
+| **Owner's laptop** | high | sudo on every registered node; holds the admin key, the config directory, the dashboard and the studio tabs |
 | **Network attacker** | none | anything on the path between laptop and node, and from the internet to ports 22, 80, 443 |
-| **Operator's mistake** | n/a | a wrong host, a wrong flag, a lost key: treated as an actor because it is the likeliest one |
+| **Owner's mistake** | n/a | a wrong host, a wrong flag, a lost key: treated as an actor because it is the likeliest one |
 
 ## 4. Trust boundaries
 
@@ -87,7 +87,7 @@ it limits what a compromised app can reach. It does not make a kernel exploit ha
 IDs are for the reviewer's checklist. "Test" names the suite that exercises the mitigation
 ([TESTING.md](TESTING.md)).
 
-### 5.1 Tenant to tenant
+### 5.1 App to app
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
@@ -95,12 +95,12 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 | T2 | Reach another app's port or its pre-flight port; the Caddy admin API | nft per-uid output rules (own port only); admin API on a unix socket | built | `e2e-sec2` |
 | T3 | Reach services tando does not know (a redis on loopback) | not blocked: the services need their own authentication or a unix socket | **open, documented** | |
 | T4 | Take another app's domain or read its requests through Caddy | site files root:caddy; admin API private; Host must match a site (400 otherwise); probe secret header dropped at the edge | built | `e2e-proxy`, `e2e-sec2` |
-| T5 | Starve a neighbour: memory, cpu, tasks, disk, inodes, connections, `/tmp`, journal | per-app slice (MemoryMax 3x plus workers, TasksMax, CPUQuota when set, CPU/IO weight), tmpfs `/tmp` charged to memory, journal caps per namespace, `max_conns`, per-uid `conn_out` and `dns_rate`, per-role database limits, disk alerts and a stop at 95% full | partial: no disk quota (alert and stop only); `cpu` is optional (planned: mandatory in operator profiles); disk I/O limits best effort | `e2e-neighbours` |
+| T5 | Starve a neighbour: memory, cpu, tasks, disk, inodes, connections, `/tmp`, journal | per-app slice (MemoryMax 3x plus workers, TasksMax, CPUQuota when set, CPU/IO weight), tmpfs `/tmp` charged to memory, journal caps per namespace, `max_conns`, per-uid `conn_out` and `dns_rate`, per-role database limits, disk alerts and a stop at 95% full | partial: no disk quota (alert and stop only); `cpu` is optional (planned: mandatory in limit profiles); disk I/O limits best effort | `e2e-neighbours` |
 | T6 | Fill the shared kernel tables: conntrack, ports, pids, open files | `conn_out` cap on new connections per uid, `tasks`, port ranges per app | partial: no per-uid cap on UDP flood bytes or packets other than DNS | `e2e-neighbours` |
 | T7 | Exhaust PostgreSQL: connection slots, locks, memory, temp files | per-app pool and per-uid connection cap, role limits (`statement_timeout`, idle transaction, temp file limit), pgbouncer in front | partial: `statement_timeout` is the role's setting and the app can reset it for its own session; one value a query builds can still take up to 1 GB; no per-session memory cap | `e2e-data`, `e2e-neighbours` |
 | T8 | A noisy app's log lines fill the disk or hide another's | per-app journal namespace with caps and a host log budget | built | `e2e-logs` |
 
-### 5.2 Compromised tenant to the node
+### 5.2 Compromised app to the node
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
@@ -108,8 +108,8 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 | C2 | Escalate through a root path that follows an app-writable path (symlink, hard link, rename race) | root never reads or writes through app paths (see section 4); restores and uploads by descriptor | built; the main class of past findings, see SECURITY-REVIEW-2 | `e2e-sec2`, `e2e-ci` |
 | C3 | Ptrace or signal another process | ProtectProc=invisible; `ptrace_scope` checked by doctor (restores unpack as the app user outside its sandbox; with ptrace_scope 0 the app could attach) | partial: depends on a host setting that doctor checks | |
 | C4 | Reach the cloud metadata service (instance keys) | refused for every app uid (nft, IPv4 and the IPv6 address used by some clouds) | built for directory apps; **bypassed by container apps** (C6) | `e2e-sec2` |
-| C5 | Outbound abuse: spam, scans, floods, attacks on third parties | per-uid new-connection cap and DNS rate; the app's packets of an inbound-opened connection dropped | partial: no outbound mail block and no outbound byte or packet rate yet (planned: operator profiles); no egress allowlist | `bench/container-egress.sh` for containers |
-| C6 | **Container apps (`recipe = container`) leave the host through slirp4netns run by root, so their packets carry uid 0, not the app's uid, and none of the per-uid rules (C4, C5, connection and DNS caps, loopback port rules) see them.** Measured on a test server with `bench/container-egress.sh`: the app uid's counter stayed at 0 while the root counter and the app-slice counter rose. Loopback of the host is not reachable from the container (slirp's gateway is closed), so only egress is open | proposed fix: match on the app's cgroup instead of the uid for container apps (`socket cgroupv2 level 2 "tando.slice/<app slice>"`; slirp4netns and conmon run inside the app's unit cgroup, verified), or refuse `recipe = container` in operator profiles until then | **open** | `bench/container-egress.sh` |
+| C5 | Outbound abuse: spam, scans, floods, attacks on third parties | per-uid new-connection cap and DNS rate; the app's packets of an inbound-opened connection dropped | partial: no outbound mail block and no outbound byte or packet rate yet (planned: limit profiles); no egress allowlist | `bench/container-egress.sh` for containers |
+| C6 | **Container apps (`recipe = container`) leave the host through slirp4netns run by root, so their packets carry uid 0, not the app's uid, and none of the per-uid rules (C4, C5, connection and DNS caps, loopback port rules) see them.** Measured on a test server with `bench/container-egress.sh`: the app uid's counter stayed at 0 while the root counter and the app-slice counter rose. Loopback of the host is not reachable from the container (slirp's gateway is closed), so only egress is open | proposed fix: match on the app's cgroup instead of the uid for container apps (`socket cgroupv2 level 2 "tando.slice/<app slice>"`; slirp4netns and conmon run inside the app's unit cgroup, verified), or refuse `recipe = container` in limit profiles until then | **open** | `bench/container-egress.sh` |
 | C7 | Read the host's secrets: other users' files, `/opt/tando`, the audit log, offsite credentials | modes root 600/640, apps not in `adm`; ProtectSystem=strict; the agent's lock and state files root 600 | built | `e2e-sec2` |
 | C8 | Attack the monitoring daemon or the log scanner by writing crafted log lines or names | control characters in names and log lines are replaced before reaching files or clients; the daemon parses typed grammars | partial: parser fuzzing is thin | `go` |
 | C9 | Persist: cron, user units, `~/.npmrc`, `.pth`, shell rc | HOME is root-owned and read-only; npm/pip/git user config disabled; jobs are tando jobs | built | `e2e-sec2` |
@@ -123,9 +123,9 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 | N2 | Man in the middle between laptop and node | ssh with the host key shown and pinned at `host add` (a host keyed insecurely is for test servers only) | built | `e2e-cli` |
 | N3 | Spoofed client address or probe header to dodge logs and limits | probe secret header, dropped before the app; client address from the peer, not from a header | partial: behind an edge the real client address needs a trusted-proxy list (planned) | `e2e-proxy` |
 | N4 | A visitor wakes many idle apps at once (scale to zero) | `cold_timeout`, `max_requests`; wake socket per app | partial: no node-wide cap on apps awake at once (planned: awake governor) | `e2e-idle` |
-| N5 | TLS and name abuse: a tenant points any domain at the node, or one that is not theirs | `tando domain add` is an admin action; certificates come from Caddy per name | partial: nothing checks that the tenant owns the domain beyond what the operator does | `e2e-host` |
+| N5 | TLS and name abuse: someone points any domain at the node, or one that is not the owner's | `tando domain add` is an admin action; certificates come from Caddy per name | partial: nothing checks that the owner holds the domain beyond what the owner does | `e2e-host` |
 
-### 5.4 Operator, laptop and control channel
+### 5.4 Owner, laptop and control channel
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
@@ -134,17 +134,17 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 | L3 | The dashboard or the studio tab is reached by another local process or a web page | loopback only, per-run bearer token, Host and Origin checks (DNS rebinding), `application/json` only, no CORS, CSP with Trusted Types; destructive actions need a single-use confirm token | built; a malicious browser extension or a process of the admin's own uid is out of scope | `dashboard-test`, `e2e-studio` |
 | L4 | A wrong host or a wrong app: `destroy`, `restore`, `reboot` on the wrong node | commands name the host; destroy asks to type the app name; a final backup is kept unless `--purge`; reboot checks other sites and the care window; the bench scripts only touch `fb-*` apps and refuse a host with other apps | partial: `--yes` removes the questions by design | `e2e-cli` |
 | L5 | Replayed or duplicated writes from a flaky link | deploys are idempotent by content ("already live"); the dashboard keeps idempotency records | partial: no request ids with a durable result store on the agent yet (planned) | `e2e` |
-| L6 | The operator's laptop is lost with the config directory | it holds host entries and keys, not env values (env is set on the server and never passes through the laptop on restore) | built; keep the recovery key outside the laptop | `e2e-offsite` |
+| L6 | The owner's laptop is lost with the config directory | it holds host entries and keys, not env values (env is set on the server and never passes through the laptop on restore) | built; keep the recovery key outside the laptop | `e2e-offsite` |
 
 ### 5.5 Backups and recovery
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| B1 | Backup contents read in the bucket | encrypted on the node (the object starts with a format marker, no plaintext marker, env values or file names appear) before upload; the recovery key shown once, kept by the operator | built | `e2e-offsite` |
-| B2 | A compromised node deletes or overwrites its own backups | a key that may not delete or replace, a bucket lock, a clock check (a node whose clock jumped deletes nothing), `keep_min` newest objects never pruned; `offsite test` shows what the key can do | built; depends on the operator creating the key that way | `e2e-offsite` |
+| B1 | Backup contents read in the bucket | encrypted on the node (the object starts with a format marker, no plaintext marker, env values or file names appear) before upload; the recovery key shown once, kept by the owner | built | `e2e-offsite` |
+| B2 | A compromised node deletes or overwrites its own backups | a key that may not delete or replace, a bucket lock, a clock check (a node whose clock jumped deletes nothing), `keep_min` newest objects never pruned; `offsite test` shows what the key can do | built; depends on the owner creating the key that way | `e2e-offsite` |
 | B3 | A backup that does not restore | monthly restore drill on the node (into a throwaway directory and database), `backup drill`, alert `drill`; the bench's `rebuild-drill.sh` does the whole rebuild | built; the fresh-VM part is manual | `e2e-data`, `bench/rebuild-drill.sh` |
-| B4 | Tenant data in a backup that is restored over a live app | `restore` asks and keeps a safety backup; a restore cut short is finished by recovery and marked until it ends | built | `e2e-data` |
-| B5 | Losing the recovery key | nothing recovers it: the offsite copy is then unreadable | **open by design**: the key is the operator's to keep (password manager and a second place) | |
+| B4 | App data in a backup that is restored over a live app | `restore` asks and keeps a safety backup; a restore cut short is finished by recovery and marked until it ends | built | `e2e-data` |
+| B5 | Losing the recovery key | nothing recovers it: the offsite copy is then unreadable | **open by design**: the key is the owner's to keep (password manager and a second place) | |
 
 ### 5.6 Previews
 
@@ -168,12 +168,12 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 
 ## 7. Residual risks
 
-1. **Shared kernel.** Every tenant runs on the node's kernel. A kernel privilege escalation from an
+1. **Shared kernel.** Every app runs on the node's kernel. A kernel privilege escalation from an
    unprivileged uid (the sandbox shrinks the syscall surface but leaves most of it) gives root on the
-   node and every tenant's data. There is no microVM and no gVisor-class boundary. Mitigations
+   node and every app's data. There is no microVM and no gVisor-class boundary. Mitigations
    are outside the design: a current kernel with unattended security updates (host care,
    [HOSTCARE.md](HOSTCARE.md)), user namespaces refused to apps (`RestrictNamespaces`), small nodes
-   so that a loss is bounded, and one node per trust class if tenants must not share a kernel.
+   so that a loss is bounded, and one node per trust class if apps must not share a kernel.
 2. **Container apps bypass the per-uid network rules** (C6) and run under root Podman with their
    own isolation, not the units' sandbox (`props` does not apply to them). Treat `recipe =
    container` as a lower trust class until the cgroup-keyed rules or the sandbox are applied.
@@ -186,8 +186,8 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 6. **The admin has root.** One stolen admin key is every node it is registered on (L1).
 7. **One control channel.** ssh to the node is the only management path; its availability
    and its host key are the node's availability and identity.
-8. **Backups depend on the operator's bucket policy and key custody** (B2, B5).
-9. **Single node, no failover.** A node loss is recovered from offsite backups and artifacts (a
+8. **Backups depend on the owner's bucket policy and key custody** (B2, B5).
+9. **Single node, no failover.** A node loss is recovered from offsite backups and a redeploy (a
    rebuild, minutes to hours), not by a replica; `bench/rebuild-drill.sh` measures it.
 10. **Unmeasured at scale.** Several limits were measured on a laptop, not a 100-app server;
     `bench/fleet.sh` is the harness for that (PID 1 growth per app, reload times, reboot).
@@ -199,7 +199,7 @@ In this order, each with the file to start from:
 1. **Escape from a container app** (C6, residual 2): run `bench/container-egress.sh <test host>`;
    then try to reach the metadata address, send mail directly and open many connections from a
    container app. Review `exec_container` in `server/tando-agent`.
-2. **Root-follows-tenant-path bugs** (C2): every root verb that touches `shared/`, `data/`,
+2. **Root-follows-app-path bugs** (C2): every root verb that touches `shared/`, `data/`,
    releases, `incoming/` or `/tmp` of an app: backup, restore, upload, adopt, destroy, studio
    credential files. `shared_ok` and the restore and receive verbs. Look for symlink, hardlink,
    rename and mount races, and a uid reused after `destroy`.
@@ -230,6 +230,6 @@ In this order, each with the file to start from:
 ## 9. Maintaining this page
 
 A change that adds a root verb, a listener, a new kind of unit, a new credential or a new place
-where the node reads something a tenant wrote belongs in section 4 and 5 in the same commit, with
+where the node reads something an app wrote belongs in section 4 and 5 in the same commit, with
 the check that fails without the mitigation ([AGENTS.md](../AGENTS.md)). Findings from reviews go
 in the review documents; the status column here is updated when they are fixed.
