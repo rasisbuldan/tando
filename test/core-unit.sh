@@ -1171,11 +1171,12 @@ if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
   rd() { # host.conf-lines fn -> output
     # shellcheck disable=SC2016 # (the agent's functions with stubs, in their own shell)
     "$BASH" -c 'eval "$1"; T=$2 R=$2/rd RET_UNITS=$2/rd/units RET_DATA_KEEP="$2/rd/data $2/rd/db-ca.pem"; declare -A H=()
+      eval "$(grep -E "^RET_HBA_(BEGIN|END)=" "$4")"
       while IFS="=" read -r k v; do [ -n "$k" ] && H[$k]=$v; done <<< "$3"
       grepq() { grep "$@" > /dev/null; }; die() { echo "die: $*"; exit 1; }; save() { echo "saved: $(for k in "${!H[@]}"; do echo "$k=${H[$k]}"; done | sort | tr "\n" " ")"; }
       pgsql() { case "$*" in *hba_file*) echo "$T/rd/pg_hba.conf";; *) echo "pgsql $*" >> "$T/rd/calls";; esac; }
       systemctl() { echo "systemctl $*" >> "$T/rd/calls"; }; chown() { :; }; chmod() { :; }
-      '"$2"'' _ "$(agent_fn retired_db_host_msg retire_data_check retired_kept retire_data)" "$T" "$1"
+      '"$2"'' _ "$(agent_fn retired_db_host_msg retire_data_check retired_kept retire_data)" "$T" "$1" "$ROOT/server/tando-agent"
   }
   rm -rf "${T:?}/rd"; mkdir -p "$T/rd/units" "$T/rd/data"
   printf '%s\n' "local all postgres peer" "# >>> tando data node (written by tando: edits inside this block do not last)" \
