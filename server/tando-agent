@@ -9464,6 +9464,13 @@ cmd_env_diff() {
   echo "same=$same"; echo "left=${#HL[@]}"; echo "right=${#HR[@]}"
 }
 
+# env_key_shown key line: a refused key may be named in the error only when it looks like a name
+# (a letter or _, then letters, digits, _, - or ., at most 64) and its line has a "="; anything else
+# may be a secret (a value or a line of a key file pasted without its name) and is not shown
+env_key_shown() {
+  [[ $2 == *=* && $1 =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,63}$ ]]
+}
+
 # env_edit op: apply stdin to E (set/unset), or list E (ls); returns 1 when there is nothing to save
 env_edit() {
   local line k
@@ -9474,9 +9481,13 @@ env_edit() {
       done | sort
       return 1;;
     set)
+      local ln=0
       while IFS= read -r line; do
-        k=${line%%=*}
-        [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || die "bad key: $k"
+        k=${line%%=*} ln=$((ln + 1))
+        # (a line that is not KEY=value is often a value pasted on its own, or a line of a
+        # multi-line one: it is never echoed; a name-shaped key with a stray - or . is)
+        [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $line == *=* ]] || { env_key_shown "$k" "$line" &&
+          die "bad key: $k (line $ln: a letter or _, then letters, digits or _)"; die "line $ln on stdin is not KEY=value (not shown)"; }
         protected_key "$k" && die "$k is set by tando"
         env_name_refused "$k" && die "$k is not allowed in an app's env (a variable of bash or one systemd sets)"
         no_ctrl "${line#*=}" || die "control characters in the value of $k"
@@ -9485,7 +9496,7 @@ env_edit() {
     unset)
       local nokey="" n=0
       while IFS= read -r k; do
-        [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "bad key: $k"
+        [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { env_key_shown "$k" "$k=" && die "bad key: $k"; die "a line on stdin is not a key (not shown)"; }
         protected_key "$k" && die "$k is set by tando"
         if [[ -n ${E[$k]+x} ]]; then unset "E[$k]"; n=$((n + 1)); else nokey+=" $k"; fi
       done

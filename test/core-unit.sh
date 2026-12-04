@@ -999,6 +999,26 @@ check "U44c an env file from before: its refused names, never a value" \
   eq "$("$BASH" -c 'eval "$1"; env_refused_names "$2"' _ "$(agent_fn env_name_refused env_refused_names)" "$T/u44.env")" "BASH_ENV SHELLOPTS PS4"
 check "U44d env_edit refuses them before it changes anything" \
   eval 'agent_fn env_edit | grep -q "env_name_refused \"\$k\" && die"'
+# U44h-l a line of env set's stdin that is not KEY=value is often a value pasted on its own (or a
+# line of a key file): the refusal never echoes it; a name-shaped key with a stray - is named.
+# env import (the client) does the same with a line of the file that has no "=".
+ee() { # op input -> what env_edit dies with
+  printf '%s\n' "$2" | "$BASH" -c 'eval "$1"; die() { echo "$*"; exit 1; }; protected_key() { return 1; }
+    env_name_refused() { return 1; }; no_ctrl() { return 0; }; env_edit "$2"' _ "$(agent_fn env_key_shown env_edit)" "$1"
+}
+check "U44h env set: a value on its own is not shown" eq "$(ee set 'hunter2-s3cret')" "line 1 on stdin is not KEY=value (not shown)"
+check "U44i env set: a URL with a password and a = in it is not shown" \
+  eval '[ "$(ee set "postgres://u:pw-secret@db.example.com/x?sslmode=require")" = "line 1 on stdin is not KEY=value (not shown)" ]'
+check "U44j env set: a hex secret with a = after it is not shown" eq "$(ee set '9f8e7d6c5b4a=')" "line 1 on stdin is not KEY=value (not shown)"
+check "U44k env set: a name with a - is named; env unset: a value is not shown" eval '
+  [ "$(ee set "MY-KEY=1")" = "bad key: MY-KEY (line 1: a letter or _, then letters, digits or _)" ] &&
+  [ "$(ee unset "pw secret!")" = "a line on stdin is not a key (not shown)" ] && [ "$(ee unset "MY-KEY")" = "bad key: MY-KEY" ]'
+printf '%s\n' 'A=1' '-----BEGIN KEY-----' 'c2VjcmV0LWtleS1saW5l' > "$T/u44l.env"
+# shellcheck disable=SC2016 # (the client's function, run on its own)
+ei() { "$BASH" -c 'eval "$1"; die() { echo "$*"; exit 1; }; trim() { echo "$1"; }; env_import "$2"' _ \
+  "$(sed -n '/^env_import() {/,/^}/p' "$ROOT/bin/tando")" "$1" | tail -1; }
+check "U44l env import: a line without = is refused by its number, its text not shown" \
+  eq "$(ei "$T/u44l.env")" "$T/u44l.env, line 2: not KEY=VALUE (not shown; a multi-line value cannot be imported)"
 # every "+" or "!" (root, the unit's env kept) in a unit line tando writes is followed by $HOOK (or %s
 # with "$HOOK" on that line, never "$AGENT"), in every file that writes units; tando-watch's own unit
 # (no app env) is the one exception. A line whose arguments go on the next line fails: fail closed.
