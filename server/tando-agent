@@ -3816,8 +3816,11 @@ EOF
 # Their data stays on disk and is no longer written: the control plane's request store and
 # revocation list ($R/ctl), its artifacts and specs (/var/lib/tando/ctl), the usage ledger
 # (/var/lib/tando/usage); a data node's records ($R/data), certificates (/etc/tando-data) and its
-# projects' roles and databases; an app node's pinned CA ($R/db-ca.pem). Only what 0.3.0's
-# tando-gate and agent wrote is removed: a file with other contents is left as it is.
+# projects' roles and databases; an app node's pinned CA ($R/db-ca.pem); what hold suspend froze
+# (/var/lib/tando/ctl/evidence). Only what 0.3.0's tando-gate and agent wrote is removed: a file
+# with other contents is left as it is. Anything else that sets up such a login must use its own
+# paths, user and file contents (not $R/bin/tando-gate ctl-*, 50-tando-ctl.conf, tando-ctl):
+# host setup would turn those off again.
 RET_SSHD=/etc/ssh RET_SUDOERS=/etc/sudoers.d RET_UNITS=/etc/systemd/system
 RET_CTL_KEEP="$R/ctl /var/lib/tando/ctl /var/lib/tando/usage"
 RET_DATA_KEEP="$R/data /etc/tando-data $R/db-ca.pem"
@@ -3929,7 +3932,11 @@ retired_doctor() {
   left=$(retired_ctl_left | paste -sd, - | sed 's/,/, /g')
   keep=$(retired_kept $RET_CTL_KEEP)
   if [[ -n $left ]]; then row check warn "control plane" "removed in 0.4.0 but still set up here ($left): tando host setup <host> turns it off"
-  elif [[ -n $keep ]]; then row check ok "control plane" "off (removed in 0.4.0); its data is kept in $keep: delete it when no longer needed"; fi
+  elif [[ -n $keep ]]; then
+    # (what hold suspend froze, if any: per app, kept until the app is destroyed)
+    [[ -d /var/lib/tando/ctl/evidence ]] && keep+=", with the evidence hold suspend froze in /var/lib/tando/ctl/evidence"
+    row check ok "control plane" "off (removed in 0.4.0); its data is kept in $keep: delete it when no longer needed"
+  fi
   if [[ ${H[role]:-} == data ]]; then row check fail "data node" "removed in 0.4.0 but still on here: move its projects' databases, then tando host setup <host> data_node=off"
   elif [[ -n ${H[db_host]:-} ]]; then row check fail "data node" "this server's databases are on the data node ${H[db_host]}, removed in 0.4.0: stay on 0.3.0, or tando host setup <host> data_node=off"
   elif [[ -f $RET_UNITS/tando-data-renew.timer ]]; then row check warn "data node" "removed in 0.4.0; tando-data-renew.timer is still here: tando host setup <host> data_node=off removes it"
@@ -8383,7 +8390,7 @@ destroy_finish() {
   rm -f "/var/lib/tando/metrics/$A.tsv" "/var/lib/tando/metrics/$A.tsv.1" "/var/lib/tando/metrics/$A.disk" "/var/lib/tando/metrics/$A.disk.1" \
     "/var/lib/tando/metrics/$A.db" "/var/lib/tando/metrics/$A.db.1" "/var/lib/tando/metrics/$A.dbtop"
   [[ -x $R/bin/tando-watch ]] && "$R/bin/tando-watch" forget "$A" > /dev/null   # its alert state
-  rm -rf "${EVID:?}/$A"   # (a suspended app's evidence: cmd_hold)
+  rm -rf "/var/lib/tando/ctl/evidence/$A"   # (what hold suspend froze, before 0.4.0)
   # leftovers of the uid outside the app's directory, then the user; its uid is never handed out
   # again. The app's directory goes last: a destroy interrupted before it finds the app again and
   # finishes (an earlier order left a user tando-<app> that blocked a new app of that name)
@@ -10030,16 +10037,14 @@ cmd_exec_worker() {
 }
 
 # ---- hold: an app taken off line (hold, release) ---------------------------------------------
-# hold <app> pause|suspend [message]: the app is stopped as by `tando stop` (its web unit, workers
-# and wake socket off and disabled: a reboot keeps it so) and Caddy answers 503 "<app> is paused"
-# (or suspended, with the message after it). Its job timers are off (sync_jobs), its daily backup
+# hold <app> pause [message]: the app is stopped as by `tando stop` (its web unit, workers and
+# wake socket off and disabled: a reboot keeps it so) and Caddy answers 503 "<app> is paused"
+# (with the message after it). Its job timers are off (sync_jobs), its daily backup
 # is skipped (its data stays as it is), and deploy, start, restart, rollback, a restore and a job
 # run are refused until `release`. The state keeps hold (the reason), hold_since, hold_note,
 # hold_pre_stopped (it was stopped before: release keeps it stopped) and hold_release (the release
-# that was current: never pruned while held). suspend (an abuse takedown) also freezes evidence
-# first: the app's journal, its request logs, the current release's id and file sums, in
-# $EVID/<app>/<time>/ (root 700, with SHA256SUMS); kept until the app is destroyed.
-EVID=/var/lib/tando/ctl/evidence
+# that was current: never pruned while held). An app held with suspend by 0.3.0 (removed in
+# 0.4.0) stays so until release; what it froze stays in /var/lib/tando/ctl/evidence.
 # what a message may hold: it goes into the Caddyfile between double quotes, where a brace would
 # be a placeholder ({env.*}, {file.*}) and a quote or backslash would end or escape the string
 HOLD_NOTE_RE="^[A-Za-z0-9][A-Za-z0-9 .,:;!?'()/@+_-]{0,199}\$"
@@ -10066,28 +10071,9 @@ previews_of() {
 # hold_page: the text Caddy answers with while the app is held (write_caddy)
 hold_page() {
   local t="$A is paused"
-  [[ ${S[hold]} == suspend ]] && t="$A is suspended"
+  [[ ${S[hold]} == suspend ]] && t="$A is suspended"   # (held so by 0.3.0)
   [[ -n ${S[hold_note]:-} && ${S[hold_note]} =~ $HOLD_NOTE_RE ]] && t+=". ${S[hold_note]}"
   echo "$t"
-}
-# hold_evidence: the suspended app's journal, request logs and release, frozen (HE_DIR)
-hold_evidence() {
-  local t d f j id=${S[current]:-}
-  t=$(date -u +%Y%m%d-%H%M%S)
-  install -d -m 700 -o root -g root /var/lib/tando/ctl "$EVID" "$EVID/$A" || return 1
-  d=$EVID/$A/$t; [[ -e $d ]] && d+=-$$
-  install -d -m 700 -o root -g root "$d" || return 1
-  HE_DIR=$d
-  ( umask 077
-    j=$(jns)
-    # (the app's own namespace when it has one: every unit of the app logs there)
-    if [[ -n $j ]]; then journalctl --namespace="tando-$A" -o export --no-pager > "$d/journal.export"
-    else journalctl -u "tando-$A.service" -u "tando-${A}_*" -o export --no-pager > "$d/journal.export"; fi
-    for f in "/var/log/tando/$A"/access.log*; do [[ -f $f && ! -L $f ]] && cp -p -- "$f" "$d/"; done
-    valid_id "$id" && [[ -f $D/sums/$id && ! -L $D/sums/$id ]] && cp -p -- "$D/sums/$id" "$d/release.sums"
-    printf 'app=%s\nreason=suspend\nrelease=%s\ntime=%s\nby=%s\nnote=%s\n' "$A" "${id:--}" "$(now)" "${SUDO_USER:-root}" "${S[hold_note]:-}" > "$d/info"
-    cd "$d" && sha256sum -- * > SHA256SUMS ) || return 1
-  chmod -R go= "$d"
 }
 # hold_previews reason note: hold this app's previews that are not held yet (idempotent); prints
 # previews_held=N and previews_failed=<names> (empty: none); false when one could not be held
@@ -10101,16 +10087,16 @@ hold_previews() {
   echo "previews_held=$np"; echo "previews_failed=$bad"
   [[ -z $bad ]]
 }
-cmd_hold() { # app pause|suspend [message] [parent]: "parent" when its parent's hold holds it
+cmd_hold() { # app pause [message] [parent]: "parent" when its parent's hold holds it
   need_root; app "$1"; recover
   local why=${2:-} note=${3:-} byp=${4:-} pv
-  [[ $why == pause || $why == suspend ]] || die "hold: pause or suspend"
+  [[ $why == pause ]] || die "hold: pause (suspend was removed in tando 0.4.0)"
   [[ -z $note || $note =~ $HOLD_NOTE_RE ]] ||
     die "hold: the message is at most 200 letters, digits, spaces and . , : ; ! ? ' ( ) / @ + _ -"
   lock 300; load "$D/state" S
   AUDIT_NOTE="$why"
   if [[ -n ${S[hold]:-} ]]; then
-    # a suspend is lifted only by release (a pause must not soften it); a pause becomes a suspend
+    # a suspend (held so by 0.3.0) is lifted only by release: a pause must not soften it
     [[ ${S[hold]} == suspend && $why == pause ]] && die "$A is held (suspend): release it first"
     if [[ ${S[hold]} == "$why" ]]; then
       st hold_note "$note" || die "could not save the state (disk full?)"
@@ -10129,10 +10115,6 @@ cmd_hold() { # app pause|suspend [message] [parent]: "parent" when its parent's 
   local pre=${S[stopped]:-}
   [[ -n ${S[hold]:-} ]] && pre=${S[hold_pre_stopped]:-}
   S[hold_note]=$note
-  if [[ $why == suspend ]]; then
-    if hold_evidence; then echo "evidence=$HE_DIR"
-    else echo "tando-agent: the evidence of $A could not be written in full (disk full?); it is held all the same" >&2; echo evidence=0; fi
-  fi
   S[hold]=$why S[hold_since]=$(now) S[hold_pre_stopped]=$pre S[hold_release]=${S[current]:-} S[stopped]=1
   unset "S[down]"
   # held by its parent's hold (released with it), or on its own (a hold of its own stays)

@@ -1150,6 +1150,15 @@ check "U51e files another program wrote, a CA another sshd file names, a tando-c
 check "U51f host setup retires it in the system step; doctor reports leftovers" eval '
   agent_fn cmd_setup | grep -qF "retire_ctl; [[ -z \$RET_CTL ]] || got+=" && agent_fn cmd_doctor | grep -qF "[[ \$EUID == 0 ]] && retired_doctor"'
 
+# ---- U53 hold suspend (an abuse takedown that froze evidence) was removed in 0.4.0: hold takes
+# pause only; an app 0.3.0 suspended stays so until release; destroy still removes its evidence
+check "U53a hold refuses suspend, and nothing freezes evidence any more" eval '
+  [ "$(agent_fn cmd_hold | grep -cF "[[ \$why == pause ]] || die \"hold: pause (suspend was removed in tando 0.4.0)\"")" = 1 ] &&
+  [ -z "$(agent_fn hold_evidence)" ] && ! agent_fn cmd_hold | grep -q "evidence"'
+check "U53b a suspend held by 0.3.0: its page stays, a pause does not soften it, destroy removes its evidence" eval '
+  agent_fn hold_page | grep -qF "is suspended" && agent_fn cmd_hold | grep -qF "[[ \${S[hold]} == suspend && \$why == pause ]] && die" &&
+  agent_fn destroy_finish | grep -qF "rm -rf \"/var/lib/tando/ctl/evidence/\$A\""'
+
 # ---- U52 data nodes (removed in 0.4.0): a data node, or a server whose databases are on one, is
 # refused by host setup unless data_node=off; that turns it off and keeps the data; configure never
 # makes a new, empty database in place of one on a data node. (H is an associative array: bash 4

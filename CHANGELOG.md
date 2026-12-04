@@ -20,7 +20,9 @@ upgrade a server that used either (docs/release-notes/0.4.0.md).
 - Control plane mode: `srv/ctl`, tando-gate's `ctl` login, `ctl-root`, `ctl-principals` and `ctl-*`
   admin verbs, the agent's `artifact-put`, host setup's `ctl_ca=`, `ctl_krl=`, `ctl_krl_force=` and
   `ctl_artifact_max_mb=` (refused with a message), the drain check, and the per-minute usage ledger
-  (`srv/internal/usage`, `srv/metrics/ledger.go`). `hold` and `release` stay agent verbs.
+  (`srv/internal/usage`, `srv/metrics/ledger.go`). `hold` and `release` stay agent verbs; `hold`
+  takes `pause` only: `suspend` (a takedown that froze the app's logs as evidence) is gone. An app
+  held with suspend stays so until `release`; its evidence stays in `/var/lib/tando/ctl/evidence`.
   docs/CONTROL-PLANE.md and the `e2e-ctl*` suites go.
 - Data nodes: host setup's `role=data` and `data_*` settings (refused), `tando host link`, the
   agent's `data-*`, `db-link` and `db-remote-set` verbs, the remote database paths of configure,
