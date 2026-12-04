@@ -4,6 +4,49 @@ All notable changes to tando. The version is in `VERSION`; releases are tagged `
 built by `scripts/release.sh` (see docs/RELEASING.md). Format: one section per release, newest
 first, grouped by area.
 
+## 0.4.0 - unreleased
+
+Control plane mode and data nodes are removed; 0.3.0 stays available. Read "Removed" before you
+upgrade a server that used either (docs/release-notes/0.4.0.md).
+
+### Security
+
+- `tando env set` no longer echoes a stdin line that is not `KEY=value` (usually a value pasted on
+  its own) in its error: the line number and "(not shown)" instead; a key is named only when it
+  looks like a name. `env unset` and `env import` likewise.
+
+### Removed
+
+- Control plane mode: `srv/ctl`, tando-gate's `ctl` login, `ctl-root`, `ctl-principals` and `ctl-*`
+  admin verbs, the agent's `artifact-put`, host setup's `ctl_ca=`, `ctl_krl=`, `ctl_krl_force=` and
+  `ctl_artifact_max_mb=` (refused with a message), the drain check, and the per-minute usage ledger
+  (`srv/internal/usage`, `srv/metrics/ledger.go`). `hold` and `release` stay agent verbs.
+  docs/CONTROL-PLANE.md and the `e2e-ctl*` suites go.
+- Data nodes: host setup's `role=data` and `data_*` settings (refused), `tando host link`, the
+  agent's `data-*`, `db-link` and `db-remote-set` verbs, the remote database paths of configure,
+  backups, restore, the drill, `tando db` and destroy, the studio's TLS connection to another server
+  (it now refuses a `DATABASE_URL_DIRECT` that names one), tandod's watch of a data node.
+  docs/DATA-NODE.md and `e2e-datanode` go.
+
+### On upgrade
+
+- `tando host setup` turns off control plane mode left by 0.3.0: the sshd drop-in (`sshd -t` must
+  pass without it), the sudo rule, the CA, and the `tando-ctl` login (locked). Only what 0.3.0
+  wrote is removed. `/opt/tando/ctl`, `/var/lib/tando/ctl` and `/var/lib/tando/usage` stay.
+- A data node, or a server with its databases on one, is refused by host setup until
+  `data_node=off`, which turns it off and keeps the data; configure never makes a new, empty
+  database in place of one on a data node. `tando doctor` reports what either left.
+
+### Fixed
+
+- Host setup raises the root file system's reserved blocks to 2% on ext4 when there are fewer.
+- Every app unit gets `HOST=127.0.0.1` beside `PORT`; `tando init`'s Django, Flask, FastAPI and
+  Astro SSR start commands listen on `$HOST`; the examples read it.
+- A static release with no `health` key is checked at `/` (it stopped with "unbound variable").
+- The restore drill checks free space where it unpacks (`shared/`), not in `/opt/tando/apps`.
+- `ssh_explain` classifies only ssh's own connect and banner timeouts as "cannot reach"; an
+  agent's reason with "timed out" in it is printed as it is.
+
 ## 0.3.0 - 2026-12-03
 
 Highlights: a server holds 100 apps and more; a dashboard add-on (web app, installed on the
