@@ -1088,6 +1088,12 @@ check "U48a ssh's connect and banner timeouts: cannot reach" eval '
 check "U48b a server-side \"timed out\" in the agent's reason is not cannot reach" \
   eq "$(se "tando-agent: another deploy holds the lock: timed out after 30s")" none
 
+# ---- U49 backup drill: the free space it checks is where it unpacks (the app's shared/, which
+# may be a file system of its own), never $R/apps
+check "U49 cmd_backup_drill checks free space in \$D/shared, where it unpacks, and not in \$R/apps" eval '
+  b=$(agent_fn cmd_backup_drill); [ "$(printf "%s\n" "$b" | grep -c "drill_free \"\$D/shared\"")" = 2 ] &&
+  printf "%s\n" "$b" | grep -qF "tmp=\$D/shared/.drill-" && ! printf "%s\n" "$b" | grep -qF "\$R/apps"'
+
 # ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
 # 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
 # alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)

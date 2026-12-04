@@ -6978,7 +6978,7 @@ cmd_backup_drill() { # app [id]
   valid_backup "$id" && [[ -d $BK/$A/$id ]] || die "no such backup: $id"
   dir=$BK/$A/$id; t0=$(now)
   # room for it: what the archive lists (its real size, however well it compressed), unpacked
-  # beside the live data; the database as large as the live one, where PostgreSQL keeps its data.
+  # beside the live data (in shared/, which may be a file system of its own); the database as large as the live one, where PostgreSQL keeps its data.
   # Each disk keeps 256 MB to spare: a full disk would take every app down, PostgreSQL first
   need=0
   if [[ -f $dir/data.tar.gz ]]; then
@@ -6991,11 +6991,11 @@ cmd_backup_drill() { # app [id]
     pgdir=$(pgsql -c "SHOW data_directory" 2> /dev/null)
   fi
   if [[ -z $why ]]; then
-    if [[ -n ${pgdir:-} && -d $pgdir && $(df -P "$pgdir" | awk 'NR == 2 { print $1 }') != $(df -P "$R/apps" | awk 'NR == 2 { print $1 }') ]]; then
-      drill_free "$R/apps" "$need" || why="not enough free disk space to unpack the backup ($((need / 1024)) MB and 256 MB to spare needed)"
+    if [[ -n ${pgdir:-} && -d $pgdir && $(df -P "$pgdir" | awk 'NR == 2 { print $1 }') != $(df -P "$D/shared" | awk 'NR == 2 { print $1 }') ]]; then
+      drill_free "$D/shared" "$need" || why="not enough free disk space to unpack the backup ($((need / 1024)) MB and 256 MB to spare needed)"
       [[ -n $why ]] || drill_free "$pgdir" "$dbneed" || why="not enough free disk space for PostgreSQL to restore the database ($((dbneed / 1024)) MB and 256 MB to spare needed)"
     else
-      drill_free "$R/apps" "$((need + dbneed))" || why="not enough free disk space to restore the backup ($(((need + dbneed) / 1024)) MB and 256 MB to spare needed)"
+      drill_free "$D/shared" "$((need + dbneed))" || why="not enough free disk space to restore the backup ($(((need + dbneed) / 1024)) MB and 256 MB to spare needed)"
     fi
   fi
   if [[ -z $why && -f $dir/data.tar.gz ]]; then
