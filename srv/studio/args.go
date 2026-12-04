@@ -2,7 +2,6 @@ package studio
 
 import (
 	"errors"
-	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -178,9 +177,9 @@ func Role(app string) string { return "tando_" + strings.ReplaceAll(app, "-", "_
 
 // ParseEnvCred reads the app's env file (KEY="value" lines, \ escapes; the agent's env_save) for
 // DATABASE_URL, postgres://<role>:<password>@...: the helper's credential. The role must be the
-// app's own (Role): an env edited to name another role is refused. A database on a data node
-// (DATABASE_URL_DIRECT names another host than the loopback) is reached there, at PostgreSQL's
-// own port, only with sslmode=verify-full and its sslrootcert (docs/DATA-NODE.md).
+// app's own (Role): an env edited to name another role is refused, and so is a
+// DATABASE_URL_DIRECT that names another host than the loopback: the studio connects to this
+// server's PostgreSQL only.
 func ParseEnvCred(b []byte, app string, c *Config) error {
 	vals := map[string]string{}
 	for _, l := range strings.Split(string(b), "\n") {
@@ -221,13 +220,13 @@ func ParseEnvCred(b []byte, app string, c *Config) error {
 		return errors.New("no DATABASE_URL in the app's env (tando db url)")
 	}
 	if d, ok := vals["DATABASE_URL_DIRECT"]; ok {
-		return remoteAddr(d, c)
+		return localAddr(d, c)
 	}
 	return nil
 }
 
-// remoteAddr: where DATABASE_URL_DIRECT says the database is, when not on the loopback
-func remoteAddr(d string, c *Config) error {
+// localAddr: DATABASE_URL_DIRECT is the app's role on this server's loopback
+func localAddr(d string, c *Config) error {
 	pu, err := url.Parse(d)
 	if err != nil || (pu.Scheme != "postgres" && pu.Scheme != "postgresql") {
 		return errors.New("DATABASE_URL_DIRECT in the app's env cannot be read")
@@ -239,14 +238,5 @@ func remoteAddr(d string, c *Config) error {
 	if h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "" {
 		return nil
 	}
-	q := pu.Query()
-	if q.Get("sslmode") != "verify-full" || !strings.HasPrefix(q.Get("sslrootcert"), "/") {
-		return errors.New("the database is on another server (" + h + ") and its URL does not ask for sslmode=verify-full with an sslrootcert: the studio does not connect without it")
-	}
-	port := pu.Port()
-	if port == "" {
-		port = "5432"
-	}
-	c.PGAddr, c.PGServerName, c.PGRootCert = net.JoinHostPort(h, port), h, q.Get("sslrootcert")
-	return nil
+	return errors.New("DATABASE_URL_DIRECT in the app's env names another server (" + h + "): the studio connects to this server's PostgreSQL only")
 }

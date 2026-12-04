@@ -82,13 +82,11 @@ everything above, in the same read-only transaction and before anything else of 
     nothing else on the host. Trade-offs: a throttled backend inside a C loop that does not check
     for a cancel (one huge value being built) stays throttled until it finishes, holding its
     memory and one connection; the studio closes its connection after 5 s more. It needs the
-    kernel's cgroup memory controller, and it can only be put on a backend of this server:
-    **a data node's database process cannot get it**.
+    kernel's cgroup memory controller.
   - **Strict overcommit** where the database is (`tando host setup <host> pg_overcommit=on`,
     opt-in): the allocation fails in that backend with "out of memory". Host-wide: a process
     that reserves far more memory than it uses (Node, Go, the JVM) or the fork of a large one
-    can fail with "cannot allocate memory" too, so it is not a default. **The only way for a
-    data node**. Each server with PostgreSQL records its mode in PostgreSQL's configuration
+    can fail with "cannot allocate memory" too, so it is not a default. Each server with PostgreSQL records its mode in PostgreSQL's configuration
     (`tando.memory_strict`, on when mode 2 and the commit limit is no more than RAM + swap,
     written at every host setup), and the studio reads it from the database on every request.
 - every installed extension must be on a compiled allow-list (no network, file or dynamic-SQL

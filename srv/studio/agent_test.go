@@ -578,25 +578,21 @@ func TestAgentClockAndLockWait(t *testing.T) {
 
 // Review B1, re-review RS2: strict overcommit as the database server records it (tando.memory_strict
 // from its configuration file, read on every request), not faked by a role's or database's
-// setting; a data node has only this way
+// setting
 func TestAgentHardenedGate(t *testing.T) {
 	dir := t.TempDir()
 	for _, c := range []struct {
 		name   string
 		strict string
 		tamper bool
-		remote bool
 		ok     bool
 	}{
-		{"local, strict", "on", false, false, true},
-		{"local, not strict (and no MemoryHigh)", "off", false, false, false},
-		{"local, not recorded", "", false, false, false},
-		{"local, faked by ALTER ROLE ... SET", "on", true, false, false},
-		{"data node, strict", "on", false, true, true},
-		{"data node, not strict", "off", false, true, false},
-		{"data node, faked", "on", true, true, false},
-		{"recorded, pg_settings says the configuration file", "on", false, true, true},
-		{"pg_settings says another source (a role's or database's SET)", "on", false, true, false},
+		{"strict", "on", false, true},
+		{"not strict (and no MemoryHigh)", "off", false, false},
+		{"not recorded", "", false, false},
+		{"faked by ALTER ROLE ... SET", "on", true, false},
+		{"recorded, pg_settings says the configuration file", "on", false, true},
+		{"pg_settings says another source (a role's or database's SET)", "on", false, false},
 	} {
 		src := ""
 		if strings.Contains(c.name, "configuration file") {
@@ -608,9 +604,6 @@ func TestAgentHardenedGate(t *testing.T) {
 		cfg := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
 			Agent: &Policy{}, CgroupRoot: dir + "/cg", MemWait: 50 * time.Millisecond}
-		if c.remote {
-			cfg.PGRootCert = "/ca.pem"
-		}
 		s, err := New(context.Background(), cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -621,7 +614,7 @@ func TestAgentHardenedGate(t *testing.T) {
 			t.Errorf("%s: %d %s", c.name, code, body)
 		case !c.ok && (code != 403 || r.Error == nil || r.Error.Code != "host_not_hardened" || len(f.explains) != 0):
 			t.Errorf("%s: %d %s", c.name, code, body)
-		case !c.ok && c.remote && !strings.Contains(body, "pg_overcommit=on"):
+		case !c.ok && !strings.Contains(body, "pg_overcommit=on"):
 			t.Errorf("%s: %s", c.name, body)
 		}
 	}
@@ -650,14 +643,11 @@ func TestAgentMemoryHighGate(t *testing.T) {
 			os.WriteFile(scope+"/memory.swap.max", []byte(swap+"\n"), 0o644)
 		}
 	}
-	try := func(remote bool) (int, aresp, string) {
+	try := func() (int, aresp, string) {
 		f := (&agentFake{exts: []string{"plpgsql"}, strict: "off"}).db()
 		c := Config{App: "shop", Host: "prod", Admin: "admin", Role: "tando_shop", Database: "tando_shop",
 			Password: "pw", Port: port, Idle: time.Hour, Out: io.Discard, Log: io.Discard, Dial: func(context.Context) (DB, error) { return f, nil },
 			Agent: &Policy{}, CgroupRoot: dir + "/cg", MemWait: 300 * time.Millisecond}
-		if remote {
-			c.PGRootCert = "/ca.pem"
-		}
 		s, err := New(context.Background(), c)
 		if err != nil {
 			t.Fatal(err)
@@ -666,22 +656,21 @@ func TestAgentMemoryHighGate(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, high, procs, swap string
-		remote, ok              bool
+		ok                      bool
 	}{
-		{"MemoryHigh 256M on the backend's scope, no swap", "268435456", "4242\n", "0", false, true},
-		{"MemoryHigh but swap allowed (re-review RS1)", "268435456", "4242\n", "max", false, false},
-		{"MemoryHigh, swap not accounted", "268435456", "4242\n", "-", false, false},
-		{"no scope", "", "", "0", false, false},
-		{"MemoryHigh max (none)", "max", "4242\n", "0", false, false},
-		{"another process's scope", "268435456", "999\n", "0", false, false},
-		{"a data node: its backend is not here", "268435456", "4242\n", "0", true, false},
+		{"MemoryHigh 256M on the backend's scope, no swap", "268435456", "4242\n", "0", true},
+		{"MemoryHigh but swap allowed (re-review RS1)", "268435456", "4242\n", "max", false},
+		{"MemoryHigh, swap not accounted", "268435456", "4242\n", "-", false},
+		{"no scope", "", "", "0", false},
+		{"MemoryHigh max (none)", "max", "4242\n", "0", false},
+		{"another process's scope", "268435456", "999\n", "0", false},
 	} {
 		mk(c.high, c.procs, c.swap)
-		code, r, body := try(c.remote)
+		code, r, body := try()
 		if c.ok != (code == 200) || !c.ok && (r.Error == nil || r.Error.Code != "host_not_hardened") {
 			t.Errorf("%s: %d %s", c.name, code, body)
 		}
-		if !c.ok && !c.remote && (!strings.Contains(body, "pg_overcommit=on") || !strings.Contains(body, "MemoryHigh")) {
+		if !c.ok && (!strings.Contains(body, "pg_overcommit=on") || !strings.Contains(body, "MemoryHigh")) {
 			t.Errorf("%s: the hint names one way only: %s", c.name, body)
 		}
 	}
@@ -694,7 +683,7 @@ func TestAgentMemoryHighGate(t *testing.T) {
 		os.WriteFile(scope+"/cgroup.procs", []byte("4242\n"), 0o644)
 		os.WriteFile(scope+"/memory.high", []byte("268435456\n"), 0o644)
 	}()
-	if code, _, body := try(false); code != 200 {
+	if code, _, body := try(); code != 200 {
 		t.Errorf("scope made late: %s", body)
 	}
 }

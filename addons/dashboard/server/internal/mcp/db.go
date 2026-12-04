@@ -394,7 +394,7 @@ func (c *Call) studioErr(status int, j J) *ErrBody {
 		e.Extension = mkExt(je.Get("extension").Str(), &c.drops)
 	case "host_not_hardened":
 		e = newErr("host_not_hardened", Const("one query could get PostgreSQL's processes killed on "+c.host+": the studio refuses agents until the host is hardened"),
-			Const("a person runs `tando host setup "+c.host+"` (or pg_overcommit=on; for a data node: on the data node)"), false)
+			Const("a person runs `tando host setup "+c.host+"` (or pg_overcommit=on)"), false)
 	case "busy":
 		e = newErr(ecBusy, "an earlier query of this app still runs in PostgreSQL", "wait, then try again", true)
 		e.RetryAfterS = 15

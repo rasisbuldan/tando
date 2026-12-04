@@ -48,7 +48,7 @@ taken before a release command (docs/COMMANDS.md, "Migrations") carries `release
 
 By default an app is backed up once a night, so after a loss the newest backup can be a day old: the
 **recovery point objective (RPO) is up to 24 hours**, plus the time of the backup. For an app with
-PostgreSQL (its own, or on a [data node](DATA-NODE.md)) that is often too much. A host setting
+PostgreSQL that is often too much. A host setting
 shortens it:
 
 ```

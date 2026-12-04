@@ -1101,6 +1101,44 @@ check "U50a props puts HOST=127.0.0.1 in the units' env beside PORT" eval 'agent
 check "U50b init: Django, FastAPI, Flask listen on \$HOST; no start command names 127.0.0.1" eval '
   [ "$(grep -cF -e "gunicorn -b \\\$HOST:" -e "--host \\\$HOST " "$ROOT/lib/build.sh")" = 3 ] && ! grep -q "start=\"[^\"]*127[.]0[.]0[.]1" "$ROOT/lib/build.sh"'
 
+
+# ---- U52 data nodes (removed in 0.4.0): a data node, or a server whose databases are on one, is
+# refused by host setup unless data_node=off; that turns it off and keeps the data; configure never
+# makes a new, empty database in place of one on a data node. (H is an associative array: bash 4
+# or later, so SKIPs under macOS's bash 3.2)
+check "U52a host setup checks before anything changes (after the settings are read), configure refuses an app's database on a data node" eval '
+  agent_fn cmd_setup | grep -B2 -A2 "retire_data_check \"\$dnoff\"" | grep -q "command -v apt-get" &&
+  agent_fn cmd_configure | grep -qF "[[ \${C[database]:-} == postgres && -n \${H[db_host]:-} ]] && die \"\$(retired_db_host_msg)\""'
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  rd() { # host.conf-lines fn -> output
+    # shellcheck disable=SC2016 # (the agent's functions with stubs, in their own shell)
+    "$BASH" -c 'eval "$1"; T=$2 R=$2/rd RET_UNITS=$2/rd/units RET_DATA_KEEP="$2/rd/data $2/rd/db-ca.pem"; declare -A H=()
+      while IFS="=" read -r k v; do [ -n "$k" ] && H[$k]=$v; done <<< "$3"
+      grepq() { grep "$@" > /dev/null; }; die() { echo "die: $*"; exit 1; }; save() { echo "saved: $(for k in "${!H[@]}"; do echo "$k=${H[$k]}"; done | sort | tr "\n" " ")"; }
+      pgsql() { case "$*" in *hba_file*) echo "$T/rd/pg_hba.conf";; *) echo "pgsql $*" >> "$T/rd/calls";; esac; }
+      systemctl() { echo "systemctl $*" >> "$T/rd/calls"; }; chown() { :; }; chmod() { :; }
+      '"$2"'' _ "$(agent_fn retired_db_host_msg retire_data_check retired_kept retire_data)" "$T" "$1"
+  }
+  rm -rf "$T/rd"; mkdir -p "$T/rd/units" "$T/rd/data"
+  printf '%s\n' "local all postgres peer" "# >>> tando data node (written by tando: edits inside this block do not last)" \
+    "hostssl tando_shop tando_shop 192.0.2.5/32 scram-sha-256" "# <<< tando data node" "host all all 127.0.0.1/32 scram-sha-256" > "$T/rd/pg_hba.conf"
+  : > "$T/rd/units/tando-data-renew.timer"
+  check "U52b a data node: refused without data_node=off, and the message says how" eval '
+    rd "$(printf "role=data\npostgres=yes")" "retire_data_check 0" | grep -q "^die: this server is a data node.*tando host setup <host> data_node=off"'
+  check "U52c an app node linked to one: refused, naming 0.3.0 and data_node=off" eval '
+    rd "$(printf "db_host=data1\ndb_addr=192.0.2.10")" "retire_data_check 0" | grep -q "^die: this server.s databases are on the data node data1.*stay on tando 0.3.0.*data_node=off"'
+  check "U52d a server without either: nothing to refuse" eq "$(rd "postgres=yes" "retire_data_check 0; echo ok")" ok
+  check "U52e data_node=off on a data node: its keys, pg_hba block and renewal timer go; restart allowed; the data stays" eval '
+    o=$(rd "$(printf "role=data\npostgres=yes\ndata_addrs=10.0.0.5\ndata_tls=provided\ndata_pool_max=20")" "retire_data; echo \"\$RET_DATA\"; echo restart=\$PG_RESTART_OK")
+    printf "%s\n" "$o" | grep -qx "saved: postgres=yes " &&
+    printf "%s\n" "$o" | grep -qx "data node off (PostgreSQL and pgbouncer back on loopback, its firewall rules and pg_hba lines gone); kept: $T/rd/data" &&
+    printf "%s\n" "$o" | grep -qx "restart=1" && [ "$(cat "$T/rd/pg_hba.conf" | tr "\n" "|")" = "local all postgres peer|host all all 127.0.0.1/32 scram-sha-256|" ] &&
+    grep -qx "systemctl disable -q --now tando-data-renew.timer" "$T/rd/calls" && grep -q "pg_reload_conf" "$T/rd/calls" && [ ! -e "$T/rd/units/tando-data-renew.timer" ]'
+  check "U52f data_node=off on an app node: the link goes from host.conf, the pinned CA stays" eval '
+    : > "$T/rd/db-ca.pem"; o=$(rd "$(printf "db_host=data1\ndb_addr=192.0.2.10\ndb_node=app1\npostgres=yes")" "retire_data; echo \"\$RET_DATA\"")
+    printf "%s\n" "$o" | grep -qx "saved: postgres=yes " && printf "%s\n" "$o" | grep -q "^the link to the data node data1 removed .*; kept: $T/rd/data $T/rd/db-ca.pem$"'
+else echo "SKIP core-unit: U52b-U52f retire_data (needs bash 4 or later)"; fi
+
 # ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
 # 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
 # alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)

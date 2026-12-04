@@ -690,7 +690,9 @@ nftables, Caddy, the firewall unit, timers and journals; safe to re-run. Setting
 `tls=`, `public_port=`, `node=`, `python=yes`, `podman=yes`, `postgres=yes`, `postgres_version=N`
 (only after moving the databases by hand: "Upgrading PostgreSQL"), `swap=yes|no`,
 `ufw=no`, `domain_tls=internal`; also `app_max_mb=`, `skew_window_max=` (default `7d`: the longest `skew_window` an app gets), `ci_max_mb=`, `ci_max_files=`,
-`ci_max_file_mb=`, `unit_drop=`, `journal_max=` (not in help.txt), and the per-client limits on ports
+`ci_max_file_mb=`, `unit_drop=`, `journal_max=` (not in help.txt), `data_node=off` (a data node of
+tando 0.3.0, or a server whose databases are on one, is refused by setup until this turns it off:
+data nodes were removed in 0.4.0, docs/release-notes/0.4.0.md), and the per-client limits on ports
 80/443: `rate_limit=on|off|auto` (auto: on when tando owns Caddy), `conn_limit=N` (connections at
 once per client address, IPv6 /64; default 200), `conn_rate=N` (new connections per second, burst
 3x; default 100), and per app's user `conn_out=N` (connections at once, default 2048), `dns_rate=N`
@@ -732,8 +734,7 @@ with "cannot allocate memory", so it is not a default. Not set when more than 80
 committed already, nor in a container. `pg_overcommit=off` removes it; without either, setup
 leaves the file as it is. The studio's agent mode (`tando mcp`'s database tools) needs it or its
 own per-backend memory cap, `MemoryHigh` on an agent session's database process
-(`studio_mem_high=`, 64M to 64G, default 256M; docs/HOSTCARE.md "Memory and PostgreSQL"); for a
-data node it needs `pg_overcommit=on` there. Setup records the server's mode for the studio in
+(`studio_mem_high=`, 64M to 64G, default 256M; docs/HOSTCARE.md "Memory and PostgreSQL"). Setup records the server's mode for the studio in
 `conf.d/tando-memory.conf` (`tando.memory_strict`); `tando doctor` warns when the kernel no longer
 matches it.
 Example: `tando host setup vps apps_domain=apps.example.com tls=auto`
@@ -1327,15 +1328,6 @@ take every app's database down. The Ubuntu packages set this; tando pins it in
 (row `postgresql memory`). `vm.overcommit_memory` is not changed: strict overcommit, which the
 PostgreSQL manual suggests for a dedicated database server, makes Node and Python apps on the same
 small server fail to start.
-
-### Databases on a data node
-
-`tando host setup <h> role=data` makes a server a data node, and `tando host link <app-node>
-<data-node> [app_addr=IP] [data_addr=IP]` puts the app node's databases there: an app with
-`database = postgres` then gets its role and database on the data node, reached over TLS
-(verify-full). Backups, restore, the drill, the studio and destroy work against it; the limits
-above apply there too. The layout, what is enforced where and what is not covered:
-docs/DATA-NODE.md.
 
 ### Upgrading PostgreSQL
 

@@ -295,16 +295,14 @@ const memSQL = `SELECT pg_catalog.current_setting('tando.memory_strict', true),
 // the OOM killer kills it, and the postmaster then ends every connection of every app. Either of
 // two makes it safe:
 //
-//   - strict overcommit where the database is (host setup pg_overcommit=on, opt-in, host-wide):
-//     the allocation fails in that backend. Read from the database server itself, on every
-//     request (re-review RS2: a data node's mode is not a snapshot taken at link time; the ratio
-//     is checked there too): memSQL. The only way for a data node.
+//   - strict overcommit (host setup pg_overcommit=on, opt-in, host-wide): the allocation fails
+//     in that backend. Read from the database server itself, on every request (re-review RS2:
+//     the ratio is checked there too): memSQL.
 //   - this session's own backend in the root agent's scope with MemoryHigh and no swap
 //     (MemorySwapMax=0; studio_lower in tando-agent, for the front's <app>.<pid>.m): above it the
 //     kernel throttles the backend and the 10 s clock cancels the statement. Checked on the scope
 //     itself: its memory.high is a number, memory.swap.max is 0 and its cgroup.procs holds the
-//     backend (the root agent makes it a moment after the connection: waited for, MemWait). A
-//     local database only.
+//     backend (the root agent makes it a moment after the connection: waited for, MemWait).
 //
 // Neither: host_not_hardened, naming both. (Config.Overcommit "2": the test servers, which are
 // containers whose kernel is not theirs to set.)
@@ -313,14 +311,10 @@ func (x *txn) hardened() error {
 	if s.cfg.Overcommit == "2" {
 		return nil
 	}
-	remote := s.cfg.PGRootCert != ""
 	rows, err := x.query(3, memSQL)
 	if err == nil && len(rows) == 1 && strings.EqualFold(str(rows[0][0]), "on") && str(rows[0][1]) == "0" &&
 		(rows[0][2] == nil || str(rows[0][2]) == "configuration file") {
 		return nil
-	}
-	if remote {
-		return &agentRefusal{code: "host_not_hardened", msg: "the data node does not run with strict memory overcommit (one query could get PostgreSQL's processes killed there): a person runs tando host setup <data node> pg_overcommit=on (a data node's database process cannot get this server's per-process memory cap)"}
 	}
 	if s.memHigh(x.db.PID()) {
 		return nil
