@@ -7527,7 +7527,6 @@ max_wal_size = 1GB
 authentication_timeout = 5s
 superuser_reserved_connections = 3
 CONF
-  [[ -z $tls ]] || printf '%s\n' "$tls" >> "$conf.tmp"
   if ! cmp -s "$conf.tmp" "$conf"; then mv "$conf.tmp" "$conf"; changed=1; else rm -f "$conf.tmp"; fi
   # the install can restart dbus or systemd libraries: pg_restart retries until systemctl answers
   if ! pg_isready -q -h 127.0.0.1; then pg_restart; PG_RESTARTED=1; return 0; fi
