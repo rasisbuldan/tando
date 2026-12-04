@@ -1357,7 +1357,9 @@ props() { # port [kind]
   # Caches go to shared/.cache (a build's to its private /tmp); user config files are not read
   # lint: allow RL06 the build unit's own PrivateTmp, no other user can reach it
   local cache=$D/shared/.cache; [[ $kind == build ]] && cache=/tmp/.cache
-  envs="PORT=$p HOME=$D/home TANDO_DATA_DIR=$ADATA XDG_CACHE_HOME=$cache npm_config_cache=$cache/npm"
+  # HOST: the address the app listens on, beside its PORT (start commands use $HOST:
+  # docs/RECIPES.md, "HOST"); loopback, where Caddy reaches it
+  envs="PORT=$p HOST=127.0.0.1 HOME=$D/home TANDO_DATA_DIR=$ADATA XDG_CACHE_HOME=$cache npm_config_cache=$cache/npm"
   envs+=" NPM_CONFIG_USERCONFIG=/dev/null PYTHONNOUSERSITE=1 GIT_CONFIG_GLOBAL=/dev/null"
   [[ -n ${C[data_dir]:-} ]] && rw+=" ${C[data_dir]}"
   [[ ${C[next_cache]:-} == release && -z ${C[writable]:-} ]] && rw+=" $D/releases"

@@ -23,7 +23,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end(`hello v${version} greeting=${process.env.GREETING || ''}\n`);
 });
-setTimeout(() => server.listen(port, '127.0.0.1', () => console.log(`hello v${version} on ${port}`)),
+setTimeout(() => server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`hello v${version} on ${port}`)),
   Number(process.env.SLOW_START || 0) * 1000);
 // SIGTERM (a restart or deploy): stop accepting, answer the requests in flight with
 // "Connection: close" and close idle keep-alive connections, so the process ends in moments even

@@ -36,7 +36,7 @@ const server = http.createServer((req, res) => {
   }
   end(200, 'logflood');
 });
-server.listen(port, '127.0.0.1', () => console.log(`logflood on ${port}`));
+server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`logflood on ${port}`));
 // SIGTERM (a restart or deploy): stop accepting, answer the requests in flight with
 // "Connection: close" and close idle keep-alive connections, so the process ends in moments even
 // while Caddy keeps its pooled connections busy (server.close() alone waits for every one of them)

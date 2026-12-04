@@ -31,7 +31,7 @@ ok "python: <command>: not found says add it to requirements.txt" sh -c "printf 
 # the uploaded requirements.txt gets the server package the start command runs
 mkdir -p "$W/py/stage"; printf 'flask==3.0.0' > "$W/py/stage/requirements.txt"
 o=$(cd "$W/py" && /bin/bash -c '. "$1/lib/ui.sh"; . "$1/lib/common.sh"; . "$1/lib/build.sh"; STAGE=$2 STAGE_NOTE=""
-  C_start="gunicorn -b 127.0.0.1:\$PORT app:app"; python_server_pkg; echo "note=$STAGE_NOTE"
+  C_start="gunicorn -b \$HOST:\$PORT app:app"; python_server_pkg; echo "note=$STAGE_NOTE"
   python_server_pkg; cat "$STAGE/requirements.txt"' _ "$ROOT" "$W/py/stage" 2>&1)
 log "python_server_pkg: $(echo "$o" | tr '\n' '|')"
 ok "gunicorn is added once to the uploaded requirements.txt, with a note" \

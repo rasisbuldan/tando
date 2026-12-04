@@ -38,7 +38,7 @@ pool.query('CREATE TABLE IF NOT EXISTS notes (id serial PRIMARY KEY, text text N
       res.statusCode = 500;
       res.end(`error: ${e.message}\n`);
     }));
-    server.listen(port, '127.0.0.1', () => console.log(`notes v${version} on ${port}`));
+    server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`notes v${version} on ${port}`));
     process.on('SIGTERM', () => server.close(() => pool.end().then(() => process.exit(0))));
   })
   .catch((e) => { console.error(e.message); process.exit(1); });

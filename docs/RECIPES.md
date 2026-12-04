@@ -15,15 +15,15 @@ test/detect-test.sh; the ones marked e2e are deployed by test/e2e-frameworks.sh.
 | Next.js 14, 15, 16 (app and pages router) | `next` in package.json | `next` | `npm run build` | `node server.js` | `.next/standalone` | `output: "standalone"` in next.config (`tando up --yes` adds it). `basePath` becomes `path`. |
 | Nuxt | `nuxt` | `node` | `npm run build` | `node server/index.mjs` | `.output` | |
 | SvelteKit (e2e) | `@sveltejs/adapter-node` | `node` | `npm run build` | `node build` | `.` | Without adapter-node: refused with the line to add. |
-| Astro SSR | `@astrojs/node` | `node` | `npm run build` | `HOST=127.0.0.1 node dist/server/entry.mjs` | `.` | |
+| Astro SSR | `@astrojs/node` | `node` | `npm run build` | `node dist/server/entry.mjs` | `.` | |
 | React Router 7 / Remix | `@react-router/serve`, `@remix-run/serve` | `node` | `npm run build` | `npm start` | `.` | |
 | NestJS (e2e) | `@nestjs/core` | `node` | `npm run build` (`nest build`) | `node dist/main` (or the `start:prod` script when it is `node ...`) | `.` | |
 | Astro static | `astro` | `static` | `npm run build` | none | `dist` | |
 | Vite + Vue, React, Svelte (Vue: e2e) | `vite` and no server entry file | `static` | `npm run build` | none | `dist`, or `build.outDir` of vite.config | `spa = true` is written when a router is a dependency (vue-router, react-router, react-router-dom, @tanstack/react-router, svelte-routing, @solidjs/router). |
 | Express, Fastify, Koa, Hono, hapi, plain Node (Express with pnpm: e2e) | package.json, or server.js, index.js, app.js, main.js | `node` | `npm run build` when there is a build script | the `start` script when it is `node <file>`, else the entry file, `main`, or `npm start` | `.` | Listen on `process.env.PORT`: a fixed port is pointed out. |
-| Django | manage.py and `<project>/wsgi.py` | `python` | | `gunicorn -b 127.0.0.1:$PORT <project>.wsgi` | `.` | `ALLOWED_HOSTS`; `release = python manage.py collectstatic --noinput` with `STATIC_ROOT`. |
-| FastAPI | `fastapi` in requirements or `FastAPI(` | `python` | | `uvicorn <module>:<app> --host 127.0.0.1 --port $PORT` | `.` | |
-| Flask | `flask` in requirements or `Flask(` | `python` | | `gunicorn -b 127.0.0.1:$PORT <module>:<app>` | `.` | |
+| Django | manage.py and `<project>/wsgi.py` | `python` | | `gunicorn -b $HOST:$PORT <project>.wsgi` | `.` | `ALLOWED_HOSTS`; `release = python manage.py collectstatic --noinput` with `STATIC_ROOT`. |
+| FastAPI | `fastapi` in requirements or `FastAPI(` | `python` | | `uvicorn <module>:<app> --host $HOST --port $PORT` | `.` | |
+| Flask | `flask` in requirements or `Flask(` | `python` | | `gunicorn -b $HOST:$PORT <module>:<app>` | `.` | |
 | Dockerfile | Dockerfile | `container` | the image | the image | | `container_port` (from `EXPOSE`). |
 | Static HTML | index.html in dist, public, build or . | `static` | | none | that directory | |
 
@@ -37,6 +37,15 @@ command is not installed. Yarn Plug'n'Play has no node_modules: add `nodeLinker:
 
 Node version: `node =` in tando.conf, else `.nvmrc`, `.node-version` or `engines.node` in
 package.json (the major); a server that runs another Node gets a note on every deploy.
+
+## HOST: the address an app listens on
+
+Every app gets two variables for its server: `PORT` and `HOST`. Listen on `$HOST:$PORT`, as the
+start commands above do (`gunicorn -b $HOST:$PORT`, `uvicorn --host $HOST`, Node's
+`server.listen(process.env.PORT, process.env.HOST)`; Astro's Node adapter reads it itself).
+`HOST` is `127.0.0.1`: Caddy reaches the app over loopback and nothing else can. A start command
+that names `127.0.0.1` itself works the same. A `HOST` in the app's env (`tando env set`) replaces
+it, for an app that needs another address.
 
 ## One package of a monorepo
 

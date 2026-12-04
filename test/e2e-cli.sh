@@ -114,7 +114,7 @@ printf 'from flask import Flask\napp = Flask(__name__)\napp.run()\n' > "$E/w/fla
 echo flask > "$E/w/flaskapp/requirements.txt"
 out=$(cd "$E/w/flaskapp" && "$R" init 2>&1)
 check "9b init: Flask gets gunicorn bound to \$PORT, with the dependency note" \
-  eval 'grep -q "^start = gunicorn -b 127.0.0.1:\$PORT app:app$" "$E/w/flaskapp/tando.conf" &&
+  eval 'grep -q "^start = gunicorn -b \$HOST:\$PORT app:app$" "$E/w/flaskapp/tando.conf" &&
         grep -q "^start_shell = true$" "$E/w/flaskapp/tando.conf" &&
         printf "%s" "$out" | grep -q "add gunicorn to requirements.txt"'
 echo 'require("http").createServer((q, s) => s.end("hi")).listen(3000)' > "$E/w/fixport/server.js"

@@ -133,7 +133,7 @@ node_framework() {
       "(npm i -D @sveltejs/adapter-node) and set  adapter: adapter()  from it in svelte.config.js, then tando init"
   elif pkg_dep @astrojs/node; then
     recipe=node fw="Astro (SSR)" why="@astrojs/node in package.json" build=${b:-npx astro build} \
-      start="HOST=127.0.0.1 node dist/server/entry.mjs" shell=1
+      start="node dist/server/entry.mjs"
   elif pkg_dep @react-router/serve @remix-run/serve; then
     recipe=node fw="React Router (Remix)" why="$(pkg_dep @react-router/serve && echo @react-router/serve || echo @remix-run/serve) in package.json" \
       build=$b start="npm start"
@@ -397,24 +397,24 @@ python_start() {
     for v in ./*/wsgi.py; do [ -f "$v" ] && break; v=""; done
     v=${v#./}; v=${v%/wsgi.py}
     [ -n "$v" ] || return 0
-    start="gunicorn -b 127.0.0.1:\$PORT $v.wsgi" pkg=gunicorn fw=Django why="manage.py, $v/wsgi.py"
+    start="gunicorn -b \$HOST:\$PORT $v.wsgi" pkg=gunicorn fw=Django why="manage.py, $v/wsgi.py"
     note "django: ALLOWED_HOSTS must list the app's domain"
     note "  static files: set STATIC_ROOT, and in tando.conf"
     note "  release = python manage.py collectstatic --noinput"
   elif printf '%s' "$reqs" | grepq 'fastapi' || grepq 'FastAPI(' "$1" 2> /dev/null; then
     v=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=[[:space:]]*FastAPI(.*/\1/p' "$1" 2> /dev/null | head -1)
-    start="uvicorn $m:${v:-app} --host 127.0.0.1 --port \$PORT" pkg=uvicorn fw=FastAPI why="fastapi, $1"
+    start="uvicorn $m:${v:-app} --host \$HOST --port \$PORT" pkg=uvicorn fw=FastAPI why="fastapi, $1"
   elif printf '%s' "$reqs" | grepq 'flask' || grepq 'Flask(' "$1" 2> /dev/null; then
     v=$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=[[:space:]]*Flask(.*/\1/p' "$1" 2> /dev/null | head -1)
-    start="gunicorn -b 127.0.0.1:\$PORT $m:${v:-app}" pkg=gunicorn fw=Flask why="flask, $1"
+    start="gunicorn -b \$HOST:\$PORT $m:${v:-app}" pkg=gunicorn fw=Flask why="flask, $1"
   else
     grep -q 'environ' "$1" 2> /dev/null ||
-      note "python: listen on the port in os.environ[\"PORT\"] (tando gives the app one and blocks the others)"
+      note "python: listen on os.environ[\"HOST\"] and the port in os.environ[\"PORT\"] (tando gives the app one and blocks the others)"
     return 0
   fi
   shell=1
   note "python: start = $start"
-  note "  (bound to the PORT tando gives the app)"
+  note "  (bound to the HOST and PORT tando gives the app)"
   printf '%s\n' "$reqs" | grepq -E "(^|[\"' ])$pkg" ||
     note "  add $pkg to requirements.txt: the server installs the venv from it"
 }

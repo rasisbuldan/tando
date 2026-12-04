@@ -1094,6 +1094,13 @@ check "U49 cmd_backup_drill checks free space in \$D/shared, where it unpacks, a
   b=$(agent_fn cmd_backup_drill); [ "$(printf "%s\n" "$b" | grep -c "drill_free \"\$D/shared\"")" = 2 ] &&
   printf "%s\n" "$b" | grep -qF "tmp=\$D/shared/.drill-" && ! printf "%s\n" "$b" | grep -qF "\$R/apps"'
 
+# ---- U50 every app unit gets HOST=127.0.0.1 beside PORT (start commands listen on $HOST:$PORT),
+# and tando init's Python and Astro start commands use it
+check "U50a props puts HOST=127.0.0.1 in the units' env beside PORT" eval 'agent_fn props | grep -qF "envs=\"PORT=\$p HOST=127.0.0.1 "'
+# shellcheck disable=SC2016 # ($HOST as lib/build.sh writes it)
+check "U50b init: Django, FastAPI, Flask listen on \$HOST; no start command names 127.0.0.1" eval '
+  [ "$(grep -cF -e "gunicorn -b \\\$HOST:" -e "--host \\\$HOST " "$ROOT/lib/build.sh")" = 3 ] && ! grep -q "start=\"[^\"]*127[.]0[.]0[.]1" "$ROOT/lib/build.sh"'
+
 # ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
 # 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
 # alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)

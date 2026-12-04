@@ -74,15 +74,15 @@ printf 'export default {\n  async fetch(req) { return new Response("hi"); },\n};
 grep -qx 'recipe = workerd' "$T/wb/tando.conf" 2> /dev/null && grep -qx 'start = index.js' "$T/wb/tando.conf" ||
   bad "workerd (no wrangler config): not detected from  export default { fetch }: $(tr '\n' ' ' < "$T/wb.out")"
 # Node SSR frameworks
-case_ astro-node "node|$B||HOST=127.0.0.1 node dist/server/entry.mjs|true|" "detected: Astro (SSR) (@astrojs/node in package.json"
+case_ astro-node "node|$B||node dist/server/entry.mjs||" "detected: Astro (SSR) (@astrojs/node in package.json"
 case_ nuxt "node|$B|.output|node server/index.mjs||" "detected: Nuxt (nuxt in package.json, package-lock.json), build: npm run build, start: node server/index.mjs, output: .output"
 case_ sveltekit "node|$B||node build||" "detected: SvelteKit (@sveltejs/adapter-node in package.json"
 case_ remix "node|$B||npm start||" "detected: React Router (Remix) (@react-router/serve in package.json"
 # Python (start bound to $PORT, as before)
-case_ django "python|||gunicorn -b 127.0.0.1:\$PORT site_one.wsgi|true|" "detected: Django (manage.py, site_one/wsgi.py)"
+case_ django "python|||gunicorn -b \$HOST:\$PORT site_one.wsgi|true|" "detected: Django (manage.py, site_one/wsgi.py)"
 n=$((n + 1)); grep -q 'ALLOWED_HOSTS' "$T/django.out" || bad "django: no ALLOWED_HOSTS hint"
-case_ fastapi "python|||uvicorn main:api --host 127.0.0.1 --port \$PORT|true|" "detected: FastAPI (fastapi, main.py)"
-case_ flask "python|||gunicorn -b 127.0.0.1:\$PORT app:app|true|" "detected: Flask (flask, app.py)"
+case_ fastapi "python|||uvicorn main:api --host \$HOST --port \$PORT|true|" "detected: FastAPI (fastapi, main.py)"
+case_ flask "python|||gunicorn -b \$HOST:\$PORT app:app|true|" "detected: Flask (flask, app.py)"
 n=$((n + 1)); ! grep -q 'add gunicorn' "$T/flask.out" || bad "flask: says add gunicorn, but pyproject.toml lists it"
 case_ static-plain "static|||||" "detected: static site (./index.html)"
 # a monorepo root: refused, with the packages and what to do
