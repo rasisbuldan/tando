@@ -32,6 +32,7 @@ old() { local a=$1 o=$2; shift 2; (cd "$W/$a" && "$RO" "$@" < /dev/null > "$E/$o
 code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$(t_url "$1")"; }
 body() { curl -s -m 10 "$(t_url "$1")" | head -c 200 | tr -d '\r\n'; }
 st() { srv "sudo sed -n 's/^$2=//p' $AP/$1/state" | head -1; }
+# shellcheck disable=SC2034 # (read in the checks' eval)
 DROP=/etc/ssh/sshd_config.d/50-tando-ctl.conf
 # flat <file>: its text without the box drawing, wrapped lines joined
 flat() { sed 's/[│╭╰╮╯─]//g' "$1" | tr -s ' \n' '  '; }
@@ -45,6 +46,7 @@ app ra; old ra ra.out up; r1=$RC
 app rb; old rb rb.out up
 check "R1b 0.3.0 deploys two apps (rc=$r1/$RC)" eval '[ "$(code ra)" = 200 ] && [ "$(code rb)" = 200 ]'
 srv "sudo /opt/tando/bin/tando-agent hold ra suspend 'Under review'" > "$E/suspend.out" 2>&1; cat "$E/suspend.out" >&2
+# shellcheck disable=SC2034 # (read in the checks' eval)
 ev=$(sed -n 's/^evidence=//p' "$E/suspend.out")
 check "R1c 0.3.0 suspends ra: 503, evidence frozen" eval \
   '[ "$(code ra)" = 503 ] && [ -n "$ev" ] && [ "$ev" != 0 ] && srv "sudo test -f $ev/SHA256SUMS"'

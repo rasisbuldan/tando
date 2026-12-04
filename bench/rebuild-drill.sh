@@ -72,7 +72,6 @@ done
 case $K in ''|*[!0-9]*|0) fb_die "--apps needs a number";; esac
 command -v npm > /dev/null || fb_die "npm is needed here (examples/notes)"
 fb_init "$HOST"
-SRC_SSHO=("${FB_SSHO[@]}"); SRC_TARGET=$FB_TARGET
 [ -n "$OUT" ] || OUT=$FB_ROOT/bench/.fleet/drill-$HOST-$(date +%Y%m%d-%H%M%S)
 W=$OUT/w REP=$OUT/report.md EXP=$OUT/export
 mkdir -p "$W" "$EXP"
