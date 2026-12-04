@@ -36,7 +36,7 @@
 # a check fails.
 #
 # The manual parts (not scripted: they need a fresh VM and your accounts). To rebuild a lost node
-# (docs/BACKUP.md, "Disaster recovery runbook"):
+# (docs/BACKUP.md, "Rebuild this VM from its backup"):
 #  a. Provision a VM of the same size (cloud console or API); note its address. Point the new
 #     VM's ssh at your key; apps_domain DNS and any wildcard record come later (step e).
 #  b. `tando host add newnode admin@<address>` then `tando host setup newnode apps_domain=<same>

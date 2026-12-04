@@ -222,10 +222,10 @@ offsite_hosts() {
       printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$hn" "$up" "$(printf '%s' "$apps" | tr ',' ' ')" "$kid"
     done < "$TMPD/o"
   } > "$TMPD/rows"
-  ui_box_open "servers in the bucket" "$HOST"
+  ui_box_open "backups in the bucket, by host id" "$HOST"
   if [ "$(wc -l < "$TMPD/rows")" -gt 1 ]; then ui_table "l,l,l,l,l" < "$TMPD/rows"
   else ui_box_line "None yet (a server appears after its first daily inventory, or its first upload)."; fi
-  ui_box_close "recreate one's apps here: tando restore --from-host <host id> --all"
+  ui_box_close "rebuild a lost VM from its backup here: tando restore --from-host <host id> --all"
 }
 
 cmd_backup_offsite() {
@@ -265,7 +265,7 @@ cmd_backup_offsite() {
   esac
 }
 
-# ---- disaster recovery: tando restore --from-host <host id> [app...|--all] ------------------
+# ---- rebuild a lost VM from its backup: tando restore --from-host <host id> [app...|--all] ---
 
 restore_from_host() {
   local src=$1 all=$2 r a recipe db newest doms origin adopted n=0 skipped="" done_apps="" d w
@@ -286,7 +286,7 @@ restore_from_host() {
       printf '%s\t%s\t%s\t%s\n' "$a" "${recipe:--}${db:+ + $db}" "$( [ "$newest" = - ] && echo "no backup" || echo "$newest")" "$(printf '%s' "$doms" | sed 's/|[a-z]*//g; s/,/ /g')"
     done < "$TMPD/plan"
   } > "$TMPD/rows"
-  ui_box_open "restore from server $src" "onto $HOST"
+  ui_box_open "rebuild from the backup of $src" "onto $HOST"
   ui_table "l,l,l,l" < "$TMPD/rows"
   ui_box_close "settings, env, domains; data from the newest backup"
   confirm "This recreates these apps on $HOST and restores their newest backup." "$HOST"

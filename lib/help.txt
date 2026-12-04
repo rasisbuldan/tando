@@ -340,7 +340,8 @@ on the server with a recovery key shown once (keep it: without it the copies
 cannot be read). set asks for the account id or endpoint, bucket and keys (or
 reads key=value lines on stdin) and checks them before saving. ls shows where
 each backup is (local, offsite, both); restore and pull fetch from offsite when
-the local copy is gone. A new server: tando restore --from-host (docs/BACKUP.md).
+the local copy is gone. A lost VM: rebuild it from its backup on a new one with
+tando restore --from-host (docs/BACKUP.md).
 Example: tando backup pull 20261113-171815-manual backup.tar
 Example: tando backup offsite set
 
@@ -351,11 +352,11 @@ usage: tando restore <backup id> [-a app] [--yes]
 usage: tando restore --from-host <host id> [app...|--all] [--yes]
 Put a backup back: the same as tando backup restore, and a backup that is only
 in offsite storage is fetched and verified first.
---from-host recreates apps of another (lost) server on this one from the
-bucket: settings, env, domains, then data and database from the newest backup.
-The code is not in backups: deploy each app with tando up afterwards. Needs
-the same bucket and recovery key (tando backup offsite set, key --import);
-tando backup offsite hosts lists the servers.
+--from-host rebuilds a lost VM from its backup on this one (its replacement):
+settings, env, domains, then data and database from the newest backup in the
+bucket. The code is not in backups: deploy each app with tando up afterwards.
+Needs the same bucket and recovery key (tando backup offsite set, key
+--import); tando backup offsite hosts gives the lost VM's host id.
 Example: tando restore --from-host 3f9a01c2b7de --all -H newvps
 
 @@ host

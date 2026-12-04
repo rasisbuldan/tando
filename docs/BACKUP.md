@@ -8,7 +8,7 @@ encrypted on the server before it leaves, so that a new server can be rebuilt fr
 Contents: [What is backed up](#what-is-backed-up) · [Local backups](#local-backups) · [Interval backups and the recovery point](#interval-backups-and-the-recovery-point) ·
 [Offsite: Cloudflare R2, step by step](#offsite-cloudflare-r2-step-by-step) ·
 [Other S3 stores](#other-s3-stores) · [Commands](#commands) · [The recovery key](#the-recovery-key) ·
-[Disaster recovery runbook](#disaster-recovery-runbook) · [Retention](#retention) ·
+[Rebuild this VM from its backup](#rebuild-this-vm-from-its-backup) · [Retention](#retention) ·
 [Backups the server cannot erase](#backups-the-server-cannot-erase) ·
 [Monitoring](#monitoring) · [Encryption format](#encryption-format) · [Object layout](#object-layout) ·
 [Threat model](#threat-model) · [Testing against a real bucket](#testing-against-a-real-bucket) ·
@@ -159,7 +159,7 @@ answered with a redirect").
 | `tando backup ls` | every backup with WHERE: `local`, `local + offsite`, `offsite only`, `local, uploading`, `local, upload failed` |
 | `tando restore <id>` / `tando backup restore <id>` | restore; a backup that is only offsite is fetched and verified first |
 | `tando backup pull <id> <file>` | works for offsite-only backups the same way |
-| `tando restore --from-host <host id> [app...\|--all]` | recreate apps of another server here (below) |
+| `tando restore --from-host <host id> [app...\|--all]` | rebuild a lost VM from its backup on its replacement (below) |
 
 ## The recovery key
 
@@ -169,13 +169,14 @@ answered with a redirect").
   Keep it outside the server; tando cannot recover it for you.
 - `tando doctor` warns until `tando backup offsite key --saved`. So does the end of `tando host setup`
   and `tando go`, once per server: it prints the two commands (`key --show`, then `key --saved`).
-- Several servers may share a bucket, each with its own key, or the same one (`key --import` it on each).
+- A replacement VM reads the lost one's backups with the same key (`key --import`). Give each VM its own
+  bucket, or at least its own key, and its own bucket credentials.
 - Rotation (`key --rotate`): new uploads use the new key; old keys stay in the key file to read
   what they encrypted (each object names its key by id). Keep every key whose backups you may need.
 
-## Disaster recovery runbook
+## Rebuild this VM from its backup
 
-The old server is gone. You have: your laptop with tando and the project directories, the bucket's
+The VM is gone. You have: your laptop with tando and the project directories, the bucket's
 credentials, the recovery key.
 
 1. **A new server**: `tando go admin@<new address>`, or
@@ -184,8 +185,8 @@ credentials, the recovery key.
 2. **The key**: `tando backup offsite key --import -H newvps` (paste the `tando-key-...`).
 3. **The bucket**: `tando backup offsite set -H newvps` (the same bucket and credentials; no new key is
    made, the imported one is used).
-4. **Find the old server**: `tando backup offsite hosts -H newvps` → its host id, hostname, apps.
-5. **Recreate the apps**: `tando restore --from-host <host id> --all -H newvps` (or name apps instead of
+4. **Find the lost VM's host id**: `tando backup offsite hosts -H newvps` → its host id, hostname, apps.
+5. **Rebuild the apps**: `tando restore --from-host <host id> --all -H newvps` (or name apps instead of
    `--all`). For each app: runtimes installed, env set on the server (it never passes through your
    laptop), the app created with its settings and domains, then its newest backup fetched, verified
    and restored (data and database). An app that already exists there is skipped.
@@ -196,7 +197,7 @@ credentials, the recovery key.
 7. **DNS**: point the apps' domains (and `*.apps_domain`) at the new address. Caddy gets new certificates.
 8. **Check**: `tando ls -H newvps`, `tando doctor newvps`, `tando backup offsite status -H newvps`.
    The new server uploads under its own host id from now on; the old server's objects stay until you
-   delete them in the bucket (tando never deletes another server's objects).
+   delete them in the bucket (tando deletes only the objects of its own host id).
 
 ## Retention
 
@@ -212,7 +213,7 @@ the bucket, tando prunes nothing there and says so: the bucket's lifecycle rule 
 ## Backups the server cannot erase
 
 The server holds the bucket's key, because it uploads unattended. Whoever takes over the server
-has that key. Encryption keeps them from reading other servers' backups, but with an ordinary key
+has that key. Encryption keeps them from reading backups made with another key, but with an ordinary key
 they can delete or overwrite every copy in the bucket, which is what ransomware does first. The
 defence is in the storage, not in tando: make deletes and overwrites impossible for this key, and
 let the storage itself remove old copies.

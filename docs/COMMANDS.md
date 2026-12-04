@@ -504,8 +504,8 @@ Example: `tando backup pull 20261113-171815-manual backup.tar`
 ### restore
 `tando restore <backup id> [-a app] [--yes]` · `tando restore --from-host <host id> [app...|--all] [--yes]`.
 Flags: `-a -H --yes --from-host --all`.
-The first form is `tando backup restore`. `--from-host` recreates the apps of another server (one
-that is lost) on this one from the offsite bucket: runtimes, env (set on the server, never through
+The first form is `tando backup restore`. `--from-host` rebuilds a lost VM from its backup on this
+one, its replacement, from the offsite bucket: runtimes, env (set on the server, never through
 the laptop), settings, domains, then the newest backup's data and database. Releases are not in
 backups: it prints the `tando up` to run in each project. Runbook: docs/BACKUP.md.
 Example: `tando restore --from-host 3f9a01c2b7de --all -H newvps`
