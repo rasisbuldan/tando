@@ -24,7 +24,7 @@ func allTools() []*Tool {
 
 func r0Tools() []*Tool {
 	return []*Tool{
-		{Name: "fleet_status", Title: "Fleet status", Grant: gStatus, AllHosts: true, ReadOnly: true, Budget: 8000,
+		{Name: "fleet_status", Title: "Status of your servers", Grant: gStatus, AllHosts: true, ReadOnly: true, Budget: 8000,
 			Desc: "Every granted server and its apps: reachability, load, memory and disk, and each app's state, " +
 				"its reason, its release and its firing alerts. Unhealthy apps first, 50 apps a page (next_cursor). " +
 				"One snapshot per server, in parallel.",

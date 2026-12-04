@@ -1477,7 +1477,7 @@ Example: `tando addon install dashboard`
 ### mcp
 `tando mcp [--hosts a,b] [--apps host/app,...] [--read-only]`: the MCP server for AI agents
 (`tando-mcp`, the add-on: `tando addon install mcp`), on stdio. An MCP client starts it with
-`{"command": "tando", "args": ["mcp"]}`. Its tools read the fleet through this CLI's `--json` verbs,
+`{"command": "tando", "args": ["mcp"]}`. Its tools read your servers through this CLI's `--json` verbs,
 from a fixed list of argument shapes, with only what `~/.config/tando/mcp.conf` grants; the flags
 only narrow that. The policy file is always under `~/.config/tando` (never `TANDO_CONFIG_DIR`, which
 still selects the hosts), and is refused when it is a symlink, not yours, or readable by others.
