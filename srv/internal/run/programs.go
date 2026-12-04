@@ -29,7 +29,6 @@ var Programs = []string{
 	"python3",
 	"rsync",
 	"sendmail",
-	"ssh-keygen",
 	"sshd",
 	"sudo",
 	"systemctl",
@@ -44,5 +43,4 @@ var Programs = []string{
 	"userdel",
 	"usermod",
 	"visudo",
-	"zstd",
 }

@@ -985,7 +985,7 @@ check "UCI2d a branch with dots: no bare domain" eq "$(dn "$s40:0:reset-at-evil.
 check "UCI2e anything else after the branch: no branch at all" eq "$(dn "$s40:0:main:x")" "release r1 live (12s)"
 
 # ---- U44 an app's env: the names of the shell, the loader and systemd's stop values are refused
-# (env set, import, staged, the control plane: env_edit), the names an app's runtime reads are not;
+# (env set, import, staged: env_edit), the names an app's runtime reads are not;
 # host setup lists them from an env file written before (names only). Every root command of an
 # app's units goes through tando-hook (write_unit, sync_jobs, the shell's unit)
 nr() { "$BASH" -c 'eval "$1"; shift; for k; do env_name_refused "$k" && echo "$k"; done' _ "$(agent_fn env_name_refused)" "$@" | tr '\n' ' '; }

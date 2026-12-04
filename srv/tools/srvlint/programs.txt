@@ -1,5 +1,3 @@
-ctl	tando-agent
-ctl	zstd
 daemon	systemctl
 gate	atq
 gate	atrm
@@ -11,7 +9,6 @@ gate	ipcs
 gate	logger
 gate	loginctl
 gate	rsync
-gate	ssh-keygen
 gate	sshd
 gate	sudo tando-gate
 gate	systemctl

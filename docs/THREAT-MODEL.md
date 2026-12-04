@@ -48,7 +48,6 @@ it limits what a compromised app can reach. It does not make a kernel exploit ha
 | **Compromised tenant** | hostile | arbitrary code as that uid inside the sandbox: fork bombs, memory and disk hogging, port scans of loopback, attacks on the shared services, on other apps, on the kernel, outbound abuse (spam, scans, floods), reading anything world-readable |
 | **Preview author / pull request** | hostile until reviewed | code deployed to a public link by CI before anyone reviewed it |
 | **CI deploy key holder** | low | one app's upload and activation only, through `tando-gate` |
-| **Control plane** (an operator's service that drives many nodes; **planned**, see section 5.5) | high | would hold node credentials and tenants' env; the highest-value target of the whole system |
 | **Operator laptop** | high | sudo on every registered node; holds the admin key, the config directory, the dashboard and the studio tabs |
 | **Network attacker** | none | anything on the path between laptop and node, and from the internet to ports 22, 80, 443 |
 | **Operator's mistake** | n/a | a wrong host, a wrong flag, a lost key: treated as an actor because it is the likeliest one |
@@ -137,19 +136,7 @@ IDs are for the reviewer's checklist. "Test" names the suite that exercises the 
 | L5 | Replayed or duplicated writes from a flaky link | deploys are idempotent by content ("already live"); the dashboard keeps idempotency records | partial: no request ids with a durable result store on the agent yet (planned) | `e2e` |
 | L6 | The operator's laptop is lost with the config directory | it holds host entries and keys, not env values (env is set on the server and never passes through the laptop on restore) | built; keep the recovery key outside the laptop | `e2e-offsite` |
 
-### 5.5 Control plane (planned)
-
-An operator who runs many nodes will want a service that drives them. None exists in the tree.
-Whatever shape it takes, treat it as the highest-value asset in the system: it would hold a
-credential for every node and, to recover a lost node by itself, every tenant's env. Requirements
-for it: its own small VM, never on an app node; no node-wide key (per-node, short-lived
-credentials with separate read and write principals, validated on the node); every write carrying
-a request id and a generation number so a retry returns the first result and an older plan is
-refused; env held only encrypted with a key outside the plane's disk; its own audit log; and a
-decision, taken once and written down, on whether it may hold tenants' env at all (the price of
-automatic recovery). An outside reviewer should ask for this design before any code exists.
-
-### 5.6 Backups and recovery
+### 5.5 Backups and recovery
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
@@ -159,7 +146,7 @@ automatic recovery). An outside reviewer should ask for this design before any c
 | B4 | Tenant data in a backup that is restored over a live app | `restore` asks and keeps a safety backup; a restore cut short is finished by recovery and marked until it ends | built | `e2e-data` |
 | B5 | Losing the recovery key | nothing recovers it: the offsite copy is then unreadable | **open by design**: the key is the operator's to keep (password manager and a second place) | |
 
-### 5.7 Previews
+### 5.6 Previews
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|

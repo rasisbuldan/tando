@@ -120,7 +120,7 @@ func (g *Gate) BindSession(uid int) (Session, error) {
 // loginProcess finds the login process above this one: the gate as login shell, running entirely
 // as uid, started by uid's sshd session process under sshd's privileged one. It returns its pid
 // and its command line (three words: the gate, "-c", the forced command); the forced command is
-// the caller's to check (a deploy key's, or the control plane's).
+// the caller's to check (a deploy key's).
 func (g *Gate) loginProcess(uid int) (int, []string, error) {
 	refused := die(msgSession)
 	p := os.Getpid()

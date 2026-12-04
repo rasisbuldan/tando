@@ -535,6 +535,11 @@ func TestAdminRefusals(t *testing.T) {
 		{nil, []string{"key-ls", "bravo"}, "no such app: bravo"},
 		{nil, []string{"rollback", "alpha"}, "unknown admin verb"},
 		{nil, []string{"receive", "alpha", "scp"}, "receive: rsync only"},
+		// the admin verbs of 0.3.0's control plane mode are gone: no verb, no app
+		{nil, []string{"ctl-setup"}, "bad app name"},
+		{nil, []string{"ctl-off"}, "bad app name"},
+		{nil, []string{"ctl-check"}, "bad app name"},
+		{nil, []string{"ctl-krl", "force"}, "no such app: force"},
 	} {
 		h := newAdmin(t)
 		h.g.Caller.SudoUser = "admin"

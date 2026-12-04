@@ -89,8 +89,13 @@ func TestSample(t *testing.T) {
 	if err := h.m.Sample(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(h.lastArgv, " "); got != "systemctl show -p ActiveState,NRestarts,ActiveEnterTimestampMonotonic,InactiveEnterTimestampMonotonic tando-api-2.service tando-web.service" {
+	if got := strings.Join(h.lastArgv, " "); got != "systemctl show -p ActiveState,NRestarts tando-api-2.service tando-web.service" {
 		t.Errorf("systemctl argv: %s", got)
+	}
+	// nothing is written beside the metrics directory (0.3.0 kept a per-minute usage ledger in
+	// ../usage; that directory is left as it is and no longer written)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(h.m.Dir), "usage")); !os.IsNotExist(err) {
+		t.Errorf("a usage directory beside %s: %v", h.m.Dir, err)
 	}
 	// first sample: no cpu difference yet
 	check := func(name, want string) {

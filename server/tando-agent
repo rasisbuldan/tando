@@ -3053,9 +3053,9 @@ cmd_begin() { # app who [upload KB] -> token
   local du u; du=$(deploy_user); u=$(stat -c %U "$D/incoming")
   if [[ -n $du && $u == "$du" ]]; then echo "upload_as=$u"; fi
   save "$D/upload" L || die "could not record the upload lease (disk full?): tando doctor"
-  # an app the control plane made has a root-owned incoming/: the first admin upload takes it
-  # (the admin runs this through sudo: no right is gained)
-  if [[ $who != ci-* && $u == root && -n ${SUDO_USER:-} && $SUDO_USER != root && $SUDO_USER != tando-ctl && -z $du ]] &&
+  # an app made without an admin's upload has a root-owned incoming/: the first admin upload
+  # takes it (the admin runs this through sudo: no right is gained)
+  if [[ $who != ci-* && $u == root && -n ${SUDO_USER:-} && $SUDO_USER != root && -z $du ]] &&
      id -u "$SUDO_USER" &> /dev/null; then
     chown -RhP "$SUDO_USER" "$D/incoming" || die "could not hand incoming/ to $SUDO_USER"
   fi
@@ -3070,49 +3070,6 @@ cmd_end() { # app, token on stdin (or as argument): give the lease back (upload 
   lease_lock
   load "$D/upload" L
   [[ -n $token && ${L[token]:-} == "$token" && -z ${L[id]:-} ]] && rm -f "$D/upload"
-  echo ok=1
-}
-
-# artifact-put <app>, stdin: the lease token, then the directory: the control plane's artifact
-# (docs/CONTROL-PLANE.md, app.deploy), unpacked and checked by tando-gate's ctl mode into its own
-# root-only directory, becomes this app's upload: incoming/ gets exactly its files, owned by
-# incoming/'s owner as an rsync of theirs would leave them. The rest is a deploy's (activate):
-# the import checks the copy again (links, special files, .env).
-cmd_artifact_put() {
-  need_root; app "$1"
-  local token src own
-  IFS= read -r token || token=""; IFS= read -r src || src=""
-  [[ $src =~ ^/var/lib/tando/ctl/art/[A-Za-z0-9_-]+/t/release$ ]] || die "bad artifact directory"
-  [[ -d $src && ! -L $src && ! -L ${src%/release} && ! -L ${src%/t/release} &&
-     $(stat -c %u:%a "${src%/t/release}") == 0:700 && $(stat -c %u "$src") == 0 ]] ||
-    die "the artifact directory is not root's own"
-  lease_lock
-  load "$D/upload" L
-  [[ -n $token && ${L[token]:-} == "$token" && -z ${L[id]:-} ]] || die "this upload's lease is not held (expired, or taken over)"
-  [[ -d $D/incoming && ! -L $D/incoming ]] || die "incoming/ is not a directory"
-  upload_writing && die "an upload into $A's incoming/ is running"
-  own=$(stat -c %u:%g "$D/incoming") || die "incoming/ cannot be read"
-  # root never writes into a directory another user owns: the copy goes to a new directory of
-  # root's beside it ($D is root's), is handed to incoming/'s owner, and takes incoming/'s place
-  rm -rf "${D:?}/incoming.new" "${D:?}/incoming.old"
-  # the same reserve as the fetch keeps (docs/CONTROL-PLANE.md): the copy, and twice it for the
-  # release the activation makes of it, with 1 GB or 5% of the file system left free
-  local need free total res
-  need=$(du -sk "$src" 2> /dev/null | cut -f1); [[ $need =~ ^[0-9]+$ ]] || need=0
-  read -r total free < <(df -Pk "$D" | awk 'NR == 2 { print $2, $4 }')
-  [[ $free =~ ^[0-9]+$ && $total =~ ^[0-9]+$ ]] || { free=0; total=0; }
-  res=$((total / 20)); ((res > 1048576)) || res=1048576
-  ((free >= 2 * need + res)) ||
-    die "not enough free disk space for this artifact: it needs $((2 * need / 1024)) MB and $((res / 1024)) MB are kept free; $((free / 1024)) MB are free"
-  install -d -m 700 -o root -g root "$D/incoming.new" || die "could not make incoming.new"
-  rsync -a --no-owner --no-group --chmod=go-rwx "$src/" "$D/incoming.new/" 2> "$D/copy.err" ||
-    { rm -rf "${D:?}/incoming.new"; die "could not fill incoming/: $(tail -1 "$D/copy.err" | cut -c1-200)"; }
-  rm -f "$D/copy.err"
-  chown -RhP "$own" "$D/incoming.new" && chmod 700 "$D/incoming.new" ||
-    { rm -rf "${D:?}/incoming.new"; die "could not hand the upload to incoming/'s owner"; }
-  mv -T "$D/incoming" "$D/incoming.old" && mv -T "$D/incoming.new" "$D/incoming" ||
-    { [[ -d $D/incoming ]] || mv -T "$D/incoming.old" "$D/incoming"; rm -rf "${D:?}/incoming.new"; die "could not put the upload in place"; }
-  rm -rf "${D:?}/incoming.old"
   echo ok=1
 }
 
@@ -3950,7 +3907,7 @@ host_lock() {
 }
 cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=yes|no] [ufw=no] ...
   need_root
-  local kv a logkv=() swap=auto ufw=yes feats=() got="" before pgss=0 oc="" ok="" ocoff=0 dcert="" dkey="" dca="" ctl_ca=""
+  local kv a logkv=() swap=auto ufw=yes feats=() got="" before pgss=0 oc="" ok="" ocoff=0 dcert="" dkey="" dca=""
   mkdir -p "$R/apps"
   host_lock
   load "$R/host.conf" H
@@ -4005,7 +3962,6 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       skew_window_max=*) preview_secs "${kv#*=}" > /dev/null && (($(preview_secs "${kv#*=}") <= 7776000)) ||
           die "bad skew_window_max (like 7d or 24h, 90d at most)"
         H[skew_window_max]=${kv#*=};;
-      ctl_artifact_max_mb=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}$ ]] || die "bad ctl_artifact_max_mb (MB, like 512)"; H[ctl_artifact_max_mb]=${kv#*=};;   # (docs/CONTROL-PLANE.md, Artifacts)
       rate_limit=on|rate_limit=off|rate_limit=auto) H[rate_limit]=${kv#*=};;   # per-client limits (fw_sync)
       conn_limit=*|conn_rate=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,5}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
       origin=off) H[origin]=off; ORIGIN_NEW=1;;
@@ -4037,10 +3993,6 @@ cmd_setup() { # [apps_domain=D] [tls=off|internal|auto] [public_port=N] [swap=ye
       wake_rate=*) [[ ${kv#*=} =~ ^[1-9][0-9]{0,3}$ ]] || die "bad wake_rate: wakes of one app a minute, like 30"; H[wake_rate]=${kv#*=};;
       ci_max_mb=*|ci_max_files=*|ci_max_file_mb=*)   # upload limits of deploy keys (tando-gate)
         [[ ${kv#*=} =~ ^[0-9]{1,9}$ ]] || die "bad ${kv%%=*}"; H[${kv%%=*}]=${kv#*=};;
-      # control plane mode (docs/CONTROL-PLANE.md): the CA's public key as <type>:<base64>, or off
-      ctl_ca=*) [[ ${kv#*=} == off || ${kv#*=} =~ ^[a-z0-9@.-]{1,40}:[A-Za-z0-9+/]{16,4096}={0,2}$ ]] ||
-          die "bad ctl_ca: the control plane CA's public key as <type>:<base64> (the CLI converts a .pub file), or off"
-        ctl_ca=${kv#*=};;
       *) die "bad setting: $kv";;
     esac
   done
@@ -4163,21 +4115,6 @@ EOF
   { systemctl daemon-reload && systemctl enable -q tando-recover.service; } || die "could not enable the recover unit"
   studio_setup || die "could not install the studio service (sudo journalctl -u tando-studio shows why)"
   got="units, journals"
-  if [[ -n $ctl_ca ]]; then
-    [[ -x $R/bin/tando-gate ]] || die "control plane mode needs tando-gate: run tando host setup again"
-    if [[ $ctl_ca == off ]]; then
-      "$R/bin/tando-gate" admin ctl-off > /dev/null || die "could not turn control plane mode off"
-      got+="; control plane mode off"
-    else
-      printf '%s %s\n' "${ctl_ca%%:*}" "${ctl_ca#*:}" | "$R/bin/tando-gate" admin ctl-setup > /dev/null ||
-        die "could not set up control plane mode (above)"
-      got+="; control plane mode on"
-    fi
-  elif [[ -f $R/ctl/ca.pub && -x $R/bin/tando-gate ]]; then
-    # the mode is on: sshd must still apply its settings (another drop-in may have come since)
-    "$R/bin/tando-gate" admin ctl-check > /dev/null || die "control plane mode: sshd's settings for tando-ctl changed (above); fix them, or tando host setup <host> ctl_ca=off"
-    got+="; control plane mode checked"
-  fi
   local mem; mem=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
   if [[ $swap != no ]] && ! swapon --show=NAME --noheadings 2> /dev/null | grepq . &&
      { [[ $swap == yes ]] || { ((mem < 2000)) && ! systemd-detect-virt -cq; }; }; then
@@ -4583,11 +4520,6 @@ cmd_doctor() {
       row check ok "ci keys" "sshd reads them as tando-keys; $(ls -d "$R"/ci/*/ 2> /dev/null | wc -l) apps with keys"
     else row check fail "ci keys" "tando-keys or the sshd drop-in is missing: run tando host setup"; fi
   fi
-  if [[ $EUID == 0 && -f $R/ctl/ca.pub && -x $R/bin/tando-gate ]]; then   # control plane mode (docs/CONTROL-PLANE.md)
-    local ce
-    if ce=$("$R/bin/tando-gate" admin ctl-check 2>&1 > /dev/null); then row check ok "control plane" "sshd admits tando-ctl by certificate only"
-    else row check fail "control plane" "${ce#tando-gate: }"; fi
-  fi
   if systemctl -q is-enabled tando-recover.service 2>/dev/null; then row check ok "recover unit" enabled
   else row check fail "recover unit" "not enabled"; fi
   for k in curl rsync systemd-run flock nft openssl; do
@@ -4811,8 +4743,6 @@ cmd_configure() {
     # interrupted before app.conf existed (its marker .creating is in the app's directory)
     id "tando-$A" &> /dev/null && [[ ! -f $D/.creating ]] && die "user tando-$A exists but was not created by tando"
     name_free "$A" || die "$NAME_WHY: choose another app name (app = in tando.conf)"
-    # a node the control plane drains (node.drain) takes no new app, from any client
-    [[ -e /var/lib/tando/ctl/draining ]] && die "this server is draining (the control plane's node.drain): it takes no new app"
     new=1
   fi
   app_vars
@@ -5104,8 +5034,6 @@ cmd_configure() {
       exec 14>&-
     fi
     install -d -m 755 -o root -g root "$D" "$D/releases"
-    # (the control plane's user never owns files: its uploads are root's, artifact-put)
-    [[ $owner == tando-ctl ]] && owner=root
     install -d -m 755 -o "$owner" "$D/incoming"
     install -d -m 750 -o "tando-$A" -g "tando-$A" "$D/shared"
     install -m 640 -o root -g "tando-$A" /dev/null "$D/env"
@@ -8857,7 +8785,6 @@ destroy_finish() {
     "/var/lib/tando/metrics/$A.db" "/var/lib/tando/metrics/$A.db.1" "/var/lib/tando/metrics/$A.dbtop"
   [[ -x $R/bin/tando-watch ]] && "$R/bin/tando-watch" forget "$A" > /dev/null   # its alert state
   rm -rf "${EVID:?}/$A"   # (a suspended app's evidence: cmd_hold)
-  rm -f "/var/lib/tando/ctl/spec/$A.json"   # (the control plane's spec of it: a new app of this name starts afresh)
   # leftovers of the uid outside the app's directory, then the user; its uid is never handed out
   # again. The app's directory goes last: a destroy interrupted before it finds the app again and
   # finishes (an earlier order left a user tando-<app> that blocked a new app of that name)
@@ -10503,7 +10430,7 @@ cmd_exec_worker() {
   exec "${argv[@]}"
 }
 
-# ---- hold: an app taken off line by the control plane (app.hold, app.release) -----------------
+# ---- hold: an app taken off line (hold, release) ---------------------------------------------
 # hold <app> pause|suspend [message]: the app is stopped as by `tando stop` (its web unit, workers
 # and wake socket off and disabled: a reboot keeps it so) and Caddy answers 503 "<app> is paused"
 # (or suspended, with the message after it). Its job timers are off (sync_jobs), its daily backup
@@ -10691,7 +10618,6 @@ case $verb in
   runtime) audit runtime -;;
   domain-add|domain-rm) audit "$verb" "${1:-}";;
   activate|run-activation) audit deploy "${1:-}";;
-  artifact-put) audit "$verb" "${1:-}";;
   configure|rollback|env-set|env-unset|env-ls|start|stop|restart|unlock|destroy|backup-run|\
   backup-restore|backup-cat|db-url|db-psql|shell|job-run|job-pause|hold|release) audit "$verb" "${1:-}";;
   db-studio|db-studio-code|db-studio-stop) audit "$verb" "${1:-}";;
@@ -10722,7 +10648,6 @@ case $verb in
   configure) cmd_configure "$@";;
   begin) cmd_begin "$@";;
   end) cmd_end "$@";;
-  artifact-put) cmd_artifact_put "$@";;
   activate) cmd_activate "$@";;
   run-activation) cmd_run_activation "$@";;
   recover) cmd_recover "$@";;
