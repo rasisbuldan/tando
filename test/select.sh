@@ -76,9 +76,9 @@ while IFS= read -r f; do
   done <<EOF2
 $rules
 EOF2
-  # a suite's own file selects that suite
+  # a suite's own file selects that suite (a suite that was deleted selects nothing)
   case $f in test/e2e*.sh|test/ui-test.sh|test/lint.sh|test/go.sh|test/install-test.sh)
-    s=${f#test/}; got="$got ${s%.sh}"; hit=1;; esac
+    s=${f#test/}; [ -f "$f" ] && got="$got ${s%.sh}"; hit=1;; esac
   if [ "$hit" = 0 ]; then
     all=1; [ "$why" = 1 ] && echo "select: $f: no rule, so ALL" >&2
     continue

@@ -1069,9 +1069,10 @@ check "U44g root_lines_old names the units of apps with a root command that is n
 mkdir -p "$T/ps/rel"; : > "$T/ps/rel/index.html"
 if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
   # shellcheck disable=SC2016 # (the agent's function with stubs, in its own shell)
-  check "U47 preflight_static with no health key: / is the release's index.html, under set -u" \
-    eq "$("$BASH" -c 'set -u; declare -A C=([start]=x); eval "$1"; has_unit() { return 1; }; fail() { echo "fail: $*"; exit 1; }
-      rel=$2; preflight_static && echo ok' _ "$(agent_fn preflight_static)" "$T/ps/rel" 2>&1)" ok
+  # lint: allow RL01 run by bash 4 or later only (the branch above)
+  u47=$("$BASH" -c 'set -u; declare -A C=([start]=x); eval "$1"; has_unit() { return 1; }; fail() { echo "fail: $*"; exit 1; }
+      rel=$2; preflight_static && echo ok' _ "$(agent_fn preflight_static)" "$T/ps/rel" 2>&1)
+  check "U47 preflight_static with no health key: / is the release's index.html, under set -u" eq "$u47" ok
 else echo "SKIP core-unit: U47 preflight_static with no health key (needs bash 4 or later)"; fi
 
 # ---- U48 ssh_explain: only ssh's own timeouts are "cannot reach"; an agent's reason with "timed
@@ -1106,7 +1107,7 @@ check "U50b init: Django, FastAPI, Flask listen on \$HOST; no start command name
 # the login of tando-ctl (locked); its data stays. Only what 0.3.0 wrote: other contents are left.
 # (sshd, systemctl, getent, usermod, pkill: stubs; $T/rc/calls: what ran)
 rc_tree() { # [other]: 0.3.0's files, or files with other contents
-  rm -rf "$T/rc"; mkdir -p "$T/rc/r/ctl/store" "$T/rc/ssh/sshd_config.d" "$T/rc/sudo"; : > "$T/rc/ssh/sshd_config"
+  rm -rf "${T:?}/rc"; mkdir -p "$T/rc/r/ctl/store" "$T/rc/ssh/sshd_config.d" "$T/rc/sudo"; : > "$T/rc/ssh/sshd_config"
   if [ "${1:-}" = other ]; then
     echo "AuthorizedPrincipalsCommand /opt/other/bin/gate ctl-principals %s %i" > "$T/rc/ssh/sshd_config.d/50-tando-ctl.conf"
     echo "tando-ctl ALL=(root) NOPASSWD: /opt/other/bin/gate ctl-root" > "$T/rc/sudo/tando-ctl"
@@ -1176,7 +1177,7 @@ if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
       systemctl() { echo "systemctl $*" >> "$T/rd/calls"; }; chown() { :; }; chmod() { :; }
       '"$2"'' _ "$(agent_fn retired_db_host_msg retire_data_check retired_kept retire_data)" "$T" "$1"
   }
-  rm -rf "$T/rd"; mkdir -p "$T/rd/units" "$T/rd/data"
+  rm -rf "${T:?}/rd"; mkdir -p "$T/rd/units" "$T/rd/data"
   printf '%s\n' "local all postgres peer" "# >>> tando data node (written by tando: edits inside this block do not last)" \
     "hostssl tando_shop tando_shop 192.0.2.5/32 scram-sha-256" "# <<< tando data node" "host all all 127.0.0.1/32 scram-sha-256" > "$T/rd/pg_hba.conf"
   : > "$T/rd/units/tando-data-renew.timer"
