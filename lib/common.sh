@@ -1257,7 +1257,8 @@ ssh_explain() {
     *"Could not resolve hostname"*|*"nodename nor servname"*|*"Name or service not known"*)
       explain "cannot reach $HOST: the name $addr does not resolve" \
         "check the spelling, or use the IP address: tando host add $HOST $who@<ip> --force";;
-    *"timed out"*|*"No route to host"*|*"Network is unreachable"*|*"Connection closed by remote host"*)
+    # (ssh's own timeouts only: a "timed out" in the agent's reason is the server's answer)
+    *"connect to host "*"timed out"*|*"timed out during banner exchange"*|*"No route to host"*|*"Network is unreachable"*|*"Connection closed by remote host"*)
       explain "cannot reach $HOST ($addr, port $port): no answer within 5 s" \
         "is the server up, and is port $port open in its firewall? (you may be offline)";;
     *"REMOTE HOST IDENTIFICATION HAS CHANGED"*)

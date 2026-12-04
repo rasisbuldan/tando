@@ -1074,6 +1074,20 @@ if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
       rel=$2; preflight_static && echo ok' _ "$(agent_fn preflight_static)" "$T/ps/rel" 2>&1)" ok
 else echo "SKIP core-unit: U47 preflight_static with no health key (needs bash 4 or later)"; fi
 
+# ---- U48 ssh_explain: only ssh's own timeouts are "cannot reach"; an agent's reason with "timed
+# out" in it (the server answered) is left to be printed as it is
+se() { # stderr text -> the explanation, or "none"
+  printf '%s\n' "$1" > "$T/se.err"
+  # shellcheck disable=SC2016 # (the client's function with stubs, in its own shell)
+  "$BASH" -c 'eval "$1"; strip() { cat; }; host_get() { return 1; }; explain() { echo "$1"; }; HOST=h1 TARGET=u@h1.example.com CFG=/x
+    ssh_explain "$2" || echo none' _ "$(sed -n '/^ssh_explain() {/,/^}/p' "$ROOT/lib/common.sh")" "$T/se.err"
+}
+check "U48a ssh's connect and banner timeouts: cannot reach" eval '
+  [ "$(se "ssh: connect to host h1.example.com port 22: Operation timed out")" = "cannot reach h1 (h1.example.com, port 22): no answer within 5 s" ] &&
+  [ "$(se "Connection timed out during banner exchange")" = "cannot reach h1 (h1.example.com, port 22): no answer within 5 s" ]'
+check "U48b a server-side \"timed out\" in the agent's reason is not cannot reach" \
+  eq "$(se "tando-agent: another deploy holds the lock: timed out after 30s")" none
+
 # ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
 # 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
 # alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)
