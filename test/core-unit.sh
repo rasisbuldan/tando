@@ -1062,5 +1062,27 @@ printf '%s\n' 'ExecStartPre=+/bin/mkdir -p /run/tando-watch' > "$T/etc/systemd/s
 check "U44g root_lines_old names the units of apps with a root command that is not tando-hook (+ and !)" \
   eq "$("$BASH" -c 'eval "$1"; HOOK=/opt/tando/bin/tando-hook; grepq() { grep "$@" > /dev/null; }; root_lines_old' _ "$(agent_fn root_lines_old | sed "s#/etc/#$T/etc/#g")" | tr '\n' ' ')" "tando-a2.service tando-a3_job-j.service "
 
+
+# ---- U46 root_reserve (host setup): on ext4 the root file system's reserved blocks are raised to
+# 2% when fewer (some cloud images reserve none), never lowered; any other file system is left
+# alone. (df, tune2fs and the block-device test: stubs; $T/rr.calls: tune2fs's calls)
+rr() { # fstype reserved-blocks -> ROOT_RES, then the tune2fs -m calls
+  # shellcheck disable=SC2016 # (the agent's function with stubs, in its own shell)
+  "$BASH" -c 'eval "$1"; T=$2 F=$3 RB=$4
+    df() { printf "Filesystem Type Mounted on\n/dev/vda1 %s /\n" "$F"; }
+    is_blk() { [ "$1" = /dev/vda1 ]; }
+    tune2fs() { if [ "$1" = -l ]; then printf "Block count:              10000000\nReserved block count:     %s\n" "$RB"; else echo "tune2fs $*" >> "$T/rr.calls"; fi; }
+    rm -f "$T/rr.calls"; root_reserve /; echo "$ROOT_RES"; cat "$T/rr.calls" 2> /dev/null' _ "$(agent_fn root_reserve)
+ROOT_RES_PCT=2" "$T" "$1" "$2"
+}
+check "U46a ext4 with no reserve: raised to 2% with tune2fs -m 2, and said so" \
+  eq "$(rr ext4 0)" "$(printf 'root reserve raised to 2%% on /dev/vda1 (it was 0.0%%)\ntune2fs -m 2 /dev/vda1')"
+check "U46b ext4 with 1%: raised; with exactly 2% or the usual 5%: kept, never lowered" \
+  eval '[ "$(rr ext4 100000 | tail -1)" = "tune2fs -m 2 /dev/vda1" ] && [ "$(rr ext4 200000)" = "root reserve 2.0% on /dev/vda1" ] && [ "$(rr ext4 500000)" = "root reserve 5.0% on /dev/vda1" ]'
+check "U46c not ext4 (xfs, the test container's overlay): nothing changed, said so" \
+  eval '[ "$(rr xfs 0)" = "root reserve: xfs file system, left as it is" ] && [ "$(rr overlay 0)" = "root reserve: overlay file system, left as it is" ]'
+check "U46d host setup runs it on / and prints it in the apps step (CORE_DETAIL)" \
+  eval 'agent_fn core_protect | grep -qF "root_reserve /" && agent_fn core_protect | grep -qF "CORE_DETAIL+=\"; \$ROOT_RES\""'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

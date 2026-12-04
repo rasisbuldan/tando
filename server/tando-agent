@@ -1255,7 +1255,31 @@ core_protect() {
   fi
   core_reserve "$R"
   CORE_DETAIL+="${CORE_DETAIL:+; }$CORE_RES"
+  root_reserve /
+  CORE_DETAIL+="; $ROOT_RES"
   return 0
+}
+# root_reserve dir: some cloud images make the root file system with no reserved blocks, so an
+# app that fills the disk makes root's own writes fail as well. On ext4, the blocks reserved for
+# root (and tando-core, core_reserve) are raised to ROOT_RES_PCT % with tune2fs -m when there are
+# fewer (the running kernel uses the new count at once), never lowered. Any other file system is
+# left as it is. ROOT_RES says what it found and did (host setup's apps step prints it).
+ROOT_RES_PCT=2
+is_blk() { [[ -b $1 ]]; }
+root_reserve() {
+  local src fst mnt bc rb was
+  ROOT_RES=""
+  read -r src fst mnt < <(df --output=source,fstype,target "$1" 2> /dev/null | tail -1)
+  # (a root file system can show as /dev/root, which is no device node: its major:minor is)
+  is_blk "$src" || [[ -z $mnt ]] || src=$(readlink -f "/dev/block/$(mountpoint -d "$mnt" 2> /dev/null)")
+  if [[ $fst != ext4 ]] || ! is_blk "$src"; then ROOT_RES="root reserve: ${fst:-unknown} file system, left as it is"; return 0; fi
+  read -r bc rb < <(tune2fs -l "$src" 2> /dev/null | awk -F: '$1 == "Block count" { b = $2 + 0 } $1 == "Reserved block count" { r = $2 + 0 } END { print b + 0, r + 0 }')
+  [[ $bc =~ ^[0-9]+$ && $rb =~ ^[0-9]+$ ]] && ((bc > 0)) || { ROOT_RES="root reserve: tune2fs cannot read $src"; return 0; }
+  was=$(awk -v r="$rb" -v b="$bc" 'BEGIN { printf "%.1f", r * 100 / b }')
+  # (tune2fs -m n reserves floor(blocks * n / 100): that is enough, or every setup raised it again)
+  if ((rb >= bc * ROOT_RES_PCT / 100)); then ROOT_RES="root reserve $was% on $src"; return 0; fi
+  if tune2fs -m "$ROOT_RES_PCT" "$src" > /dev/null 2>&1; then ROOT_RES="root reserve raised to $ROOT_RES_PCT% on $src (it was $was%)"
+  else ROOT_RES="root reserve: could not raise it to $ROOT_RES_PCT% on $src (it is $was%: sudo tune2fs -m $ROOT_RES_PCT $src)"; fi
 }
 # core_reserve dir: on ext2/3/4, the blocks the file system of dir reserves (often 5%) are for
 # group tando-core too (PostgreSQL and Caddy are in it; root always has them): an app that fills
