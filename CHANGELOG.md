@@ -4,7 +4,7 @@ All notable changes to tando. The version is in `VERSION`; releases are tagged `
 built by `scripts/release.sh` (see docs/RELEASING.md). Format: one section per release, newest
 first, grouped by area.
 
-## Unreleased
+## 0.4.1 - 2026-12-05
 
 ### Added
 
