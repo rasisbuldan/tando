@@ -31,6 +31,11 @@ first, grouped by area.
   "postgresql@.service.d/tando.conf: No such file or directory": the file was read before its
   error went to /dev/null. The same order is fixed wherever a missing file could print (the lock
   holder, VERSION files, pgbouncer's drop-in, /proc reads), and the lint finds it (RL17).
+- Caddy no longer replays a request the app already got into the restarted app: the hold while an
+  app restarts (`lb_try_duration`) now retries only a connection that could not be made
+  (`lb_retry_match` with no method). A GET that crashed the app (an OOM at its memory cap) was
+  sent to each restarted process until systemd's start limit failed the unit. Written with the
+  app's site (its next deploy, or `tando host setup`).
 
 ## 0.4.0 - 2026-12-05
 

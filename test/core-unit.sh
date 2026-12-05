@@ -1378,5 +1378,14 @@ printf '%s\n' '#!/bin/bash' 'set -u' 'v=$(cat < "$1" 2> /dev/null)' 'w=$(cat 2> 
 check "U58b lint RL17: the input file before 2> /dev/null is found, the right order and /dev/null are not" eq \
   "$(cd "$T/pgp" && perl "$ROOT/test/lint.pl" rules rl17.sh | awk -F'\t' '$5 == "RL17" { print $2 }' | tr '\n' ' ')" "3 "
 
+# ---- U59 Caddy's hold retries only a connection that could not be made: a GET the app already
+# got (one that crashes it) is never sent again to the restarted process
+# shellcheck disable=SC2016 # (the agent's function, in its own shell)
+cpy() { "$BASH" -c 'eval "$1"; shift; caddy_proxy "$@"' _ "$(fn_in "$ROOT/server/tando-agent" caddy_proxy)" "$@" 2> /dev/null; }
+check "U59a held: lb_try_duration, and lb_retry_match with no method" eval \
+  "cpy '' 127.0.0.1:4101 15 30 | grep -qx '		lb_try_duration 15s' &&
+   cpy '' 127.0.0.1:4101 15 30 | tr '\n' '|' | grep -qF '		lb_retry_match {|			method NONE|		}|'"
+check "U59b not held (the cold proxy): no retry block" eval "! cpy @tandocold 127.0.0.1:4101 '' 30 | grep -q lb_retry"
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
