@@ -4,7 +4,7 @@ All notable changes to tando. The version is in `VERSION`; releases are tagged `
 built by `scripts/release.sh` (see docs/RELEASING.md). Format: one section per release, newest
 first, grouped by area.
 
-## 0.4.0 - unreleased
+## 0.4.0 - 2026-12-05
 
 Control plane mode and data nodes are removed; 0.3.0 stays available. Read "Removed" before you
 upgrade a server that used either (docs/release-notes/0.4.0.md).

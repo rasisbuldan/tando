@@ -268,7 +268,7 @@ checks are `care`, `updates`, `reboot`, `exposed`, `ssh`, `units`, `readonly`, `
 
 ## Status
 
-Pre-1.0 (0.3.0). Tested on Ubuntu 26.04. Offsite backup is tested against a fake S3 only.
+Pre-1.0 (0.4.0). Tested on Ubuntu 26.04. Offsite backup is tested against a fake S3 only.
 See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is open.
 
 ## Documentation
