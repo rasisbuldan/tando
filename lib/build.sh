@@ -510,12 +510,34 @@ sfail_lines() {
   exit 1
 }
 
-# rsync with checksums: same-size edits within the same second are still seen
-sync_dir() { # src dst [excludes...]
-  local src=$1 dst=$2
+# rsync with checksums: same-size edits within the same second are still seen.
+# --exclude=P: not staged, and removed from dst when an earlier build staged it (rsync --delete
+# leaves an excluded path alone: a stale .env or a data directory staged before data= was set
+# went up with every deploy); --keep=/P: not synced here and kept in dst (another sync_dir fills
+# it). (Not --delete-excluded with a protect rule: macOS's openrsync ignores protect rules.)
+sync_dir() { # src dst [--exclude=P | --keep=/P ...]
+  local src=$1 dst=$2 a p args=() anch=() expr=() prune=()
   shift 2
+  for a in "$@"; do
+    case $a in
+      --keep=/*) p=${a#--keep=}; args+=("--exclude=$p"); prune+=(-path "$dst$p" -prune -o);;
+      --exclude=/*) args+=("$a"); anch+=("${a#--exclude=}");;
+      --exclude=*/*) args+=("$a"); expr+=(${expr[@]+-o} -path "*/${a#--exclude=}");;
+      --exclude=*) args+=("$a"); expr+=(${expr[@]+-o} -name "${a#--exclude=}");;
+      *) args+=("$a");;
+    esac
+  done
   mkdir -p "$dst"
-  rsync -a -c --delete "$@" "$src/" "$dst/" || sfail "staging $src failed"
+  rsync -a -c --delete ${args[@]+"${args[@]}"} "$src/" "$dst/" || sfail "staging $src failed"
+  # an anchored pattern names paths at the top (a glob in it matches as rsync's would)
+  for p in ${anch[@]+"${anch[@]}"}; do
+    # shellcheck disable=SC2086 # (unquoted $p: its glob is matched here)
+    for a in "$dst"$p; do if [ -e "$a" ] || [ -L "$a" ]; then rm -rf "$a"; fi; done
+  done
+  # the others anywhere below, in one walk; a --keep path is not entered
+  [ ${#expr[@]} = 0 ] ||
+    find "$dst" -mindepth 1 ${prune[@]+"${prune[@]}"} \( "${expr[@]}" \) -prune -exec rm -rf {} + ||
+    sfail "could not clean $dst"
 }
 
 # the standalone server directory inside .next/standalone (nested when tracing used a parent)
@@ -539,7 +561,7 @@ stage() {
       return;;
     next)
       next_root
-      sync_dir "$NEXT_ROOT" "$STAGE" "${ex[@]}" --exclude=/.next/static --exclude=/public --exclude=/.next/cache
+      sync_dir "$NEXT_ROOT" "$STAGE" "${ex[@]}" --keep=/.next/static --keep=/public --exclude=/.next/cache
       sync_dir .next/static "$STAGE/.next/static"
       if [ -d public ]; then sync_dir public "$STAGE/public" "${ex[@]}"; else rm -rf "$STAGE/public"; fi
       ;;
@@ -574,7 +596,7 @@ stage() {
 stage_ws_member() {
   local n w
   command -v node > /dev/null || sfail "a package of a workspace is staged with Node: install Node.js"
-  sync_dir . "$STAGE" "$@" --exclude=/.tando --exclude=/tando.conf --exclude=/node_modules
+  sync_dir . "$STAGE" "$@" --exclude=/.tando --exclude=/tando.conf --keep=/node_modules
   node "$TANDO_HOME/lib/workspace.js" deps . "$WS_ROOT" .tando/ws > "$TMPD/ws" 2> "$TMPD/ws.err" ||
     sfail "cannot collect what $WS_REL uses from the workspace in $WS_UP: $(strip < "$TMPD/ws.err" | grep . | tail -1)" \
       "(install it at the root first: $(ws_install))"

@@ -1328,5 +1328,23 @@ else echo "SKIP core-unit: U55 adopt forget (needs bash 4.3 or later)"; fi
 check "U55h the agent hands adopt-forget to the adopt helper, and it keeps running when the ssh session drops" eval '
   grep -q "^  adopt-scan|.*|adopt-forget)$" "$ROOT/server/tando-agent" && grep -q "^  configure|rollback|.*|adopt-forget)$" "$ROOT/server/tando-agent"'
 
+# ---- U56 the stage drops what the build no longer has, excluded paths too: rsync --delete leaves
+# an excluded path alone, so a data directory or a .env an earlier build staged went up with every
+# deploy. A --keep path (filled by a later sync) stays as it is.
+rm -rf "${T:?}/sd"; mkdir -p "$T/sd/src/app/sub" "$T/sd/src/data" "$T/sd/dst/data" "$T/sd/dst/old" "$T/sd/dst/public" "$T/sd/dst/app/.git" \
+  "$T/sd/dst/app/sub/node_modules/fsevents" "$T/sd/dst/.tando"
+echo 1 > "$T/sd/src/app/f"; echo live > "$T/sd/src/data/db.json"; echo x > "$T/sd/dst/data/db.json"; echo e > "$T/sd/dst/.env.local"
+echo p > "$T/sd/dst/public/logo.png"; echo e > "$T/sd/dst/public/.env.x"; echo s > "$T/sd/dst/.tando/x"
+"$BASH" -c '. "$1/lib/common.sh"; . "$1/lib/build.sh"; sync_dir "$2/src" "$2/dst" --exclude=.git "--exclude=.env*" --exclude=/data \
+  --exclude=node_modules/fsevents --exclude=/.tando --keep=/public' _ "$ROOT" "$T/sd" > /dev/null 2>&1
+needs rsync "U56a sync_dir: a stale excluded data directory, .env, .git, fsevents and .tando go; an old folder goes; the staged files are there" eval '
+  [ ! -e "$T/sd/dst/data" ] && [ ! -e "$T/sd/dst/old" ] && [ ! -e "$T/sd/dst/.env.local" ] && [ ! -e "$T/sd/dst/app/.git" ] &&
+  [ ! -e "$T/sd/dst/app/sub/node_modules/fsevents" ] && [ ! -e "$T/sd/dst/.tando" ] && [ -f "$T/sd/dst/app/f" ]'
+needs rsync "U56b sync_dir: a --keep path stays as it was, excluded names inside it too (its own sync cleans it)" eval '
+  [ -f "$T/sd/dst/public/logo.png" ] && [ -f "$T/sd/dst/public/.env.x" ]'
+check "U56c Next keeps .next/static and public for their own syncs; a workspace member its node_modules" eval '
+  grep -qF -- "--keep=/.next/static --keep=/public --exclude=/.next/cache" "$ROOT/lib/build.sh" &&
+  grep -qF -- "--exclude=/tando.conf --keep=/node_modules" "$ROOT/lib/build.sh"'
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

@@ -20,6 +20,10 @@ first, grouped by area.
 - `tando host setup` passes `pg_overcommit=`, `studio_mem_high=` and `skew_window_max=` to the
   server; the client refused them as "bad setting". A check reads every setting the server takes
   and fails when the client would refuse one.
+- The stage (`.tando/stage`) drops excluded paths an earlier build staged: a `.env` or a data
+  directory staged before `data =` was set went up with every deploy (rsync's `--delete` leaves an
+  excluded path alone). Paths another sync fills (Next's `.next/static` and `public`, a workspace
+  member's `node_modules`) are kept.
 
 ## 0.4.0 - 2026-12-05
 
