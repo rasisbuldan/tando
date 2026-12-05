@@ -1,10 +1,12 @@
 # lib/cmd-adopt.sh: tando adopt: bring a hand-deployed Next.js app under tando, in place.
-# help: adopt plan|apply <unit> [--health /path] [--no-jobs] | undo|status <app> | site <app|unit> [--apply]   take over a hand-deployed app
+# help: adopt plan|apply <unit> [--health /path] [--no-jobs] | undo|status|forget <app> | site <app|unit> [--apply]   take over a hand-deployed app
 #
 #   tando adopt plan <unit> -H <host>     read-only: what changes, what does not, downtime, risks
 #   tando adopt apply <unit> -H <host>    backup, register, switch, timers, verify; rolls back on failure
 #   tando adopt undo <app> -H <host>      back to the recorded hand-managed state, verified
 #   tando adopt status <app> -H <host>    the steps of the latest apply or undo
+#   tando adopt forget <app> -H <host>    let go of an adopted app another one replaced: tando's side
+#                                         goes, nothing starts; refused while any of it runs
 #   tando adopt site <app> -H <host>      what the hand-written Caddy site lacks (request hold, request
 #                                         log); --apply adds it: copy, validate, reload, check.
 #                                         Before adoption it takes the unit and adds the hold only.
@@ -46,7 +48,7 @@ ad_opts() { # sets AD_UNIT AD_HEALTH AD_JOBS AD_YES AD_APPLY AD_HOLD from ARGS[2
     i=$((i + 1))
   done
   AD_UNIT=${AD_UNIT%.service}
-  case $AD_UNIT in ""|*[!A-Za-z0-9_.@-]*) die "usage: tando adopt plan|apply <unit> | undo|status <app>";; esac
+  case $AD_UNIT in ""|*[!A-Za-z0-9_.@-]*) die "usage: tando adopt plan|apply <unit> | undo|status|forget <app>";; esac
   case $AD_HEALTH in /*) ;; *) die "--health takes a path under the app's base path, like /health";; esac
   case $AD_HEALTH in *[!A-Za-z0-9._~/-]*) die "bad health path: $AD_HEALTH";; esac
 }
@@ -275,6 +277,26 @@ cmd_adopt() {
       ad_follow "undo $APP" 2
       if [ "$K_result" = ok ]; then ui_box_close "$K_message"
       else ad_wrap "${UI_RED}" "$K_message${UI_NC}"; ui_box_close "$K_result"; exit 1; fi;;
+    forget)
+      ad_opts; resolve 0; APP=$AD_UNIT
+      valid_app "$APP" || die "bad app name: $APP (a-z, 0-9, -; 2-24 characters)"
+      ad_install
+      agent sudo adopt-forget "$APP" plan > "$TMPD/o" || exit 1
+      if grep -q '^blocker=' "$TMPD/o"; then
+        sed -n 's/^blocker=/  /p' "$TMPD/o" >&2
+        die "$APP is not quiet: nothing was changed (tando stop -a $APP; disable its hand-written unit)"
+      fi
+      if [ -z "$AD_YES" ]; then
+        note "This removes tando's side of $APP (its units, releases and state) and starts nothing. Kept: $(sed -n 's/^keep_user=//p' "$TMPD/o") (user), $(sed -n 's/^keep_data=//p' "$TMPD/o") (data), $(sed -n 's/^keep_unit=//p' "$TMPD/o") (disabled)."
+        printf 'Type the app name to confirm: ' >&2
+        IFS= read -r typed || typed=""
+        [ "$typed" = "$APP" ] || die "not confirmed; nothing was changed"
+      fi
+      agent sudo adopt-forget "$APP" > "$TMPD/o" || exit 1
+      ui_box_open "adopt forget $APP" "$HOST"
+      ui_kv forgotten "$APP: tando's side removed, nothing started"
+      ui_kv kept "$(sed -n 's/^kept_user=//p' "$TMPD/o") (user), $(sed -n 's/^kept_data=//p' "$TMPD/o") (data), $(sed -n 's/^kept_unit=//p' "$TMPD/o") (disabled)"
+      ui_box_close "the adopt record: $(sed -n 's/^record=//p' "$TMPD/o")";;
     site)
       ad_opts; resolve 0; APP=$AD_UNIT
       valid_app "$APP" || die "bad app name: $APP (a-z, 0-9, -; 2-24 characters)"
@@ -301,6 +323,6 @@ cmd_adopt() {
       ad_follow "status $APP" 6
       [ -n "$K_message" ] && ad_wrap "  " "$K_result: $K_message"
       ui_box_close;;
-    *) die "usage: tando adopt plan|apply <unit> [--health /path] [--no-jobs] [--yes] [--accept-502] | undo|status <app> | site <app|unit> [--health /path] [--apply]";;
+    *) die "usage: tando adopt plan|apply <unit> [--health /path] [--no-jobs] [--yes] [--accept-502] | undo|status|forget <app> [--yes] | site <app|unit> [--health /path] [--apply]";;
   esac
 }

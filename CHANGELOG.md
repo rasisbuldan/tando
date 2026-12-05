@@ -6,6 +6,15 @@ first, grouped by area.
 
 ## Unreleased
 
+### Added
+
+- `tando adopt forget <app>`: lets go of an adopted app that another app replaced, without
+  starting anything (undo starts the hand-written unit again; destroy refuses an adopted app).
+  Refused, changing nothing, while any unit of the app (tando's or the hand-written one) runs or is
+  enabled, or a process of its user runs. tando's units, slice and the app's directory go; the
+  user, data directory, env file, the hand-written unit file (disabled), the Caddyfile and the
+  backups stay. Audited. docs/MIGRATION.md "Forget".
+
 ### Fixed
 
 - `tando host setup` passes `pg_overcommit=`, `studio_mem_high=` and `skew_window_max=` to the

@@ -940,6 +940,85 @@ cmd_adopt_undo_run() {
   ap_result ok "back to the hand-managed ${F[unit]}.service; the adopt backup stays in ${F[backup]}"
 }
 
+# ---- adopt: forget ---------------------------------------------------------------------------
+#
+# adopt-forget <app> [plan]: tando lets go of an adopted app WITHOUT starting anything. For an app
+# that another one replaced (its domain and data moved to a normal tando app, the old one stopped):
+# undo would start the hand-written service again (and wants the adopted release live), destroy
+# refuses an adopted app. Refused while anything of it runs or would start (forget_blockers): a
+# unit of tando's for it (service, workers, jobs, backup timer) or the hand-written unit active or
+# enabled, or a process of its user. Removed: tando's units and slice, its journal drop-ins, the
+# app's directory (releases, tando's env copy, state), its metrics, alert state and deploy user.
+# Kept as they are: the app's user, its data directory, its env file, the hand-written unit file
+# (disabled), the Caddyfile, the adopt backup and the app's tando backups.
+# The link Caddy served files through goes back to its recorded target (as undo does), and the
+# record is kept as record.forgotten-<time>. plan: only the blockers and what would go.
+
+# forget_blockers: one line per reason forget must refuse (none: it may go on)
+forget_blockers() {
+  local u st
+  for u in "$@"; do
+    st=$(systemctl is-active "$u" 2> /dev/null)
+    [[ $st == active || $st == activating || $st == reloading || $st == deactivating ]] && echo "$u is $st"
+    case $(systemctl is-enabled "$u" 2> /dev/null) in
+      enabled|enabled-runtime|linked|linked-runtime) echo "$u is enabled (it would start at boot)";;
+    esac
+  done
+  if pgrep -u "$AU" > /dev/null 2>&1; then echo "processes of $AU run: $(pgrep -u "$AU" | head -5 | tr '\n' ' ')"; fi
+  return 0
+}
+
+cmd_adopt_forget() {
+  need_root
+  valid_app "${1:-}" || die "invalid app name"
+  A=$1 D=$R/apps/$1
+  local plan=${2:-} units=() u why ts
+  [[ -z $plan || $plan == plan ]] || die "usage: adopt-forget <app> [plan]"
+  [[ -f $D/app.conf ]] || die "no app $A"
+  load "$D/app.conf" C
+  [[ -n ${C[adopted_from]:-} ]] || die "$A is not an adopted app: tando destroy removes it"
+  rec_load "$A"
+  [[ $plan == plan ]] || lock 60   # (before the checks: nothing of the app starts between them and the removal)
+  load "$D/state" S
+  [[ ${S[phase]:-idle} == idle ]] || die "an activation of $A is in phase ${S[phase]}"
+  app_vars
+  while IFS= read -r u; do units+=("$u"); done < <(app_units)
+  why=$(forget_blockers "tando-$A.service" ${units[@]+"${units[@]}"} "${F[unit]}.service")
+  if [[ $plan == plan ]]; then
+    [[ -z $why ]] || sed 's/^/blocker=/' <<< "$why"
+    for u in "tando-$A.service" ${units[@]+"${units[@]}"}; do echo "unit=$u"; done
+    echo "dir=$D"; echo "keep_user=$AU"; echo "keep_data=$ADATA"; echo "keep_unit=${F[unit]}.service"
+    return 0
+  fi
+  audit adopt-forget "$A"   # (the run, refused or not; plan above only reads)
+  [[ -z $why ]] || die "$A is not quiet; nothing was changed: ${why//$'\n'/; } (tando stop -a $A; systemctl disable ${F[unit]})"
+  # tando's units, then systemd forgets them (nothing is started or stopped: all are inactive)
+  for u in "tando-$A.service" ${units[@]+"${units[@]}"}; do rm -f "/etc/systemd/system/${u:?}"; done
+  rm -f "/etc/systemd/system/$(app_slice)"
+  rm -f "/etc/caddy/tando/$A.caddy" "/etc/tmpfiles.d/tando-journal-$A.conf"
+  rm -rf "/etc/systemd/system/systemd-journald@tando-$A.service.d" "/etc/systemd/system/systemd-journald-sync@tando-$A.service.d"
+  systemctl daemon-reload
+  systemctl reset-failed "tando-$A.service" ${units[@]+"${units[@]}"} "tando-down@tando-$A.service" 2> /dev/null
+  units_unload "$(app_slice)"
+  # the link Caddy served files through: back to its recorded target (the hand-written state)
+  if [[ -n ${F[link]:-} && -n ${F[link_target]:-} && $(readlink "${F[link]}") != "${F[link_target]}" ]]; then
+    ln -sfn "${F[link_target]}" "${F[link]}.tando-tmp" && mv -Tf "${F[link]}.tando-tmp" "${F[link]}"
+  fi
+  [[ -x $LOGS ]] && "$LOGS" app-remove "$A" > /dev/null
+  [[ -x $R/bin/tando-gate ]] && { SUDO_USER=root $R/bin/tando-gate admin remove "$A" > /dev/null ||
+    echo "warning=could not remove the deploy user" >&2; }
+  rm -f "/var/lib/tando/metrics/$A".{tsv,tsv.1,disk,disk.1,db,db.1,dbtop}
+  [[ -x $R/bin/tando-watch ]] && "$R/bin/tando-watch" forget "$A" > /dev/null
+  ts=$(date -u +%Y%m%d-%H%M%S)
+  mv -f "$AD/$A/record" "$AD/$A/record.forgotten-$ts"
+  # the app's directory last, in one rename (as destroy: a cut rm -rf could leave half of it)
+  mv -T "$D" "$R/apps/.gone-$A.$$" && rm -rf "${R:?}/apps/.gone-$A.$$"
+  fw_sync > /dev/null 2>&1 || echo "warning=could not reload the loopback rules (tando doctor)" >&2
+  AUDIT_NOTE="kept user $AU, data ${ADATA}, unit ${F[unit]}.service (disabled)"
+  echo "forgotten=$A"; echo "kept_user=$AU"; echo "kept_data=$ADATA"; echo "kept_unit=${F[unit]}.service"
+  echo "record=$AD/$A/record.forgotten-$ts"
+}
+
 # ---- adopt site: what a hand-written Caddy site lacks next to a tando-rendered one ----------
 #
 # Two things, both optional and both the owner's call (adopt itself never edits the site):

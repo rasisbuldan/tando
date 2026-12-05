@@ -270,6 +270,26 @@ If tando itself is broken, the by-hand undo is: `sudo systemctl disable --now ta
 `sudo systemctl enable --now bakery`, `sudo rm /opt/bakery/incoming && sudo mv /opt/bakery/incoming.pre-tando /opt/bakery/incoming`.
 The original release path is `f.link_target` in `/opt/tando/adopt/bakery/record`.
 
+## Forget (the app was replaced)
+
+When another app took over (a normal tando app with the same data, now serving the domain) and
+the adopted one should simply go, undo is the wrong tool: it starts the hand-written unit again
+and wants the adopted release live. `forget` lets go of it without starting anything:
+
+```sh
+tando stop -a bakery -H vps                 # tando's units (service, workers) stopped and disabled
+sudo systemctl disable bakery               # on the server, if the hand-written unit is enabled
+tando adopt forget bakery -H vps            # asks for the name (--yes skips the question)
+```
+
+It refuses, and changes nothing, while any unit of the app (tando's, or the hand-written one) is
+running or enabled, or a process of its user runs. Otherwise it removes tando's units, slice and
+journal drop-ins, `/opt/tando/apps/bakery` (releases, state), the app's metrics, alert state and
+deploy user, points `/opt/bakery/current` back at the original release, and keeps the adopt
+record as `record.forgotten-<time>`. Kept as they are: the app's user, its data directory, its
+env file, the hand-written unit file (disabled), the Caddyfile, the adopt backup and the app's
+tando backups. The memory admission stops counting it at once. The run is in the action log.
+
 ## Rehearsal results (replica)
 
 The rehearsal suite (`e2e-adopt`, about 8 minutes; it rebuilds the replica first) is kept outside this repository. Each run gets its own work directory (`T_WORK`); `TANDO_TEST_NAME` with `REPLICA_SSH_PORT` and `REPLICA_HTTPS_PORT` points it at another replica container; two runs on one replica are refused.

@@ -25,14 +25,26 @@ needs() {
   if command -v "$p" > /dev/null 2>&1; then check "$@"; else echo "SKIP core-unit: $1 (no $p here)"; fi
 }
 # agent_fn names...: the definitions of those functions of the agent, for eval
-agent_fn() { fn_in "$ROOT/server/tando-agent" "$@"; }
-# fn_in file names...: the definitions of those functions of a shell file (each runs from its
-# "name() {" line to the next line that starts with "}")
-fn_in() {
-  local file=$1 f s=""
-  shift
+agent_fn() {
+  local f s=""
   for f; do s="$s/^$f() {/,/^}/p;"; done
-  sed -n "$s" "$file"
+  sed -n "$s" "$ROOT/server/tando-agent"
+}
+# fn_in file names...: those functions of a shell file. A function whose "{" ends its first line
+# (or a comment follows it) runs to the next line that starts with "}"; a one-line function is
+# that line alone (agent_fn's range from a one-liner runs on into the functions after it)
+fn_in() {
+  local file=$1
+  shift
+  awk -v names=" $* " '
+    on { print; if ($0 ~ /^}/) on = 0; next }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) \{/ {
+      n = $0; sub(/\(\).*/, "", n)
+      if (index(names, " " n " ") == 0) next
+      print
+      rest = $0; sub(/^[^{]*\{[ \t]*/, "", rest)
+      if (rest == "" || rest ~ /^#/) on = 1
+    }' "$file"
 }
 
 # ---- U1 port_pick: a new app's port and its own pre-flight port (from a range of its own, kept
@@ -1264,6 +1276,57 @@ check "U54b every setting the server takes passes the client:${hs_bad:- all}" eq
 check "U54c the ones the server reads by prefix: logs, profiles, care" eq \
   "$(hs journal_max=500M log_max=50M access_keep=14 request_log_max=100M profile.small=memory=256M care=off)" ok
 check "U54d a setting nobody takes is still refused before the server is asked" eq "$(hs colour=blue)" "refused: bad setting: colour=blue"
+
+# ---- U55 adopt forget: tando lets go of an adopted app without starting anything. Refused while
+# a unit of it runs or is enabled (tando's or the hand-written one) or its user has processes;
+# otherwise tando's units, slice and the app's directory go, the data, the env file and the
+# hand-written unit file stay, and nothing is started. (systemctl, pgrep and the agent's side
+# effects: stubs; $T/sc lists the systemctl calls. Namerefs: bash 4.3 or later)
+if [ "${BASH_VERSINFO[0]}" -ge 5 ] || { [ "${BASH_VERSINFO[0]}" = 4 ] && [ "${BASH_VERSINFO[1]}" -ge 3 ]; }; then
+  af() { # active-units enabled-units procs [plan]: adopt-forget of shop; its output and rc
+    rm -rf "${T:?}/af"; mkdir -p "$T/af/apps/shop/releases/r1" "$T/af/adopt/shop" "$T/af/etc/systemd/system" "$T/af/data" "$T/af/opt"
+    printf 'adopted_from=shop\nuser=shopuser\ndata_dir=%s\nport=3100\n' "$T/af/data" > "$T/af/apps/shop/app.conf"
+    echo phase=idle > "$T/af/apps/shop/state"
+    printf 'f.unit=shop\nf.link=%s\nf.link_target=%s\n' "$T/af/opt/current" "$T/af/opt/rel-hand" > "$T/af/adopt/shop/record"
+    for u in tando-shop.service tando-shop_worker-bot.service shop.service; do echo x > "$T/af/etc/systemd/system/$u"; done
+    echo db > "$T/af/data/db.json"; echo K=v > "$T/af/data/env"; ln -s "$T/af/apps/shop/releases/r1" "$T/af/opt/current"; : > "$T/sc"
+    # shellcheck disable=SC2016 # (the helper's functions with stubs, in their own shell)
+    R=$T/af ACT="$1" ENA="$2" PROCS="$3" SC="$T/sc" "$BASH" -c 'eval "$1"; shift
+      declare -A C S F J0; AD=$R/adopt LOGS=/nonexistent
+      need_root() { :; }; audit() { echo "audit $*" >> "$SC"; }; lock() { :; }; fw_sync() { :; }; units_unload() { :; }
+      app_slice() { echo "tando-$A.slice"; }
+      app_units() { echo "tando-${A}_worker-bot.service"; }
+      systemctl() { echo "$*" >> "$SC"
+        case $1 in
+          is-active) [[ " $ACT " == *" $2 "* ]] && echo active || echo inactive;;
+          is-enabled) [[ " $ENA " == *" $2 "* ]] && echo enabled || echo disabled;;
+        esac; return 0; }
+      pgrep() { [[ -n $PROCS ]] && echo 4242; [[ -n $PROCS ]]; }
+      cmd_adopt_forget shop "$@"; echo "rc=$?"' _ \
+      "$({ fn_in "$ROOT/server/tando-agent" die valid_app load app_vars; fn_in "$ROOT/server/tando-adopt" rec_load forget_blockers cmd_adopt_forget; } |
+        sed "s#/etc/#$T/af/etc/#g; s#/var/lib/tando/#$T/af/var/#g")" ${4:+"$4"} 2>&1
+  }
+  o=$(af "" "" "")
+  check "U55a quiet: forgotten; tando's units and the app's directory go" eval '
+    [[ $o == *forgotten=shop* && $o == *rc=0* && ! -e $T/af/apps/shop && ! -e $T/af/etc/systemd/system/tando-shop.service &&
+       ! -e $T/af/etc/systemd/system/tando-shop_worker-bot.service ]]'
+  check "U55b kept: the data and env file, the hand-written unit file, the user; the link back at its recorded target" eval '
+    [[ -f $T/af/data/db.json && -f $T/af/data/env && -f $T/af/etc/systemd/system/shop.service && $o == *kept_user=shopuser* &&
+       $(readlink "$T/af/opt/current") == "$T/af/opt/rel-hand" && -f $(ls "$T"/af/adopt/shop/record.forgotten-* | head -1) ]]'
+  check "U55c nothing started or enabled; the run is audited" eval '! grep -qE "^(start|restart|enable|reload-or-restart) " "$T/sc" && grep -qx "audit adopt-forget shop" "$T/sc"'
+  o=$(af "tando-shop_worker-bot.service" "" "")
+  check "U55d a worker running: refused, nothing removed" eval '[[ $o == *"not quiet"* && $o == *"worker-bot.service is active"* && -d $T/af/apps/shop && -f $T/af/etc/systemd/system/tando-shop.service ]]'
+  o=$(af "" "shop.service" "")
+  check "U55e the hand-written unit enabled (it would start at boot): refused" eval '[[ $o == *"shop.service is enabled"* && -d $T/af/apps/shop && -f $T/af/adopt/shop/record ]]'
+  o=$(af "" "" 1)
+  check "U55f a process of its user: refused" eval '[[ $o == *"processes of shopuser"* && -d $T/af/apps/shop ]]'
+  o=$(af "tando-shop.service" "" "" plan)
+  check "U55g plan: the blockers and what would go; nothing changed, not audited" eval '
+    [[ $o == *"blocker=tando-shop.service is active"* && $o == *unit=tando-shop.service* && $o == *keep_data=* && -d $T/af/apps/shop ]] &&
+    ! grep -q "^audit" "$T/sc"'
+else echo "SKIP core-unit: U55 adopt forget (needs bash 4.3 or later)"; fi
+check "U55h the agent hands adopt-forget to the adopt helper, and it keeps running when the ssh session drops" eval '
+  grep -q "^  adopt-scan|.*|adopt-forget)$" "$ROOT/server/tando-agent" && grep -q "^  configure|rollback|.*|adopt-forget)$" "$ROOT/server/tando-agent"'
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

@@ -95,7 +95,7 @@ _tando() {
     errors) subs="" flags="$flags --since -n --json -a -H --last" args="apps";;
     requests) subs="tail errors summary" flags="$flags --since --json -a -H --last -n -f --4xx" args="apps";;
     audit) subs="" flags="$flags -n -H -a" args="apps";;
-    adopt) subs="plan apply undo status site" flags="$flags --health --no-jobs --yes --accept-502 -H --apply" args="apps";;
+    adopt) subs="plan apply undo status forget site" flags="$flags --health --no-jobs --yes --accept-502 -H --apply" args="apps";;
     help) subs="" flags="$flags " args="";;
     addon) subs="install uninstall status" flags="$flags --version --from --sha256 --allow-downgrade" args="";;
     cheat) subs="" flags="$flags " args="";;

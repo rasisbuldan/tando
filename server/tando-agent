@@ -10208,7 +10208,7 @@ esac
 # for a restore and never started again, a new env never checked). Their output then goes
 # nowhere. (A handler, not an ignored signal: the commands they run keep the default.)
 case $verb in
-  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release)
+  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release|adopt-forget)
     trap 'exec > /dev/null 2>&1' PIPE HUP;;
 esac
 case $verb in
@@ -10296,7 +10296,7 @@ case $verb in
     need_root
     [[ -x $R/bin/tando-host ]] || die "host care is not installed on <host>: tando host setup <host> installs it"
     exec "$R/bin/tando-host" "$@";;
-  adopt-scan|adopt-apply|adopt-run|adopt-status|adopt-undo|adopt-undo-run|adopt-site)
+  adopt-scan|adopt-apply|adopt-run|adopt-status|adopt-undo|adopt-undo-run|adopt-site|adopt-forget)
     # `tando adopt` (docs/MIGRATION.md): the client installs $R/bin/tando-adopt before calling these
     [[ -f $R/bin/tando-adopt && $(stat -c %U:%a "$R/bin/tando-adopt") == root:[67][04][04] ]] ||
       die "the adopt helper is not installed: run tando adopt from the laptop"
