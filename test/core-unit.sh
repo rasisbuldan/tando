@@ -1370,7 +1370,7 @@ else echo "SKIP core-unit: U57 next_images (needs bash 4 or later)"; fi
 # shell's "No such file or directory" for the one that is not there yet (2> /dev/null came after
 # the input redirection); and the lint rule that finds that order (RL17)
 rm -rf "${T:?}/pgp"; mkdir -p "$T/pgp"
-# shellcheck disable=SC2016 # (the agent's functions with stubs, in their own shell)
+# shellcheck disable=SC2016,SC2034 # (the agent's functions with stubs, in their own shell; pgp_err: read by U58a's eval)
 pgp_err=$("$BASH" -c 'eval "$1"; PG_DROPIN=$2/d/tando.conf; systemctl() { :; }; pg_protect && cat "$PG_DROPIN" > /dev/null' _ \
   "$(fn_in "$ROOT/server/tando-agent" write_if_changed pg_protect)" "$T/pgp" 2>&1 > /dev/null)
 check "U58a pg_protect on a server without its drop-in: written, nothing on stderr" eval '[ -z "$pgp_err" ] && [ -f "$T/pgp/d/tando.conf" ]'
