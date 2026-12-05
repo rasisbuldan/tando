@@ -24,6 +24,9 @@ first, grouped by area.
   directory staged before `data =` was set went up with every deploy (rsync's `--delete` leaves an
   excluded path alone). Paths another sync fills (Next's `.next/static` and `public`, a workspace
   member's `node_modules`) are kept.
+- The Next.js pre-flight skips the sharp check when the build sets `images.unoptimized` (read
+  from `.next/required-server-files.json`): Next never loads sharp then, so a copy built for
+  another platform no longer refuses the release.
 
 ## 0.4.0 - 2026-12-05
 

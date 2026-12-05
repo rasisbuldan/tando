@@ -5388,7 +5388,8 @@ link_shared() { # release dir
 # (a copy whose entry file is not in the release is not counted: nothing can load it);
 # then request every /_next/image URL of the health page and the start page once (at most 60, for
 # at most 60 s). False, with PROBE_WHY, when a sharp does not load (which one, and whether it is
-# the one Next uses) or the optimiser answers 5xx.
+# the one Next uses) or the optimiser answers 5xx. An app whose build sets images.unoptimized
+# skips the sharp check (Next never loads it); its pages' /_next/image requests still count.
 next_images() { # port release-dir
   local base="http://127.0.0.1:$1" pg u code n=0 bad=0 first="" end err out l rel=$2 others=()
   local -A seen=()
@@ -5396,7 +5397,12 @@ next_images() { # port release-dir
   # below would not notice a sharp that cannot load
   while IFS= read -r l; do others+=("${l%/package.json}"); done < <(
     find "$rel" -path '*/node_modules/sharp/package.json' -not -path '*/.next/cache/*' 2> /dev/null | sort | head -20)
-  if command -v node > /dev/null && { ((${#others[@]})) || [[ -d $rel/node_modules/next ]]; }; then
+  # images: { unoptimized: true } (the build's config, in .next/required-server-files.json): Next
+  # never loads sharp, so one that does not load here is no reason to refuse the release
+  if [[ -f $rel/.next/required-server-files.json ]] &&
+     head -c 1048576 "$rel/.next/required-server-files.json" | grepq '"unoptimized": *true'; then
+    others=()
+  elif command -v node > /dev/null && { ((${#others[@]})) || [[ -d $rel/node_modules/next ]]; }; then
     # (node prints one line per copy: ok|bad <TAB> path <TAB> next|- <TAB> error; it reads only
     # the paths given, and loads sharp the way the app does)
     local js='

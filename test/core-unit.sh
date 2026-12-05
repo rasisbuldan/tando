@@ -1346,5 +1346,25 @@ check "U56c Next keeps .next/static and public for their own syncs; a workspace 
   grep -qF -- "--keep=/.next/static --keep=/public --exclude=/.next/cache" "$ROOT/lib/build.sh" &&
   grep -qF -- "--exclude=/tando.conf --keep=/node_modules" "$ROOT/lib/build.sh"'
 
+# ---- U57 pre-flight sharp check: a sharp that does not load refuses a Next.js release, except when
+# the build sets images.unoptimized (in .next/required-server-files.json): Next never loads it.
+# (node, the sandboxed run and curl: stubs; the copy "does not load")
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  ni() { # unoptimized(true|false) -> next_images's result and its reason
+    rm -rf "${T:?}/ni"; mkdir -p "$T/ni/.next" "$T/ni/node_modules/sharp" "$T/ni/node_modules/next"
+    echo '{}' > "$T/ni/node_modules/sharp/package.json"
+    printf '{"version":1,"config":{"images":{"loader":"default","unoptimized":%s}}}' "$1" > "$T/ni/.next/required-server-files.json"
+    # shellcheck disable=SC2016 # (the agent's function with stubs, in its own shell)
+    "$BASH" -c 'eval "$1"; declare -A C=()
+      node() { :; }; mono() { MONO=1; }; health_path() { echo /; }; curl() { :; }
+      as_app_unit() { printf "bad\t%s/node_modules/sharp\tnext\tCould not load the sharp module using the linux-x64 runtime\n" "$4"; }
+      if next_images 4100 "$2"; then echo "rc=0"; else echo "rc=1 $PROBE_WHY"; fi' _ "$(fn_in "$ROOT/server/tando-agent" next_images grepq)" "$T/ni" 2>&1
+  }
+  o=$(ni false)
+  check "U57a a sharp that does not load: the release is refused" eval '[[ $o == "rc=1 the image optimiser cannot start: sharp does not load"* ]]'
+  o=$(ni true)
+  check "U57b images.unoptimized: the sharp check is skipped" eq "$o" rc=0
+else echo "SKIP core-unit: U57 next_images (needs bash 4 or later)"; fi
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

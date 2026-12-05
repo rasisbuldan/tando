@@ -64,7 +64,9 @@ it cannot do, and what to do when a deploy stops.
 8. **Pre-flight on the server (Next.js).** The new release loads `sharp` as Next.js resolves it
    (from Next's own directory, as the app's user, in its sandbox). Every other copy of `sharp`
    in the release must load too (a copy shipped without its code, only its `package.json`, is
-   skipped: nothing can load it). The error names the copy that failed.
+   skipped: nothing can load it). The error names the copy that failed. A build with
+   `images: { unoptimized: true }` (read from `.next/required-server-files.json`) skips this
+   check: Next never loads sharp then.
 
 `tando deploy --dry-run` does steps 1 to 7 and shows the same lines without uploading.
 
@@ -165,7 +167,7 @@ tando: it would make deploys slower for modules that now need nothing.
   asks for another, so npm installs both, one under `node_modules/next/node_modules`. tando
   swaps both. To keep only one copy, use the version Next asks for (`npm ls sharp` shows both).
 - **You do not need optimised images.** `images: { unoptimized: true }` in `next.config.*` means
-  Next never loads sharp.
+  Next never loads sharp, and the pre-flight does not check it (step 8).
 - **Anything else, or you want Linux builds.** `tando ci github` writes a GitHub Actions workflow
   that builds on Linux and deploys from there (docs/CI.md).
 - **`not verified` in the output.** Commit a lockfile that tando can read (see the table above).
