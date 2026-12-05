@@ -724,7 +724,7 @@ database connections for a few seconds; setup then leaves PostgreSQL running, sa
 database step and in `tando doctor` (row `postgresql settings`), and restarts it only with
 `--pg-restart` (asked first, `--yes` does not ask). A server with no app database yet restarts by
 itself. `pg_max_connections=N` (20 to 9999; `auto`: from RAM again) sets max_connections.
-`pg_overcommit=on` (a server with PostgreSQL: `postgres=yes` or `role=data`; opt-in) sets strict
+`pg_overcommit=on` (a server with PostgreSQL, `postgres=yes`; opt-in) sets strict
 memory overcommit, as PostgreSQL's docs advise: `/etc/sysctl.d/60-tando-postgres.conf` with
 `vm.overcommit_ratio = 100` and `vm.overcommit_memory = 2` (the limit: swap + all of RAM). A query
 that asks for more memory than there is then fails in its own backend, instead of the OOM killer

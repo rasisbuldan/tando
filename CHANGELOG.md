@@ -45,6 +45,9 @@ first, grouped by area.
   (`lb_retry_match` with no method). A GET that crashed the app (an OOM at its memory cap) was
   sent to each restarted process until systemd's start limit failed the unit. Written with the
   app's site (its next deploy, or `tando host setup`).
+- After 0.4.0's removals: `tando help` no longer lists `host link`, docs/COMMANDS.md no longer
+  names `role=data` for `pg_overcommit=on`. A check fails when the help overview names a
+  subcommand that does not exist.
 
 ## 0.4.0 - 2026-12-05
 

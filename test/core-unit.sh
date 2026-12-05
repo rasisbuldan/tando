@@ -1475,5 +1475,16 @@ check "U61l audited, and run to its end when the ssh session drops" eval '
 
 
 
+# ---- U62 the help overview names only subcommands that exist (it listed host link, removed with
+# data nodes in 0.4.0): every "cmd a|b|c" and "cmd [a|b]" of it is in that command's subs
+ov_bad=""
+for g in $(sed -n '/^@@ overview/,/^@@ [a-z]/p' "$ROOT/lib/help.txt" | grep -oE '[a-z]+ \[?[a-z]+(\|[a-z]+)+' | tr ' ' ':'); do
+  c=${g%%:*} subs=" $(grep -A3 "^@@ $c\$" "$ROOT/lib/help.txt" | sed -n 's/^subs: //p' | sed 's/=[^ ]*//g') "
+  for sc in $(printf '%s' "${g#*:}" | tr -d '[' | tr '|' ' '); do
+    case $subs in *" $sc "*) ;; *) ov_bad="$ov_bad $c $sc;";; esac
+  done
+done
+check "U62a the overview's subcommands all exist:${ov_bad:- yes}" eq "$ov_bad" ""
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
