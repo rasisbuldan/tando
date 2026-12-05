@@ -14,7 +14,8 @@
 #
 # The shellcheck binary is $SHELLCHECK, else `shellcheck` on PATH, else the Docker image
 # $SHELLCHECK_IMAGE (default koalaman/shellcheck:stable), one run per batch of files (LINT_JOBS
-# batches at a time, default 8). Configuration: .shellcheckrc. Results are cached per file in
+# batches at a time, default 8); a file over LINT_SC_FULL_MAX bytes (default 300000) runs alone
+# afterwards without data flow analysis (memory: below). Configuration: .shellcheckrc. Results are cached per file in
 # .tando/lint-cache, keyed by file content, path, options, .shellcheckrc and the shellcheck version
 # or image id; --no-cache or LINT_NO_CACHE=1 bypasses it (neither reads nor writes).
 # Severities: shellcheck error and warning -> error; info and style -> info. The tando checks
@@ -220,6 +221,18 @@ if [ "$sc" = 1 ] && [ $((${#frag[@]} + ${#prog[@]})) -gt 0 ]; then
   fi
   [ -n "$ctx" ] || ctx=unknown
   ctx="$ctx|$(cat .shellcheckrc 2> /dev/null)"
+  # a file over LINT_SC_FULL_MAX bytes (default 300000: server/tando-agent) is checked on its own,
+  # after the batches, without the data flow analysis (--extended-analysis=false, shellcheck 0.10
+  # and later): with it shellcheck needs more than 4 GB for the agent and was OOM-killed on a 4 GB
+  # machine; without it, 1 GB and seconds, and the same findings there. 0: every file in full.
+  lmax=${LINT_SC_FULL_MAX:-300000} light=""
+  case $lmax in ""|*[!0-9]*) echo "lint: LINT_SC_FULL_MAX must be a number of bytes" >&2; exit 2;; esac
+  if [ "$lmax" != 0 ]; then
+    case $(run_shellcheck --version 2> /dev/null | sed -n 's/^version: //p') in
+      ""|0.[0-9].*) ;;
+      *) light=--extended-analysis=false; ctx="$ctx|light>$lmax";;
+    esac
+  fi
   cdir=.tando/lint-cache
   LINT_NO_CACHE_EFFECTIVE=$nocache
   export LINT_NO_CACHE_EFFECTIVE
@@ -231,30 +244,57 @@ if [ "$sc" = 1 ] && [ $((${#frag[@]} + ${#prog[@]})) -gt 0 ]; then
   # the files that missed the cache: a few shellcheck runs, each over many files (a Docker run
   # costs a second or more), LINT_JOBS batches at a time, balanced by file size (a 3700-line script
   # takes shellcheck far longer than a 30-line one: the biggest ones must not share a batch)
+  # (each run leaves its exit code: 0 or 1 (findings) is a result; anything else, such as 137 when
+  # the kernel killed it for memory, is a failure, never a clean file)
+  sc_run() { # mode bin [options] -- files...
+    local m=$1 b=$2; shift 2
+    run_shellcheck "$@" > "$tmp/batch.$m.$b" 2> "$tmp/batch.err.$m.$b"; echo "$?" > "$tmp/rc.$m.$b"
+  }
   jobs_n=${LINT_JOBS:-8}
+  : > "$tmp/big"
   for mf in "$tmp"/miss.*; do
     [ -f "$mf" ] || continue
     m=${mf##*/miss.}
     case $m in frag|rawfrag) o="-e SC2034";; *) o="";; esac
-    n=$(wc -l < "$mf" | tr -d ' ')
-    [ "$n" -gt 0 ] || continue
-    [ "$n" -lt "$jobs_n" ] && j=$n || j=$jobs_n
+    # (wc -c of each file: bins.<mode> lines are "bin size file"; a big one gets bin big<n>, alone)
+    # shellcheck disable=SC2046 # file names have no spaces
     if [ "${m#raw}" != "$m" ]; then   # one run per file (output not split): bin = line number
-      j=$n; awk '{ print NR - 1, $0 }' "$mf" > "$tmp/bins.$m"
-    else    # shellcheck disable=SC2046 # file names have no spaces
-    wc -c $(cat "$mf") | grep -v ' total$' | sort -rn |
-      awk -v j="$j" '{ b = 0; for (k = 1; k < j; k++) if (s[k] < s[b]) b = k; s[b] += $1; print b, $2 }' > "$tmp/bins.$m"
+      wc -c $(cat "$mf") | grep -v ' total$' | awk '{ print NR - 1, $1, $2 }' > "$tmp/sizes.$m"
+    else
+      wc -c $(cat "$mf") | grep -v ' total$' | sort -rn | awk '{ print "-", $1, $2 }' > "$tmp/sizes.$m"
     fi
-    i=0
-    while [ "$i" -lt "$j" ]; do
+    awk -v max="$([ -n "$light" ] && echo "$lmax" || echo 0)" -v m="$m" \
+      'max > 0 && $2 > max { print m, ($1 == "-" ? "big" NR : $1), $3 }' "$tmp/sizes.$m" >> "$tmp/big"
+    if [ "${m#raw}" != "$m" ]; then
+      awk -v max="$([ -n "$light" ] && echo "$lmax" || echo 0)" '!(max > 0 && $2 > max) { print $1, $3 }' "$tmp/sizes.$m" > "$tmp/bins.$m"
+    else
+      n=$(awk -v max="$([ -n "$light" ] && echo "$lmax" || echo 0)" '!(max > 0 && $2 > max)' "$tmp/sizes.$m" | grep -c .)
+      [ "$n" -lt "$jobs_n" ] && j=$n || j=$jobs_n
+      awk -v j="$j" -v max="$([ -n "$light" ] && echo "$lmax" || echo 0)" '!(max > 0 && $2 > max) {
+        b = 0; for (k = 1; k < j; k++) if (s[k] < s[b]) b = k; s[b] += $2; print b, $3 }' "$tmp/sizes.$m" > "$tmp/bins.$m"
+    fi
+    for i in $(cut -d' ' -f1 "$tmp/bins.$m" | sort -u); do
       # shellcheck disable=SC2046,SC2086 # file names have no spaces; $o is "" or one option pair
-      run_shellcheck $o -- $(awk -v i="$i" '$1 == i { print $2 }' "$tmp/bins.$m") \
-        > "$tmp/batch.$m.$i" 2> "$tmp/batch.err.$m.$i" &
-      i=$((i + 1))
+      sc_run "$m" "$i" $o -- $(awk -v i="$i" '$1 == i { print $2 }' "$tmp/bins.$m") &
     done
   done
   wait
+  # the big files, one at a time (after the batches: never beside them, for memory)
+  while read -r m i f; do
+    case $m in frag|rawfrag) o="-e SC2034";; *) o="";; esac
+    # shellcheck disable=SC2086 # $o is "" or one option pair
+    sc_run "$m" "$i" $o "$light" -- "$f"
+  done < "$tmp/big"
   cat "$tmp"/batch.err.* > "$tmp/sc.err" 2> /dev/null
+  for f in "$tmp"/rc.*; do
+    [ -f "$f" ] || continue
+    case $(cat "$f") in 0|1) ;; *)
+      b=${f#"$tmp"/rc.}
+      fl=$({ awk -v m="${b%%.*}" -v i="${b#*.}" '$1 == m && $2 == i { print $3 }' "$tmp/big"
+             awk -v i="${b#*.}" '$1 == i { print $2 }' "$tmp/bins.${b%%.*}" 2> /dev/null; } | tr '\n' ' ')
+      echo "shellcheck exited $(cat "$f") on ${fl% }$([ "$(cat "$f")" = 137 ] && echo " (killed: out of memory? LINT_JOBS=1, or a lower LINT_SC_FULL_MAX)")" >> "$tmp/sc.err";;
+    esac
+  done
   if [ -s "$tmp/sc.err" ]; then
     echo "lint: shellcheck failed:" >&2; head -5 "$tmp/sc.err" >&2; exit 2
   fi

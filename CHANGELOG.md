@@ -49,6 +49,13 @@ first, grouped by area.
   names `role=data` for `pg_overcommit=on`. A check fails when the help overview names a
   subcommand that does not exist.
 
+### Tests
+
+- Lint: a shell file over `LINT_SC_FULL_MAX` bytes (the agent) runs alone, after the batches,
+  without shellcheck's data flow analysis; with it shellcheck needed more than 4 GB for the agent
+  and was killed on a 4 GB machine. A shellcheck run killed for memory now fails the lint, naming
+  the file, instead of passing it as clean.
+
 ## 0.4.0 - 2026-12-05
 
 Control plane mode and data nodes are removed; 0.3.0 stays available. Read "Removed" before you

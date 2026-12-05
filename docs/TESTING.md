@@ -469,7 +469,12 @@ shellcheck runs once per batch of files (`LINT_JOBS` batches at a time, default 
 `shellcheck` or `$SHELLCHECK` when there is one, else in Docker. Its findings per file are kept in
 `.tando/lint-cache`, keyed by the file's path and content, the options, `.shellcheckrc`, the
 shellcheck version or image, and the content of the files it sources; cached and fresh runs give
-the same bytes (compared on the whole tree).
+the same bytes (compared on the whole tree). A file over `LINT_SC_FULL_MAX` bytes (default
+300000: `server/tando-agent`) runs alone after the batches, without shellcheck's data flow analysis
+(`--extended-analysis=false`, shellcheck 0.10 and later): with it shellcheck needs more than 4 GB
+for the agent and was killed on a 4 GB machine; without it about 1 GB and seconds, with the same
+findings there. `LINT_SC_FULL_MAX=0` checks every file in full. A shellcheck run that ends other
+than 0 or 1 (137: killed for memory) fails the lint and names its files.
 
 Files: `bin/`, `lib/`, `server/`, `test/` (not `test/.*`), `install.sh`, `uninstall.sh`,
 `completions/`, `scripts/`; shell files by extension or shebang. zsh files get `zsh -n`. Go files

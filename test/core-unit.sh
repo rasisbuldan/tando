@@ -1486,5 +1486,23 @@ for g in $(sed -n '/^@@ overview/,/^@@ [a-z]/p' "$ROOT/lib/help.txt" | grep -oE 
 done
 check "U62a the overview's subcommands all exist:${ov_bad:- yes}" eq "$ov_bad" ""
 
+# ---- U63 lint: a file over LINT_SC_FULL_MAX runs alone, after the batches, without shellcheck's
+# data flow analysis (with it shellcheck was OOM-killed on the agent on a 4 GB machine); a run that
+# is killed (137) fails the lint, naming the file, instead of reading as a clean file.
+# (shellcheck: a stub that logs its arguments; one file is "killed")
+if perl -MDigest::SHA -e 1 2> /dev/null; then
+rm -rf "${T:?}/lt"; mkdir -p "$T/lt"
+printf '%s\n' '#!/bin/bash' 'case " $* " in *" --version "*) echo "version: 0.11.0"; exit 0;; esac' \
+  'echo "$*" >> "$LOG"' 'case " $* " in *" $KILL "*) exit 137;; esac' > "$T/lt/sc"; chmod +x "$T/lt/sc"
+printf '#!/bin/bash\nset -u\necho hi\n' > "$T/lt/small.sh"
+{ printf '#!/bin/bash\nset -u\n'; i=0; while [ $i -lt 40 ]; do echo "echo line $i"; i=$((i + 1)); done; } > "$T/lt/big.sh"
+lt() { SHELLCHECK=$T/lt/sc LOG=$T/lt/log KILL=$1 LINT_SC_FULL_MAX=200 "$ROOT/test/lint.sh" --no-cache "$T/lt/small.sh" "$T/lt/big.sh" 2>&1; echo "rc=$?"; }
+: > "$T/lt/log"; o=$(lt none)
+check "U63a the big file alone with --extended-analysis=false, the small one in full" eval '
+  [[ $o == *rc=0* ]] && grep -qx -- "-f gcc -- $T/lt/small.sh" "$T/lt/log" && grep -qx -- "-f gcc --extended-analysis=false -- $T/lt/big.sh" "$T/lt/log"'
+o=$(lt "$T/lt/big.sh")
+check "U63b a shellcheck killed for memory fails the lint and names the file" eval '[[ $o == *"shellcheck exited 137 on $T/lt/big.sh (killed: out of memory?"* && $o == *rc=2* ]]'
+else echo "SKIP core-unit: U63 lint big files (no perl Digest::SHA, which test/lint.sh needs)"; fi
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
