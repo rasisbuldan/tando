@@ -1510,14 +1510,7 @@ write_wake() {
 # timeout: seconds to wait for the headers of the answer (off: no limit)
 caddy_proxy() {
   echo "	reverse_proxy ${1:+$1 }$2 {"
-  if [[ -n $3 ]]; then
-    echo "		lb_try_duration ${3}s"; echo "		lb_try_interval 100ms"
-    # only a connection that could not be made is tried again (the app restarting: the hold);
-    # never a request the app already got: Caddy retries a GET by default, so a request that kills
-    # the app (an OOM at its memory cap) was sent to each restarted process until systemd's start
-    # limit failed the unit (5 kills in 10 s, 49 s down). Caddy 2.6 or later.
-    printf '\t\tlb_retry_match {\n\t\t\tmethod NONE\n\t\t}\n'
-  fi
+  if [[ -n $3 ]]; then echo "		lb_try_duration ${3}s"; echo "		lb_try_interval 100ms"; fi
   # the probe secret (skips the request log) is Caddy's and root's: never handed to an app
   echo "		header_up -X-Tando-Probe"
   # a preview's password is Caddy's: the branch's code never sees it (a protected preview takes no

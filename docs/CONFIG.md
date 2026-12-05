@@ -75,7 +75,7 @@ test/ui-test.sh fails when this page and the code disagree: one table row per ke
 | `tasks` | number | `1024` | processes and threads | Processes and threads of the app, 10 to 999999. | `tasks = 512` |
 | `max_conns` | number | `256` | connections | Connections Caddy keeps to the app, 1 to 99999. | `max_conns = 100` |
 | `max_requests` | number | off | requests | Requests in flight through Caddy; over it a visitor waits, then gets a 503. | `max_requests = 200` |
-| `hold` | number | `15`, or `health_timeout` if larger | seconds | How long Caddy holds a request while the app (re)starts, 1 to 999. Only a connection that could not be made is tried again: a request the app already got is never sent to it a second time. | `hold = 20` |
+| `hold` | number | `15`, or `health_timeout` if larger | seconds | How long Caddy holds a request while the app (re)starts, 1 to 999. | `hold = 20` |
 | `response_timeout` | number or `off` | `60` | seconds | How long Caddy waits for the headers of the app's answer; then the visitor gets a 504. Websockets and event streams (their headers come at once) are not cut. `off`: no limit (long polls). | `response_timeout = 300` |
 | `body_max` | size or `off` | `100MB` | `KB`, `MB`, `GB` | The largest request body Caddy passes to the app; a larger one gets a 413. | `body_max = 2GB` |
 | `cold_timeout` | number | `30` | seconds | With `idle_stop`: how long a visitor waits for the idle app to start; then a 503 "waking up" page with `Retry-After: 5` (the app goes on starting). | `cold_timeout = 10` |
