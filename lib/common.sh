@@ -1241,7 +1241,7 @@ explain_sudo() {
 # ssh_explain errfile: explains a known failure (and returns 0), else returns 1
 ssh_explain() {
   local e port k addr=${TARGET#*@} who=${TARGET%@*}
-  e=$(strip < "$1" 2> /dev/null | grep . | tail -4)
+  e=$(strip 2> /dev/null < "$1" | grep . | tail -4)
   port=$(host_get "$HOST" port 2> /dev/null); port=${port:-22}
   case $e in
     *"Session open refused by peer"*)

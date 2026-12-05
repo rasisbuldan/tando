@@ -254,7 +254,7 @@ cmd_host() {
       esac
       # the server's steps, shown as they finish
       if ! agent_raw sudo setup ${sargs[@]+"${sargs[@]}"} < /dev/null 2> "$TMPD/serr" | tee "$TMPD/o" | setup_steps $total; then
-        while IFS= read -r kv; do box_say "$UI_RED" "$kv"; done < "$TMPD/serr" 2> /dev/null
+        while IFS= read -r kv; do box_say "$UI_RED" "$kv"; done 2> /dev/null < "$TMPD/serr"
         ui_box_close "setup stopped; fix that and run tando host setup $HOST again (it continues)"
         exit 1
       fi

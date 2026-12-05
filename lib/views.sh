@@ -215,7 +215,7 @@ SKEW_MAX=30
 skew_load() {
   local r se sv _x
   SKEW="" SRV_VER="" CLI_VER=""
-  { IFS= read -r CLI_VER || :; } < "${TANDO_HOME:-.}/VERSION" 2> /dev/null
+  { IFS= read -r CLI_VER || :; } 2> /dev/null < "${TANDO_HOME:-.}/VERSION"
   case $CLI_VER in [0-9]*.[0-9]*.[0-9]*) case $CLI_VER in *[!0-9.]*) CLI_VER="";; esac;; *) CLI_VER="";; esac
   while IFS=$TAB read -r r se sv _x; do
     [ "$r" = server ] || continue
@@ -1296,7 +1296,7 @@ watch_fetch() {
   fi
   wait "$pid" 2> /dev/null; read -r rc < "$TMPD/wf.rc"
   [ "$rc" = 0 ] && return 0
-  WATCH_FAIL=$(strip < "$TMPD/wf.err" 2> /dev/null | grep . | tail -1)
+  WATCH_FAIL=$(strip 2> /dev/null < "$TMPD/wf.err" | grep . | tail -1)
   WATCH_FAIL=${WATCH_FAIL:-the refresh failed}
   return 1
 }
@@ -1353,7 +1353,7 @@ follow_loop() {
       [ -n "${FOLLOW_RAW:-}" ] && exit 3
       LIVE=""; watch_loop "$render" fetch_status ${app:+"$app"}; return
     fi
-    WATCH_FAIL=$(strip < "$TMPD/live.err" 2> /dev/null | grep . | tail -1)
+    WATCH_FAIL=$(strip 2> /dev/null < "$TMPD/live.err" | grep . | tail -1)
     WATCH_FAIL=${WATCH_FAIL:-the connection ended}
     follow_paint "$render"
     sleep 2   # (then a new session)
@@ -1461,7 +1461,7 @@ fetch_hosts() {
 }
 all_hosts() { local f; for f in "$CFG"/hosts/*; do [ -f "$f" ] && printf '%s ' "${f##*/}"; done; }
 host_err() { # the reason a host did not answer, in a few words
-  local e; e=$(strip < "$TMPD/h.$1.err" 2> /dev/null | grep . | tail -3)
+  local e; e=$(strip 2> /dev/null < "$TMPD/h.$1.err" | grep . | tail -3)
   case $e in
     *"tando-agent: No such file"*) echo "not set up: tando host setup $1";;
     *"password is required"*|*"terminal is required"*) echo "no passwordless sudo (tando host add $1 ... checks)";;

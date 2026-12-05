@@ -108,7 +108,7 @@ if [ "$nfiles" -gt 0 ]; then
     case $pat in i\|*) ci=-i pat=${pat#i|};; esac
     # file NUL line:match  ->  kind TAB file TAB line:match
     # lint: allow RL02 --null is in both GNU and BSD grep (-Z is not: on BSD it means zgrep)
-    xargs -0 grep -IHno $ci --null -E -e "$pat" -- < "$tmp/list" 2> /dev/null |
+    xargs -0 grep -IHno $ci --null -E -e "$pat" -- 2> /dev/null < "$tmp/list" |
       tr '\0' '\t' | sed "s/^/$name	/" >> "$tmp/hits"
   done
 fi

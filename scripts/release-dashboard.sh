@@ -50,7 +50,7 @@ if [ -z "${TANDO_SIGN_KEY:-}" ] && [ "$unsigned" = 0 ] && [ "$check" = 0 ]; then
   exit 2
 fi
 command -v go > /dev/null 2>&1 || { echo "release-dashboard: Go is needed" >&2; exit 2; }
-[ -n "$V" ] || V=$(tr -d ' \n' < addons/dashboard/VERSION 2> /dev/null)
+[ -n "$V" ] || V=$(tr -d ' \n' 2> /dev/null < addons/dashboard/VERSION)
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release-dashboard: the version must be X.Y.Z (got '$V')" >&2; exit 2;; esac
 case $V in *[!0-9a-z.+-]*) echo "release-dashboard: bad version '$V'" >&2; exit 2;; esac
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then

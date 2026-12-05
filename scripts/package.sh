@@ -22,7 +22,7 @@ MAINTAINER=${TANDO_MAINTAINER:-tando maintainers <maintainers@tando.invalid>}
 die() { echo "package: $*" >&2; exit 1; }
 say() { echo "package: $*"; }
 
-V=$(tr -d ' \n' < VERSION 2> /dev/null)
+V=$(tr -d ' \n' 2> /dev/null < VERSION)
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) die "VERSION must be X.Y.Z (got '$V')";; esac
 A=$ROOT/dist/tando-$V.tar.gz
 
@@ -42,7 +42,7 @@ archive() {
     scripts/release.sh ${us:+"$us"} > /dev/null || die "scripts/release.sh failed"
   fi
   local want got
-  want=$(cut -d' ' -f1 < "$A.sha256" 2> /dev/null) || die "missing $A.sha256"
+  want=$(cut -d' ' -f1 2> /dev/null < "$A.sha256") || die "missing $A.sha256"
   got=$(sha256 "$A")
   [ -n "$want" ] && [ "$got" = "$want" ] || die "dist/tando-$V.tar.gz does not match its .sha256: rebuild with scripts/release.sh"
   printf '%s\n' "$got"

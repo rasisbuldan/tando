@@ -79,7 +79,7 @@ snap_live() {
 snap_cmd() {
   local a=$1 c="sudo -n $AGENT_BIN status"
   # the three load averages (builtins only: no process); the host row has the first one
-  c="$c; read -r l1 l5 l15 _x < /proc/loadavg 2> /dev/null && printf 'loadavg\\t%s\\t%s\\t%s\\n' \"\$l1\" \"\$l5\" \"\$l15\""
+  c="$c; read -r l1 l5 l15 _x 2> /dev/null < /proc/loadavg && printf 'loadavg\\t%s\\t%s\\t%s\\n' \"\$l1\" \"\$l5\" \"\$l15\""
   if [ -n "$a" ]; then
     c="$c; echo '@releases'; sudo -n $AGENT_BIN releases $a; echo '@history'; sudo -n $AGENT_BIN history $a 20"
     c="$c; echo '@metrics'; if [ -x /opt/tando/bin/tando-metrics ]; then"

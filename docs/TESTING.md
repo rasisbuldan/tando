@@ -505,6 +505,7 @@ bodies masked:
 | RL14 | error | a pipe into `grep -q` outside `test/` | grep exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a match into a failure; use `grepq` |
 | RL15 | error | Go (`srv/`), first line only (srvlint checks the syntax tree, test/go.sh g4): `os/exec`, `os.StartProcess`, `syscall.Exec`/`ForkExec` outside `srv/internal/run` | every program starts through `run`: argv, timeout, explicit environment |
 | RL16 | error | Go (`srv/`; not `internal/run`), first line only (srvlint, g4): the string literal `"sh"`, `"bash"`, `"dash"`, `"zsh"`, `"/bin/sh"`, `"/bin/bash"`, `"/usr/bin/env"` or `"-c"` | no shell, ever: a value that reaches a shell is parsed again and becomes code |
+| RL17 | error (info in tests) | `< file 2> /dev/null` (not `/dev/null` itself) | redirections apply left to right: a missing file's error is printed before stderr is sent away; write `2> /dev/null < file` |
 
 Silence one line with a comment on it or on the line above: `# lint: allow RL05 <reason>` (for
 shellcheck codes, shellcheck's own `disable=` directive). A whole file: `# lint: file-allow RL06 <reason>`.

@@ -15,7 +15,7 @@
 set -u
 # >>> shared
 B=/opt/tando/bin J=/opt/tando/bin/.install.pending
-sha() { sha256sum < "$1" 2> /dev/null | cut -d" " -f1; }
+sha() { sha256sum 2> /dev/null < "$1" | cut -d" " -f1; }
 # forward: every file is already new, or its .new is still here and still has the journal sum.
 forward() {
   local n m s o

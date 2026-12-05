@@ -27,6 +27,10 @@ first, grouped by area.
 - The Next.js pre-flight skips the sharp check when the build sets `images.unoptimized` (read
   from `.next/required-server-files.json`): Next never loads sharp then, so a copy built for
   another platform no longer refuses the release.
+- `tando host setup postgres=yes` on a fresh server no longer prints
+  "postgresql@.service.d/tando.conf: No such file or directory": the file was read before its
+  error went to /dev/null. The same order is fixed wherever a missing file could print (the lock
+  holder, VERSION files, pgbouncer's drop-in, /proc reads), and the lint finds it (RL17).
 
 ## 0.4.0 - 2026-12-05
 

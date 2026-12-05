@@ -50,7 +50,7 @@ mb_launcher() {
   [ -n "$p" ] && [ -x "$p" ] || die "menubar: cannot tell where this tando is ($0)"
   printf '%s\n' "$p"
 }
-mb_version() { tr -d ' \n' < "$TANDO_HOME/VERSION" 2> /dev/null || echo 0; }
+mb_version() { tr -d ' \n' 2> /dev/null < "$TANDO_HOME/VERSION" || echo 0; }
 
 # mb_build <dir/tando.app>: compile the menu bar app, bundle, sign ad hoc; the old bundle is
 # replaced at the end. mb_build_dash <dir/"tando Dashboard.app"> does the same for the dashboard app.

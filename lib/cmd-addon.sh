@@ -55,7 +55,7 @@ cmd_addon() {
   esac
 }
 
-ad_client() { tr -d ' \n' < "$TANDO_HOME/VERSION" 2> /dev/null || echo unknown; }
+ad_client() { tr -d ' \n' 2> /dev/null < "$TANDO_HOME/VERSION" || echo unknown; }
 # the client's whole version, with a checkout's +<sha>[-dirty] (what tando --version prints)
 ad_client_build() { printf '%s%s\n' "$(ad_client)" "$(client_build)"; }
 ad_installed() { [ -f "$AD_LIB/current/VERSION" ] && tr -d ' \n' < "$AD_LIB/current/VERSION"; }

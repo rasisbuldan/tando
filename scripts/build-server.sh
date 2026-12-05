@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 command -v go > /dev/null 2>&1 || { echo "build-server: Go is not installed (https://go.dev/dl/)" >&2; exit 1; }
-V=$(tr -d ' \n' < "$ROOT/VERSION" 2> /dev/null)
+V=$(tr -d ' \n' 2> /dev/null < "$ROOT/VERSION")
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "build-server: VERSION must be X.Y.Z (got '$V')" >&2; exit 2;; esac
 cd "$ROOT/srv" || exit 2
 

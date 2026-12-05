@@ -126,7 +126,7 @@ _ui_measure() {
     UI_WIDTH_FIXED=1
     if [[ -z $cols && -n "${COLUMNS:-}" && "${UI_TTY_SIZE:-0}" != 1 ]]; then cols=$COLUMNS; fi
     if [[ $UI_ISTTY == 1 ]]; then
-        s=$(stty size < /dev/tty 2>/dev/null) || s=""
+        s=$(stty size 2> /dev/null < /dev/tty) || s=""
         if [[ $s == *' '* ]]; then UI_ROWS=${s% *}; else UI_ROWS=0; fi
         if [[ -z $cols ]]; then
             UI_WIDTH_FIXED=0

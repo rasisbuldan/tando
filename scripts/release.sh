@@ -41,7 +41,7 @@ if [ -z "${TANDO_SIGN_KEY:-}" ] && [ "$unsigned" = 0 ] && [ "$check" = 0 ]; then
   echo "release: TANDO_SIGN_KEY is not set: a release must be signed (docs/RELEASING.md); --unsigned builds one for tests" >&2
   exit 2
 fi
-V=$(tr -d ' \n' < VERSION 2> /dev/null)
+V=$(tr -d ' \n' 2> /dev/null < VERSION)
 case $V in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release: VERSION must be X.Y.Z (got '$V')" >&2; exit 2;; esac
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2> /dev/null || echo 0)

@@ -1366,5 +1366,17 @@ if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
   check "U57b images.unoptimized: the sharp check is skipped" eq "$o" rc=0
 else echo "SKIP core-unit: U57 next_images (needs bash 4 or later)"; fi
 
+# ---- U58 host setup postgres=yes on a fresh server: pg_protect writes its drop-in without the
+# shell's "No such file or directory" for the one that is not there yet (2> /dev/null came after
+# the input redirection); and the lint rule that finds that order (RL17)
+rm -rf "${T:?}/pgp"; mkdir -p "$T/pgp"
+# shellcheck disable=SC2016 # (the agent's functions with stubs, in their own shell)
+pgp_err=$("$BASH" -c 'eval "$1"; PG_DROPIN=$2/d/tando.conf; systemctl() { :; }; pg_protect && cat "$PG_DROPIN" > /dev/null' _ \
+  "$(fn_in "$ROOT/server/tando-agent" write_if_changed pg_protect)" "$T/pgp" 2>&1 > /dev/null)
+check "U58a pg_protect on a server without its drop-in: written, nothing on stderr" eval '[ -z "$pgp_err" ] && [ -f "$T/pgp/d/tando.conf" ]'
+printf '%s\n' '#!/bin/bash' 'set -u' 'v=$(cat < "$1" 2> /dev/null)' 'w=$(cat 2> /dev/null < "$1")' 'x=$(cat < /dev/null 2> /dev/null)' > "$T/pgp/rl17.sh"
+check "U58b lint RL17: the input file before 2> /dev/null is found, the right order and /dev/null are not" eq \
+  "$(cd "$T/pgp" && perl "$ROOT/test/lint.pl" rules rl17.sh | awk -F'\t' '$5 == "RL17" { print $2 }' | tr '\n' ' ')" "3 "
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

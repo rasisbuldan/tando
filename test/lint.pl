@@ -414,6 +414,13 @@ sub check {
             emit($f, $n, $-[0] + 1, 'error', 'RL14',
                 'pipe into grep -q: with pipefail an early exit turns a match into a failure; use grepq', \%a);
         }
+
+        # ---- RL17 an input file redirected before 2> /dev/null: redirections apply left to right,
+        # so a missing file's error is printed before stderr is sent away ----------------------------
+        if ($c =~ /(?<![<0-9&])<\s*(?!\(|<|\/dev\/null\b)("[^"]*"|[^\s;&|)]+)\s+2>\s*\/dev\/null/) {
+            emit($f, $n, $-[0] + 1, $test ? 'info' : 'error', 'RL17',
+                "< $1 2> /dev/null: a missing file's error comes before stderr goes; write 2> /dev/null < $1", \%a);
+        }
     }
 }
 

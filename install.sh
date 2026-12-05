@@ -212,7 +212,7 @@ else
 fi
 [ -f "$src/bin/tando" ] && [ -f "$src/lib/common.sh" ] && [ -d "$src/server" ] ||
   die "$src does not look like tando (bin/tando, lib/common.sh, server/)"
-ver=$(tr -d ' \n' < "$src/VERSION" 2> /dev/null)
+ver=$(tr -d ' \n' 2> /dev/null < "$src/VERSION")
 [ -n "$ver" ] || ver=unknown
 # the signature covers the bytes, not the file name: an older signed archive renamed is refused,
 # whether the version was asked for or is only in the name tando-X.Y.Z.tar.gz (a path or a URL)
@@ -229,7 +229,7 @@ if [ -n "$from" ]; then
   [ -n "$ver" ] || die "the archive's VERSION is not X.Y.Z; nothing was installed"
 fi
 # no downgrade by surprise (an older signed release served as the latest one, say)
-cur=$(tr -d ' \n' < "$prefix/lib/tando/VERSION" 2> /dev/null)
+cur=$(tr -d ' \n' 2> /dev/null < "$prefix/lib/tando/VERSION")
 if [ "$downgrade" = 0 ] && ver_older "$ver" "$cur"; then
   die "refusing to replace tando $cur with the older $ver (nothing was installed); --allow-downgrade does it"
 fi
