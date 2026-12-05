@@ -25,10 +25,14 @@ needs() {
   if command -v "$p" > /dev/null 2>&1; then check "$@"; else echo "SKIP core-unit: $1 (no $p here)"; fi
 }
 # agent_fn names...: the definitions of those functions of the agent, for eval
-agent_fn() {
-  local f s=""
+agent_fn() { fn_in "$ROOT/server/tando-agent" "$@"; }
+# fn_in file names...: the definitions of those functions of a shell file (each runs from its
+# "name() {" line to the next line that starts with "}")
+fn_in() {
+  local file=$1 f s=""
+  shift
   for f; do s="$s/^$f() {/,/^}/p;"; done
-  sed -n "$s" "$ROOT/server/tando-agent"
+  sed -n "$s" "$file"
 }
 
 # ---- U1 port_pick: a new app's port and its own pre-flight port (from a range of its own, kept
@@ -1218,6 +1222,48 @@ check "U46c not ext4 (xfs, the test container's overlay): nothing changed, said 
   eval '[ "$(rr xfs 0)" = "root reserve: xfs file system, left as it is" ] && [ "$(rr overlay 0)" = "root reserve: overlay file system, left as it is" ]'
 check "U46d host setup runs it on / and prints it in the apps step (CORE_DETAIL)" \
   eval 'agent_fn core_protect | grep -qF "root_reserve /" && agent_fn core_protect | grep -qF "CORE_DETAIL+=\"; \$ROOT_RES\""'
+
+# ---- U54 host setup: every setting the server takes, the client passes on (it refused
+# pg_overcommit=, studio_mem_high= and skew_window_max= as "bad setting" before the server saw
+# them). The keys are read from the agent's cmd_setup; each needs a valid sample here, so a new
+# server setting the client does not know fails this check. (host_use and host_check: stubs)
+hs() { # settings... -> "ok", or the client's refusal
+  # shellcheck disable=SC2016 # (the client's function with stubs, in its own shell)
+  "$BASH" -c 'eval "$1"; shift
+    host_use() { :; }; usage_err() { echo "refused: $1"; exit 2; }; host_check() { echo ok; return 1; }   # (its second call prints)
+    cmd_host setup h "$@"' _ "$(fn_in "$ROOT/bin/tando" cmd_host)" "$@" 2>&1
+}
+hs_sample() { # key -> a valid setting of it (as the client is given it)
+  case $1 in
+    app_max_mb) echo app_max_mb=2048;; apps_domain) echo apps_domain=example.com;; awake_max) echo awake_max=auto;;
+    backup_drill) echo backup_drill=off;; backup_interval) echo backup_interval=6h;; backup_jobs) echo backup_jobs=2;;
+    backup_window) echo backup_window=01:00-05:00;; ci_max_file_mb|ci_max_files|ci_max_mb) echo "$1=10";;
+    conn_limit|conn_out|conn_rate|conn_rate_out|dns_rate) echo "$1=100";; data_node) echo data_node=off;;
+    domain_tls) echo domain_tls=internal;; idle_awake) echo idle_awake=50;; job_slots) echo job_slots=4;;
+    mem_overcommit) echo mem_overcommit=1.5;; node) echo node=24;; origin) echo origin=cloudflare;;
+    origin_cert) echo origin_cert=/etc/ssl/c.pem;; origin_key) echo origin_key=/etc/ssl/k.pem;; origin_lock) echo origin_lock=on;;
+    pg_max_connections) echo pg_max_connections=200;; pg_overcommit) echo pg_overcommit=on;;
+    pg_restart) echo --pg-restart;; pg_stat_statements) echo --pg-stat-statements;;
+    podman|postgres|python) echo "$1=yes";; port_max|preflight_max) echo "$1=4999";; port_min|preflight_min) echo "$1=4100";;
+    postgres_version) echo postgres_version=17;; public_port) echo public_port=8443;; rate_limit) echo rate_limit=auto;;
+    skew_window_max) echo skew_window_max=30d;; stream_close_delay) echo stream_close_delay=5m;;
+    studio_mem_high) echo studio_mem_high=512M;; swap) echo swap=no;; tls) echo tls=auto;; ufw) echo ufw=no;;
+    uid_max|uid_min) echo "$1=20000";; unit_drop) echo unit_drop=PrivateTmp;; wake_rate) echo wake_rate=30;;
+    *) echo "none:$1";;
+  esac
+}
+hs_keys=$(sed -n '/^cmd_setup() {/,/^  done$/p' "$ROOT/server/tando-agent" |
+  grep -oE '^      [a-z][a-z_.]*(=[^|)]*)?(\|[a-z][a-z_.]*(=[^|)]*)?)*\)' | tr -d ' )' | tr '|' '\n' | sed 's/=.*//' | sort -u)
+hs_bad=""
+for k in $hs_keys; do
+  s=$(hs_sample "$k")
+  case $s in none:*) hs_bad="$hs_bad $k (no sample in U54)";; *) [ "$(hs "$s")" = ok ] || hs_bad="$hs_bad $s";; esac
+done
+check "U54a the agent's host setup keys were found (the extraction still reads cmd_setup)" eval '[ "$(echo $hs_keys | wc -w)" -ge 40 ]'
+check "U54b every setting the server takes passes the client:${hs_bad:- all}" eq "$hs_bad" ""
+check "U54c the ones the server reads by prefix: logs, profiles, care" eq \
+  "$(hs journal_max=500M log_max=50M access_keep=14 request_log_max=100M profile.small=memory=256M care=off)" ok
+check "U54d a setting nobody takes is still refused before the server is asked" eq "$(hs colour=blue)" "refused: bad setting: colour=blue"
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

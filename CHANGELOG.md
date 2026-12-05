@@ -4,6 +4,14 @@ All notable changes to tando. The version is in `VERSION`; releases are tagged `
 built by `scripts/release.sh` (see docs/RELEASING.md). Format: one section per release, newest
 first, grouped by area.
 
+## Unreleased
+
+### Fixed
+
+- `tando host setup` passes `pg_overcommit=`, `studio_mem_high=` and `skew_window_max=` to the
+  server; the client refused them as "bad setting". A check reads every setting the server takes
+  and fails when the client would refuse one.
+
 ## 0.4.0 - 2026-12-05
 
 Control plane mode and data nodes are removed; 0.3.0 stays available. Read "Removed" before you
