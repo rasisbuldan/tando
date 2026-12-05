@@ -8,6 +8,12 @@ first, grouped by area.
 
 ### Added
 
+- `tando resources [memory=<size>] [worker.<name>.memory=<size>] [tasks=<n>] [cpu=<n%|cores>]`:
+  shows the live release's limits, or changes them without a new release (for a release whose
+  code is not at hand). Checked like a deploy's settings (the app's profile, memory admission, no
+  `--force`); the app and its workers restart, and one that does not answer through Caddy gets
+  its old limits back. A stopped app stays stopped. Audited; never with a deploy key. The next
+  deploy takes `tando.conf`'s values again (a new release even of unchanged code).
 - `tando doctor` fails a `session_preload_libraries` or `local_preload_libraries` (the server's,
   or set on a database or role) that names a library PostgreSQL no longer has: every new
   connection it applies to fails. The row names the setting and the statement that removes it.

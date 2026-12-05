@@ -29,8 +29,9 @@ _tando_plugins() { # plugin commands next to the tando on PATH
   done
 }
 _tando_commands="init up deploy rollback releases assets history status ls snapshot logs start stop restart top 
-  env jobs db backup restore host domain doctor version destroy unlock recipes ci preview alerts 
-  health errors requests audit adopt help addon cheat dashboard go link mcp menubar next open ssh"
+  env jobs db backup restore host domain doctor version resources destroy unlock recipes ci 
+  preview alerts health errors requests audit adopt help addon cheat dashboard go link mcp 
+  menubar next open ssh"
 
 _tando() {
   local cur prev cmd w i
@@ -85,6 +86,7 @@ _tando() {
     domain) subs="add rm ls" flags="$flags --www --wait --force -a -H" args="apps";;
     doctor) subs="" flags="$flags --verbose --json -H" args="hosts";;
     version) subs="" flags="$flags -H" args="";;
+    resources) subs="" flags="$flags -a -H" args="";;
     destroy) subs="" flags="$flags -H --purge --yes -a" args="apps";;
     unlock) subs="" flags="$flags -H -a" args="apps";;
     recipes) subs="" flags="$flags " args="";;

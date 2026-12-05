@@ -21,7 +21,7 @@ Start here
   tando domain add example.com              your domain, with HTTPS
 
 Deploy     up · deploy · rollback [id] · releases · history
-Run        status · logs [-f] · start · stop · restart · top
+Run        status · logs [-f] · start · stop · restart · top · resources
 Configure  env · jobs [run|log|pause] · db · backup [drill|offsite] · restore
 Observe    ls · health · errors · alerts · requests · audit
 Servers    host add|ls|setup|link|status|care|update|reboot|rename|rm · domain
@@ -458,6 +458,17 @@ flags: -H=
 args: 0
 usage: tando version [-H host]
 The client version, and the agent version of the server.
+
+@@ resources
+flags: -a= -H=
+args: 0-12
+usage: tando resources [-a app] [-H host]
+usage: tando resources memory=<size> [worker.<name>.memory=<size>] [tasks=<n>] [cpu=<n%|cores>] [-a app] [-H host]
+Show the live release's limits, or change them without a new release: the
+app (and its workers) restart with them, checked like a deploy's settings
+(memory admission included); an app that does not come back healthy gets its
+old limits back. A value of default drops the key. The next deploy takes
+tando.conf's values again: put the same values there.
 
 @@ destroy
 flags: -a= -H= --purge --yes

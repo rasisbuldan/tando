@@ -817,6 +817,22 @@ Example: `tando preview up --branch feature/login`
 
 ## More
 
+### resources
+`tando resources [key=value ...] [-a app] [-H host]`. Flags: `-a -H`. Arguments: 0-12 (key=value).
+Without keys: the live release's `memory` (and what applies when it is unset), each
+`worker.<name>.memory`, `tasks`, `cpu`, and every app's memory caps as admission counts them against
+its limit. With keys (`memory=<size>`, `worker.<name>.memory=<size>`, `tasks=<n>`, `cpu=<n%|cores>`;
+`=default` drops one): changes them without a new release, for a release whose code is not at hand
+or has moved on. The server checks them as a deploy's settings (values, the app's profile, memory
+admission: no `--force`), records them as the live release's settings (`app.conf` and `start/<id>`:
+a restart and a rollback to this release keep them), writes the units again and restarts the app
+and its workers. An app that does not restart, or does not answer through Caddy then, gets its old
+limits back (and is restarted with them); the command fails. A stopped app stays stopped and starts
+with them. Audited (`resources`); the admin's login only, never a deploy key. The next deploy takes
+`tando.conf`'s values again (a new release even of unchanged code, not "already live"): the
+command prints the lines to put there.
+Example: `tando resources memory=192M worker.bot.memory=128M -a shop`
+
 ### destroy
 `tando destroy [app] [-H host] [--purge] [--yes]`. Arguments: 0-1 (the app).
 Removes the app: unit, Caddy site, user, releases, data, database. A final backup is kept unless

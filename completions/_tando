@@ -45,6 +45,7 @@ _tando() {
     'domain:Serve the app on your own domain with HTTPS (Lets Encrypt; Caddy renews it).'
     'doctor:Check a server - connection, sudo, every tando piece and its version, Caddy,'
     'version:The client version, and the agent version of the server.'
+    'resources:Show the live releases limits, or change them without a new release - the'
     'destroy:Remove the app from the server - its unit, Caddy site, user, releases, data and'
     'unlock:Clear the lock of a deploy whose terminal went away. A deploy that is still'
     'recipes:What tando init detects, how each recipe runs and what it needs on the server.'
@@ -109,6 +110,7 @@ _tando() {
         domain) subs="add rm ls" flags="--www --wait --force -a -H" args="apps" ;;
         doctor) subs="" flags="--verbose --json -H" args="hosts" ;;
         version) subs="" flags="-H" args="" ;;
+        resources) subs="" flags="-a -H" args="" ;;
         destroy) subs="" flags="-H --purge --yes -a" args="apps" ;;
         unlock) subs="" flags="-H -a" args="apps" ;;
         recipes) subs="" flags="" args="" ;;

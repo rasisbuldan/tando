@@ -66,6 +66,32 @@ check "G8b a deploy whose tando.conf has no profile keeps the app's profile" eva
 mk gq
 up gq; rc=$?
 check "G9 an app without a profile deploys" eval '[ $rc = 0 ] && [ "$(code gq)" = 200 ]'
+# tando resources: the live release's limits without a new release (docs/COMMANDS.md "resources")
+mmax() { srv "systemctl show -P MemoryMax tando-$1.service"; }
+cur() { srv "sudo sed -n s/^current=//p /opt/tando/apps/$1/state"; }
+c0=$(cur gq)
+"$R" resources -a gq -H test > "$E/res0.out" 2>&1; rc=$?
+cat "$E/res0.out" >&2
+check "G9r1 resources shows the limits (tando.conf's memory = 128M)" eval '[ $rc = 0 ] && grep -q "memory  *128M" "$E/res0.out"'
+"$R" resources memory=96M tasks=300 -a gq -H test > "$E/res1.out" 2>&1; rc=$?
+check "G9r2 resources memory=96M tasks=300: the unit and the slice take them, same release, it answers" eval '
+  [ $rc = 0 ] && [ "$(mmax gq)" = 100663296 ] && srv "systemctl cat tando-gq.slice" | grep -qx "TasksMax=300" &&
+  [ "$(cur gq)" = "$c0" ] && [ "$(code gq)" = 200 ] && grep -q "memory = 96M" "$E/res1.out"'
+check "G9r3 the live release's record has them (a restart or a rollback to it keeps them)" eval '
+  srv "sudo grep -qx memory=96M /opt/tando/apps/gq/start/$c0" && srv "sudo grep -qx memory=96M /opt/tando/apps/gq/app.conf"'
+"$R" restart -a gq -H test > /dev/null 2>&1
+check "G9r4 a restart keeps them" eval '[ "$(mmax gq)" = 100663296 ] && [ "$(code gq)" = 200 ]'
+# (an app that does not answer with its new limits: the health check after the restart made to fail)
+srv 'sudo install -d -m 700 /run/tando-test; sudo touch /etc/tando-test-server; printf "point=res.check\naction=fail\nverb=resources\napp=gq\n" | sudo tee /run/tando-test/fault > /dev/null'
+"$R" resources memory=64M -a gq -H test > "$E/res2.out" 2>&1; rc=$?
+cat "$E/res2.out" >&2
+check "G9r5 an app that does not answer with the new limits: the command fails, the old ones back, it answers" eval '
+  [ $rc != 0 ] && grep -q "old limits are back" "$E/res2.out" && [ "$(mmax gq)" = 100663296 ] && [ "$(code gq)" = 200 ]'
+"$R" resources memory=256M -a gp -H test > "$E/res3.out" 2>&1; rc=$?
+check "G9r6 over the app's profile: refused before anything changes" eval '[ $rc != 0 ] && grep -q "is over 128M" "$E/res3.out" && [ "$(mmax gp)" = 134217728 ]'
+check "G9r7 audited" srv 'sudo grep -q "resources.*gq" /var/log/tando/audit.log'
+up gq; rc=$?
+check "G9r8 the next deploy takes tando.conf's values again" eval '[ $rc = 0 ] && [ "$(mmax gq)" = 134217728 ]'
 cnt() { srv "sudo nft list counter inet tando $1" | sed -n 's/.*packets \([0-9]*\).*/\1/p'; }
 as() { # app command: run a bash command as the app's user
   srv "sudo setpriv --reuid=tando-$1 --regid=tando-$1 --clear-groups timeout 4 bash -c '$2'"

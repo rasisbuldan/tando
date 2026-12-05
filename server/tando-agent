@@ -9155,6 +9155,96 @@ cmd_svc() { # start|stop|restart app
   if via_caddy "$(app_unit)"; then echo healthy=1; else echo healthy=0; fi
 }
 
+# resources <app> [key=value ...]: the live release's resource limits, changed without a new
+# release (a release whose code is not at hand, or has moved on, keeps running as it is):
+# memory, worker.<name>.memory, tasks, cpu; "default" drops the key (tando's default applies). No
+# key: prints them. With keys they are checked as configure checks them (the values, the app's
+# profile, memory admission; nothing like --force), then app.conf and the live
+# release's record (start/<id>: what a restart and a rollback to it read) take them, the units are
+# written again, and the app and its workers restart (a stopped app stays stopped). A restart that
+# fails, or an app that does not answer through Caddy then, puts the old limits back and restarts it
+# again. The next deploy takes tando.conf's values (a new release even of unchanged code): the
+# client says to put them there too.
+RES_KEYS_RE='^(memory|tasks|cpu|worker\.[a-z][a-z0-9-]*\.memory)$'
+RES_USAGE="usage: resources <app> [memory=<size>] [worker.<name>.memory=<size>] [tasks=<n>] [cpu=<n%|cores>] (a value of default drops the key)"
+# res_text [array]: the resource keys of the app (C), sorted key=value lines
+res_text() {
+  local -n _rx=${1:-C}
+  local k
+  for k in "${!_rx[@]}"; do [[ $k =~ $RES_KEYS_RE ]] && printf '%s=%s\n' "$k" "${_rx[$k]}"; done | LC_ALL=C sort
+  return 0
+}
+res_show() {
+  local n adm ram oc=${H[mem_overcommit]:-$MEM_OVERCOMMIT}
+  echo "memory=${C[memory]:-default}"; echo "memory_effective=$(mem_cap)"
+  echo "tasks=${C[tasks]:-default}"; echo "cpu=${C[cpu]:-default}"
+  for n in $(worker_names); do echo "worker.$n.memory=${C[worker.$n.memory]:-default}"; done
+  adm=$(mem_caps_mb -a "$R"/apps/*/app.conf | awk '{ s += $2 } END { print s + 0 }')
+  ram=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+  echo "caps_mb=$adm"
+  [[ $ram =~ ^[0-9]+$ && $oc =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]] && echo "caps_limit_mb=$(awk -v r="$ram" -v o="$oc" 'BEGIN { print int(r * o) }')"
+  return 0
+}
+cmd_resources() {
+  need_root; app "${1:-}"; shift; recover
+  [[ -n ${S[current]:-} ]] || die "nothing deployed yet"
+  [[ ${SUDO_USER:-root} != tando-d-* ]] || die "resources needs the admin's login, not a deploy key"
+  lock 120; load "$R/host.conf" H; load "$D/state" S
+  held_refuse
+  [[ ${C[recipe]:-node} != static ]] || die "$A is a static site: it has no process to limit"
+  (($#)) || { res_show; return 0; }
+  local kv k v n before after
+  # shellcheck disable=SC2034  # OC is read by conf_copy and res_text through their namerefs
+  local -A OC=(); conf_copy C OC
+  for kv; do
+    [[ $kv == *=* ]] || die "$RES_USAGE"
+    k=${kv%%=*} v=${kv#*=}
+    [[ $k =~ $RES_KEYS_RE ]] || die "unknown resource: $k (memory, worker.<name>.memory, tasks, cpu)"
+    if [[ $k == worker.* ]]; then n=${k#worker.}; n=${n%.memory}; [[ -n ${C[worker.$n]:-} ]] || die "$A has no worker $n"; fi
+    if [[ $v == default ]]; then unset "C[$k]"; continue; fi
+    case $k in
+      memory|worker.*) [[ $v =~ ^[1-9][0-9]*[KMG]$ ]] && (($(size_mb "$v") >= 16)) || die "bad $k: $v (a size like 256M, 16M at least)";;
+      cpu) [[ $v =~ ^[1-9][0-9]{0,3}%$ || ( $v =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ && $v != 0 && $v != 0.0 ) ]] || die "bad cpu: $v (like 50% or 1.5 cores)";;
+      tasks) [[ $v =~ ^[1-9][0-9]{1,5}$ ]] || die "bad tasks: $v (processes and threads, like 512)";;
+    esac
+    C[$k]=$v
+  done
+  profile_apply
+  before=$(res_text OC) after=$(res_text C)
+  if [[ $before == "$after" ]]; then echo "changed=0"; res_show; return 0; fi
+  mem_admit "$(mem_caps_mb -a <(for k in "${!C[@]}"; do printf '%s=%s\n' "$k" "${C[$k]}"; done) | awk '{ print $2 }')" ||
+    die "${ADMIT_WHY%%: lower memory*}: lower another app's memory first (tando resources), or remove an app"
+  # the live release's record first: workers_follow and a rollback read their settings from it
+  if ! { start_snap "${S[current]}" && conf_put; }; then
+    conf_copy OC C; start_snap "${S[current]}"; conf_put
+    die "could not write the settings of $A (disk full?); its limits are as they were"
+  fi
+  # the live release no longer runs with tando.conf's settings: the next deploy of the same code is
+  # a new release with them, not "unchanged: already live" (activate compares inc_applied)
+  st inc_applied "" || die "could not save the state"
+  if [[ -n ${S[stopped]:-} ]]; then
+    workers_follow || echo "tando-agent: $WF_WHY" >&2
+    echo "changed=1"; echo "restarted=0"; res_show; return 0
+  fi
+  local why=""
+  st phase restart || die "could not save the state"
+  if ! restart_app; then why=${WC_WHY:-the restart failed}
+  elif ! workers_follow all; then why=$WF_WHY
+  elif ! { fp res.check && via_caddy "$(app_unit)"; }; then why="it does not answer through Caddy with these limits"
+  fi
+  if [[ -n $why ]]; then
+    # the old limits back, and the app restarted with them
+    conf_copy OC C
+    { start_snap "${S[current]}" && conf_put && restart_app && workers_follow all; } ||
+      echo "tando-agent: warning: the old limits of $A are written, but it did not restart with them: tando restart" >&2
+    st phase idle
+    die "$why; the old limits are back ($(tr '\n' ' ' <<< "$before"))"
+  fi
+  st phase idle
+  echo "changed=1"; echo "restarted=1"; echo "healthy=1"
+  res_show
+}
+
 # app-down <unit>: run by tando-down@ when an app's unit has failed for good (start limit):
 # Caddy answers 503 at once instead of holding requests for a process that is not coming back.
 # (When the lock stays busy longer than its wait, recover sets down itself: rec_service)
@@ -10257,13 +10347,14 @@ case $verb in
   backup-drill) audit "$verb" "${1:-}";;
   assets-purge) audit "$verb" "${1:-}";;
   preview-up|preview-rm|preview-password) audit "$verb" "${2:-}";;
+  resources) audit "$verb" "${1:-}";;
 esac
 # Verbs that change an app run to their end when the ssh session that started them drops: the
 # next write to the closed connection would otherwise kill the agent half-way (an app stopped
 # for a restore and never started again, a new env never checked). Their output then goes
 # nowhere. (A handler, not an ignored signal: the commands they run keep the default.)
 case $verb in
-  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release|adopt-forget)
+  configure|rollback|env-set|env-unset|start|stop|restart|destroy|backup-run|backup-restore|domain-add|domain-rm|preview-up|preview-rm|preview-password|backup-drill|hold|release|adopt-forget|resources)
     trap 'exec > /dev/null 2>&1' PIPE HUP;;
 esac
 case $verb in
@@ -10296,6 +10387,7 @@ case $verb in
   env-log) cmd_env_log "$@";;
   start|stop|restart) cmd_svc "$verb" "$@";;
   hold) cmd_hold "$@";;
+  resources) cmd_resources "$@";;   # (tando resources: the live release's limits, no new release)
   release) cmd_release "$@";;
   logs|log-stats|log-doctor|req-summary|req-tail|req-errors|audit-read|errors)
     if [[ $verb == logs ]] && valid_app "${1:-}" &&

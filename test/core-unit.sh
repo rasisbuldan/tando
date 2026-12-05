@@ -1326,7 +1326,7 @@ if [ "${BASH_VERSINFO[0]}" -ge 5 ] || { [ "${BASH_VERSINFO[0]}" = 4 ] && [ "${BA
     ! grep -q "^audit" "$T/sc"'
 else echo "SKIP core-unit: U55 adopt forget (needs bash 4.3 or later)"; fi
 check "U55h the agent hands adopt-forget to the adopt helper, and it keeps running when the ssh session drops" eval '
-  grep -q "^  adopt-scan|.*|adopt-forget)$" "$ROOT/server/tando-agent" && grep -q "^  configure|rollback|.*|adopt-forget)$" "$ROOT/server/tando-agent"'
+  grep -q "^  adopt-scan|.*|adopt-forget)$" "$ROOT/server/tando-agent" && grep -q "^  configure|rollback|.*|adopt-forget[|)]" "$ROOT/server/tando-agent"'
 
 # ---- U56 the stage drops what the build no longer has, excluded paths too: rsync --delete leaves
 # an excluded path alone, so a data directory or a .env an earlier build staged went up with every
@@ -1406,6 +1406,74 @@ if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
        $o == *"the server: session_preload_libraries names gone2,"*"ALTER SYSTEM RESET session_preload_libraries"* && $o != *"|ok|"* ]]'
   check "U60d none set: no row" eq "$(ppl '')" ""
 else echo "SKIP core-unit: U60 pg_preload_rows (needs bash 4 or later)"; fi
+
+# ---- U61 resources: the live release's limits without a new release. Checked (keys, values, the
+# worker, admission) before anything is written; written to app.conf and the live release's record;
+# the app restarts; one that does not answer gets the old limits back
+if [ "${BASH_VERSINFO[0]}" -ge 5 ] || { [ "${BASH_VERSINFO[0]}" = 4 ] && [ "${BASH_VERSINFO[1]}" -ge 3 ]; }; then
+rs_reset() {
+  rm -rf "${T:?}/rs"; mkdir -p "$T/rs/apps/shop/start" "$T/rs/apps/other"
+  printf 'recipe=node\nport=4100\nmemory=256M\nworker.bot=node bot.js\nworker.bot.memory=128M\n' > "$T/rs/apps/shop/app.conf"
+  printf 'current=20260101-000000\n' > "$T/rs/apps/shop/state"
+  printf 'recipe=node\nmemory=512M\n' > "$T/rs/apps/other/app.conf"
+  : > "$T/rs/log"
+}
+# rs [VIA=0|1] [OC=overcommit] args...: cmd_resources shop args, with systemd and Caddy stubbed
+# shellcheck disable=SC2016
+rs() {
+  R=$T/rs VIA=${VIA:-0} OC=${OC:-} "$BASH" -c 'eval "$1"; shift
+    declare -A S=() C=() H=(); if [[ -n $OC ]]; then echo "mem_overcommit=$OC" > "$R/host.conf"; else rm -f "$R/host.conf"; fi
+    fp() { :; }; meta_grp() { return 1; }; meta_mode() { :; }; need_root() { :; }; recover() { :; }; lock() { :; }; held_refuse() { :; }; st() { echo "st $*" >> "$R/log"; }
+    app() { A=$1 D=$R/apps/$1; load "$D/app.conf" C; load "$D/state" S; }
+    profile_apply() { :; }; app_unit() { echo "tando-$A.service"; }
+    mem_cap() { echo "${C[memory]:-256M}"; }
+    worker_names() { local k; for k in "${!C[@]}"; do [[ $k == worker.* && $k != worker.*.* ]] && echo "${k#worker.}"; done; }
+    start_snap() { conf_text C > "$D/start/$1"; }
+    conf_put() { save "$D/app.conf" C || return 1; echo "conf_put memory=${C[memory]:-}" >> "$R/log"; }
+    restart_app() { echo "restart memory=${C[memory]:-}" >> "$R/log"; }
+    workers_follow() { echo "workers $*" >> "$R/log"; }
+    via_caddy() { return "$VIA"; }
+    cmd_resources shop "$@"; echo "rc=$?"' _ \
+    "$(fn_in "$ROOT/server/tando-agent" die valid_app load save size_mb conf_key conf_text conf_copy mem_caps_mb mem_admit res_text res_show cmd_resources; awk '/^CONF_KEYS_A=\(/,/\)$/' "$ROOT/server/tando-agent"; grep -E "^(RES_KEYS_RE|RES_USAGE|MEM_OVERCOMMIT|IDLE_MB|CONF_KEYS)=" "$ROOT/server/tando-agent")" "$@" 2>&1
+}
+rs_reset; o=$(rs)
+check "U61a no key: the limits are shown, nothing restarts" eval '[[ $o == *memory=256M* && $o == *worker.bot.memory=128M* && $o == *caps_mb=* && $o == *rc=0* && ! -s $T/rs/log ]]'
+o=$(rs foo=1)
+check "U61b an unknown key is refused" eval '[[ $o == *"unknown resource: foo"* && $o != *rc=0* ]]'
+o=$(rs memory=lots)
+check "U61c a bad size is refused" eval '[[ $o == *"bad memory: lots"* && $o != *rc=0* ]]'
+o=$(rs worker.mail.memory=64M)
+check "U61d a worker the app does not have is refused" eval '[[ $o == *"has no worker mail"* && $o != *rc=0* ]]'
+o=$(rs memory=256M)
+check "U61e the same values: changed=0, nothing written or restarted" eval '[[ $o == *changed=0* && $o == *rc=0* && ! -s $T/rs/log ]]'
+o=$(OC=0.01 rs memory=1G)
+check "U61f admission: a cap that grows over the limit is refused, app.conf untouched" eval '
+  [[ $o == *"memory caps of all apps would be"* && $o != *rc=0* && ! -s $T/rs/log ]] && grep -qx memory=256M "$T/rs/apps/shop/app.conf"'
+o=$(OC=0.01 rs memory=128M)
+check "U61g a cap that shrinks always passes admission" eval '[[ $o == *changed=1* && $o == *rc=0* ]]'
+rs_reset; o=$(rs memory=192M worker.bot.memory=96M tasks=64)
+check "U61h changed: app.conf and the live release record take them; app and workers restart; the next deploy is a new release" eval '
+  [[ $o == *changed=1* && $o == *restarted=1* && $o == *healthy=1* && $o == *rc=0* ]] &&
+  grep -qx memory=192M "$T/rs/apps/shop/app.conf" && grep -qx worker.bot.memory=96M "$T/rs/apps/shop/app.conf" &&
+  grep -qx tasks=64 "$T/rs/apps/shop/app.conf" && grep -qx port=4100 "$T/rs/apps/shop/app.conf" &&
+  grep -qx memory=192M "$T/rs/apps/shop/start/20260101-000000" &&
+  grep -qx "restart memory=192M" "$T/rs/log" && grep -qx "workers all" "$T/rs/log" &&
+  grep -qx "st inc_applied " "$T/rs/log"'
+o=$(rs memory=default)
+check "U61i default drops the key" eval '[[ $o == *changed=1* && $o == *rc=0* ]] && ! grep -q "^memory=" "$T/rs/apps/shop/app.conf"'
+rs_reset; o=$(VIA=1 rs memory=64M)
+check "U61j no answer through Caddy: the old limits back, restarted with them, the command fails" eval '
+  [[ $o == *"does not answer"* && $o == *"old limits are back"* && $o != *rc=0* ]] &&
+  grep -qx memory=256M "$T/rs/apps/shop/app.conf" && grep -qx memory=256M "$T/rs/apps/shop/start/20260101-000000" &&
+  [[ $(grep -c "^restart " "$T/rs/log") == 2 && $(grep -c "^workers all" "$T/rs/log") == 2 ]]'
+rs_reset; printf 'stopped=1\n' >> "$T/rs/apps/shop/state"; o=$(rs memory=128M)
+check "U61k a stopped app: written, not started" eval '[[ $o == *changed=1* && $o == *restarted=0* && $o == *rc=0* ]] && ! grep -q "^restart " "$T/rs/log"'
+else echo "SKIP core-unit: U61 resources (needs bash 4.3 or later)"; fi
+check "U61l audited, and run to its end when the ssh session drops" eval '
+  grep -q "^  resources) audit \"\$verb\" \"\${1:-}\";;" "$ROOT/server/tando-agent" &&
+  grep -q "|adopt-forget|resources)$" "$ROOT/server/tando-agent"'
+
+
 
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]
