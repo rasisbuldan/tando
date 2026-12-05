@@ -43,7 +43,7 @@ for c in $cmds; do
     eval 'test $rc = 2 && printf "%s" "$out" | grep -q "^tando: $c does not take --bogus" &&
           printf "%s" "$out" | grep -q "^usage: tando $c"'
   out=$("$R" "$c" x1 x2 x3 x4 x5 x6 2>&1); rc=$?
-  case $c in env|alerts|host|ci) want="no subcommand\|wrong number";; *) want="takes no arguments\|takes at most\|wrong number\|no subcommand";; esac
+  case $c in env|alerts|host|ci) want="no subcommand\|wrong number";; resources) want="key=value only";; *) want="takes no arguments\|takes at most\|wrong number\|no subcommand";; esac
   check "5$n $c with six extra arguments is a usage error (exit 2)" \
     eval 'test $rc = 2 && printf "%s" "$out" | grep -q "$want"'
 done
