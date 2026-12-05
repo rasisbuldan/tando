@@ -8,6 +8,9 @@ first, grouped by area.
 
 ### Added
 
+- `tando doctor` fails a `session_preload_libraries` or `local_preload_libraries` (the server's,
+  or set on a database or role) that names a library PostgreSQL no longer has: every new
+  connection it applies to fails. The row names the setting and the statement that removes it.
 - `tando adopt forget <app>`: lets go of an adopted app that another app replaced, without
   starting anything (undo starts the hand-written unit again; destroy refuses an adopted app).
   Refused, changing nothing, while any unit of the app (tando's or the hand-written one) runs or is

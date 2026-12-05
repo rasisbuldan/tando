@@ -1329,6 +1329,12 @@ take every app's database down. The Ubuntu packages set this; tando pins it in
 PostgreSQL manual suggests for a dedicated database server, makes Node and Python apps on the same
 small server fail to start.
 
+**Preloaded libraries.** A `session_preload_libraries` or `local_preload_libraries` (in
+`postgresql.conf`, or set on a database or role with `ALTER ... SET`) that names a library the
+server no longer has (an extension's package upgraded or removed) makes every new connection it
+applies to fail. `tando doctor` checks each against PostgreSQL's library directory (row
+`postgresql libraries`) and prints the statement that removes a missing one.
+
 ### Upgrading PostgreSQL
 
 tando records the major version whose cluster holds the apps' databases (`postgres_version` in

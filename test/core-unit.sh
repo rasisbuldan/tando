@@ -1387,5 +1387,25 @@ check "U59a held: lb_try_duration, and lb_retry_match with no method" eval \
    cpy '' 127.0.0.1:4101 15 30 | tr '\n' '|' | grep -qF '		lb_retry_match {|			method NONE|		}|'"
 check "U59b not held (the cold proxy): no retry block" eval "! cpy @tandocold 127.0.0.1:4101 '' 30 | grep -q lb_retry"
 
+# ---- U60 doctor: a session_preload_libraries (or local_) naming a library that is not installed
+# (a package upgraded or removed) makes every new connection to that database fail: one fail row
+# each, with the statement that removes it; quoted lists and $libdir are read as PostgreSQL does
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  rm -rf "${T:?}/ppl"; mkdir -p "$T/ppl/lib"; : > "$T/ppl/lib/vector.so"; : > "$T/ppl/lib/auto_explain.so"
+  ppl() { # rows (\n and \037 as printf) -> the doctor's rows
+    # shellcheck disable=SC2016 # (the agent's function with stubs, in its own shell)
+    printf "$1" | "$BASH" -c 'eval "$1"; row() { echo "$2|$3|$4"; }; pg_preload_rows "$2"' _ "$(fn_in "$ROOT/server/tando-agent" pg_preload_rows)" "$T/ppl/lib"
+  }
+  check "U60a installed ones: one ok row" eq "$(ppl 'shop\037\037session_preload_libraries="vector", $libdir/auto_explain\n')" \
+    "ok|postgresql libraries|2 preloaded per session, all installed"
+  check "U60b a missing one on a database: fail, named, with ALTER DATABASE ... RESET" eval '
+    ppl "shop\037\037session_preload_libraries=\"postgis-3\", vector\n" | grep -qx "fail|postgresql libraries|database shop: session_preload_libraries names postgis-3, which is not installed (not in $T/ppl/lib): .*ALTER DATABASE shop RESET session_preload_libraries"'
+  check "U60c a role in a database, and the server itself: their own statements" eval '
+    o=$(ppl "shop\037app\037local_preload_libraries=gone\n\037\037session_preload_libraries=gone2\n")
+    [[ $o == *"database shop, role app: local_preload_libraries names gone,"*"ALTER ROLE app IN DATABASE shop RESET local_preload_libraries"* &&
+       $o == *"the server: session_preload_libraries names gone2,"*"ALTER SYSTEM RESET session_preload_libraries"* && $o != *"|ok|"* ]]'
+  check "U60d none set: no row" eq "$(ppl '')" ""
+else echo "SKIP core-unit: U60 pg_preload_rows (needs bash 4 or later)"; fi
+
 echo "core-unit: $n checks, $nf failed"
 [ "$nf" = 0 ]

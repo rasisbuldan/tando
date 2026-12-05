@@ -7774,6 +7774,7 @@ pg_doctor() {
   if [[ -n $x ]]; then
     row check warn "postgresql settings" "$x wait for a restart (it drops every app's connections for seconds): tando host setup <host> --pg-restart"
   fi
+  pg_preload_doctor
   if [[ -f $PGB_DIR/pgbouncer.ini ]]; then
     if systemctl is-active -q pgbouncer; then row check ok pgbouncer "127.0.0.1:$PGB_PORT, transaction pooling"
     else row check fail pgbouncer "not running: the apps that use it have no database. sudo systemctl start pgbouncer (sudo journalctl -u pgbouncer -n 20 says why)"; fi
@@ -7788,6 +7789,47 @@ pg_doctor() {
   else
     row check warn "postgresql memory" "oom_score_adj: postmaster ${padj:-?}, a connection's process ${kadj:-?} (wanted -900 and 0): out of memory, the kernel may kill the whole database server. Run tando host setup <host>, then sudo systemctl restart postgresql in a quiet moment"
   fi
+}
+
+# pg_preload_doctor: a session_preload_libraries or local_preload_libraries (the server's, or set
+# on a database or role with ALTER ... SET) that names a library PostgreSQL does not have makes
+# every new connection it applies to fail ("could not access file"): after a package upgrade or
+# removal (postgis-3 to a newer one, an extension's package gone). One fail row per missing one.
+pg_preload_doctor() {
+  local lib rows
+  lib=$(pgsql -c "SELECT setting FROM pg_config WHERE name = 'PKGLIBDIR'" 2> /dev/null) && [[ -d $lib ]] || return 0
+  rows=$(pgsql -F $'\x1f' -c "SELECT '', '', name || '=' || setting FROM pg_settings
+      WHERE name IN ('session_preload_libraries', 'local_preload_libraries') AND setting <> ''
+    UNION ALL SELECT coalesce(d.datname, ''), coalesce(r.rolname, ''), c FROM pg_db_role_setting x
+      LEFT JOIN pg_database d ON d.oid = x.setdatabase LEFT JOIN pg_roles r ON r.oid = x.setrole,
+      unnest(x.setconfig) c WHERE c ~ '^(session|local)_preload_libraries='" 2> /dev/null) || return 0
+  pg_preload_rows "$lib" <<< "$rows"
+}
+# pg_preload_rows pkglibdir < "database US role US name=value" lines (US: \x1f, not a tab: read
+# would merge two tabs around an empty field): the doctor's rows
+pg_preload_rows() {
+  local lib=$1 db role kv name v l f n=0 bad=0 where fix
+  while IFS=$'\x1f' read -r db role kv; do
+    [[ $kv == *=* ]] || continue
+    name=${kv%%=*} v=${kv#*=}
+    where="the server"
+    [[ -n $db ]] && where="database $db"
+    [[ -n $role ]] && where="${db:+database $db, }role $role"
+    IFS=, read -ra l <<< "$v"
+    for f in "${l[@]}"; do
+      f=${f//\"/}; f=${f#"${f%%[! ]*}"}; f=${f%"${f##*[! ]}"}
+      [[ -n $f ]] || continue
+      n=$((n + 1))
+      f=${f/#\$libdir/$lib}; [[ $f == */* ]] || f=$lib/$f
+      [[ -f $f || -f $f.so ]] && continue
+      bad=$((bad + 1))
+      if [[ -z $db$role ]]; then fix="ALTER SYSTEM RESET $name, or remove it from postgresql.conf, then reload"
+      else fix="ALTER ${role:+ROLE $role }${db:+${role:+IN }DATABASE $db }RESET $name"; fi
+      row check fail "postgresql libraries" "$where: $name names ${f##*/}, which is not installed (not in $lib): every new connection it applies to fails. Install it again, or remove it: $fix"
+    done
+  done
+  ((n && !bad)) && row check ok "postgresql libraries" "$n preloaded per session, all installed"
+  return 0
 }
 
 db_role() { echo "tando_${A//-/_}"; }
